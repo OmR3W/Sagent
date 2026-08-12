@@ -1,0 +1,48 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('sagentAPI', {
+  chatStreamStart: (messages) => ipcRenderer.invoke('chat-stream-start', messages),
+  onChatStreamChunk: (callback) => {
+    ipcRenderer.on('chat-stream-chunk', (event, chunk) => callback(chunk));
+  },
+  offChatStreamChunk: () => {
+    ipcRenderer.removeAllListeners('chat-stream-chunk');
+  },
+  stopChatStream: () => ipcRenderer.send('chat-stream-stop'),
+  listDir: (path) => ipcRenderer.invoke('list-dir', path),
+  readFile: (path) => ipcRenderer.invoke('read-file', path),
+  writeFile: (path, content) => ipcRenderer.invoke('write-file', path, content),
+  searchDir: (dir, keyword, ext) => ipcRenderer.invoke('search-dir', dir, keyword, ext),
+  searchWeb: (query) => ipcRenderer.invoke('search-web', query),
+  deleteFile: (path) => ipcRenderer.invoke('delete-file', path),
+  renameFile: (oldPath, newPath) => ipcRenderer.invoke('rename-file', oldPath, newPath),
+  appendFile: (path, content) => ipcRenderer.invoke('append-file', path, content),
+  readOutline: (path) => ipcRenderer.invoke('read-outline', path),
+  mapProject: (dir) => ipcRenderer.invoke('map-project', dir),
+  readBrowser: (url) => ipcRenderer.invoke('read-browser', url),
+  runCommand: (command, cwd) => ipcRenderer.invoke('run-command', command, cwd),
+  spawnCommand: (command, cwd, id) => ipcRenderer.invoke('spawn-command', command, cwd, id),
+  onTerminalOut: (id, callback) => {
+    ipcRenderer.on(`terminal-out-${id}`, (event, data) => callback(data));
+  },
+  offTerminalOut: (id) => {
+    ipcRenderer.removeAllListeners(`terminal-out-${id}`);
+  },
+  onTerminalErr: (id, callback) => {
+    ipcRenderer.on(`terminal-err-${id}`, (event, data) => callback(data));
+  },
+  offTerminalErr: (id) => {
+    ipcRenderer.removeAllListeners(`terminal-err-${id}`);
+  },
+  sendInput: (id, input) => ipcRenderer.invoke('send-input', id, input),
+  killProcess: (id) => ipcRenderer.invoke('kill-process', id),
+  restoreFile: (path) => ipcRenderer.invoke('restore-file', path),
+  lspCheck: (filePath) => ipcRenderer.invoke('lsp-check', filePath),
+  cargoCheck: (projectDir) => ipcRenderer.invoke('cargo-check', projectDir),
+  runSubAgent: (role, task, context) => ipcRenderer.invoke('run-sub-agent', role, task, context),
+  buildRag: (dir) => ipcRenderer.invoke('build-rag', dir),
+  ragSearch: (query) => ipcRenderer.invoke('rag-search', query),
+  setSetting: (key, value) => ipcRenderer.invoke('set-setting', key, value),
+  checkConnection: () => ipcRenderer.invoke('check-connection'),
+  selectFolder: () => ipcRenderer.invoke('select-folder')
+});
