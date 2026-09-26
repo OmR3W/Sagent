@@ -9,7 +9,12 @@ export interface SagentSettings {
   localPort?: number;
   temperature?: number;
   autoDevServer?: boolean;
+  autoGitCommit?: boolean;
+  useNativeTools?: boolean;
+  reasoningMode?: ReasoningMode;
 }
+
+export type ReasoningMode = 'off' | 'low' | 'medium' | 'high';
 
 export const DEFAULT_SETTINGS: SagentSettings = {
   autoApprove: false,
@@ -21,7 +26,10 @@ export const DEFAULT_SETTINGS: SagentSettings = {
   notificationsEnabled: true,
   localPort: 1234,
   temperature: 0.3,
-  autoDevServer: true
+  autoDevServer: true,
+  autoGitCommit: false,
+  useNativeTools: false,
+  reasoningMode: 'low'
 };
 
 export interface Message {
@@ -61,6 +69,23 @@ export interface StreamDelta {
   content?: string;
   reasoning?: string;
   finishReason?: string | null;
+  toolCallDeltas?: any[];
+}
+
+export interface PendingApproval {
+  id: string;
+  kind: 'write' | 'delete' | 'append' | 'command';
+  file?: string;
+  command?: string;
+  before?: string;
+  after?: string;
+  toolType: string;
+  autoCount?: number;
+  execute: () => Promise<void>;
+}
+
+export interface NativeToolCallAccumulator {
+  [index: number]: { id: string; name: string; argsBuffer: string };
 }
 
 export const MAX_AUTO_TURNS = 15;

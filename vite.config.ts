@@ -9,6 +9,13 @@ export default defineConfig({
     electron([
       {
         entry: 'electron/main.ts',
+        vite: {
+          build: {
+            rolldownOptions: {
+              external: ['@lmstudio/sdk', 'puppeteer', 'ignore'],
+            },
+          },
+        },
       },
     ]),
     renderer(),

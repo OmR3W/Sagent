@@ -22,11 +22,11 @@ export function useTerminal(currentPath: string | null) {
 
   const clearLogs = () => setTerminalLogs([]);
 
-  const runShellCommand = async (cmd: string): Promise<{
+  const runShellCommand = async (cmd: string, silent: boolean = false): Promise<{
     stdout?: string; stderr?: string; error?: string; cwd?: string;
   } | null> => {
     if (!currentPath) return null;
-    setIsTerminalOpen(true);
+    if (!silent) setIsTerminalOpen(true);
     addLog(`\n> ${cmd}`);
     try {
       const res = await window.sagentAPI.runCommand(cmd, currentPath);

@@ -8,15 +8,16 @@ import { ROLE_COLORS } from '../types';
 
 interface MessageBubbleProps {
   msg: Message;
+  isStreaming?: boolean;
   onApplyCode?: (code: string) => void;
   onRunCommand?: (cmd: string) => void;
 }
 
-export const MessageBubble: React.FC<MessageBubbleProps> = ({ msg, onApplyCode, onRunCommand }) => {
+export const MessageBubble: React.FC<MessageBubbleProps> = ({ msg, isStreaming = false, onApplyCode, onRunCommand }) => {
   const isSystem = msg.role === 'system' || msg.content.startsWith('[SİSTEM');
 
   const systemMdComponents = useMemo(() => ({
-    code({node, inline, className, children, ...props}: any) {
+    code({node: _node, inline, className, children, ...props}: any) {
       const match = /language-(\w+)/.exec(className || '');
       const codeString = String(children).replace(/\n$/, '');
       return !inline && match ? (
@@ -30,7 +31,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({ msg, onApplyCode, 
   }), []);
 
   const mdComponents = useMemo(() => ({
-    code({node, inline, className, children, ...props}: any) {
+    code({node: _node, inline, className, children, ...props}: any) {
       const match = /language-(\w+)/.exec(className || '');
       const codeString = String(children).replace(/\n$/, '');
       const isBash = match && match[1] === 'bash';
@@ -106,11 +107,15 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({ msg, onApplyCode, 
                 </div>
               </details>
             )}
-            <ReactMarkdown
-              components={mdComponents}
-            >
-              {msg.content}
-            </ReactMarkdown>
+            {isStreaming ? (
+              <pre className="streaming-raw-text">{msg.content}</pre>
+            ) : (
+              <ReactMarkdown
+                components={mdComponents}
+              >
+                {msg.content}
+              </ReactMarkdown>
+            )}
             <div className="message-token-count">
               ~{Math.ceil((msg.content?.length || 0) / 4)} Token
             </div>

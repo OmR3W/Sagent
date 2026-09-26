@@ -37,6 +37,7 @@ export function parseDelta(jsonStr: string): StreamDelta | null {
       content: data.choices?.[0]?.delta?.content || '',
       reasoning: data.choices?.[0]?.delta?.reasoning || data.choices?.[0]?.delta?.reasoning_content || '',
       finishReason: data.choices?.[0]?.finish_reason || null,
+      toolCallDeltas: data.choices?.[0]?.delta?.tool_calls || undefined,
     };
   } catch {
     return null;

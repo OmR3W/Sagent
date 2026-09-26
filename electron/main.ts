@@ -1,12 +1,15 @@
-import { app, BrowserWindow, ipcMain, dialog, Notification } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, Notification, desktopCapturer } from 'electron'
 import { join, dirname } from 'node:path'
 import path from 'node:path'
 import fs from 'node:fs/promises'
 import fsSync from 'node:fs'
+import ignoreLib from 'ignore'
 import { exec, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import crypto from 'node:crypto'
+import { NATIVE_TOOL_SCHEMA } from '../src/services/toolSchema'
+import { LMStudioClient } from '@lmstudio/sdk'
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
 
@@ -51,7 +54,7 @@ async function getLoadedLocalModel(): Promise<string> {
     if (loadedLines.length > 0) {
       return loadedLines[0].trim().substring(2).split(' - ')[0].trim();
     }
-  } catch(e) {}
+  } catch {}
   return '';
 }
 
@@ -64,15 +67,78 @@ async function getFallbackModel(): Promise<string> {
         return mJson.data[0].id;
       }
     }
-  } catch (e) {}
+  } catch {}
   return 'local-model';
 }
 
 let mainWindow: BrowserWindow | null = null;
 let activeController: AbortController | null = null;
+let activeRequestId = 0;
 let persistentWorkingDir: string = '';
+let lmsClientInstance: LMStudioClient | null = null;
+let browserInstance: import('puppeteer').Browser | null = null;
+let browserPage: import('puppeteer').Page | null = null;
+const BROWSER_VIEWPORT = { width: 900, height: 600 };
 
-let sagentSettings = {
+async function getBrowserPage() {
+  if (!browserInstance || !browserInstance.connected) {
+    const puppeteer = await import('puppeteer');
+    browserInstance = await puppeteer.default.launch({ headless: true });
+  }
+  if (!browserPage || browserPage.isClosed()) {
+    browserPage = await browserInstance.newPage();
+    await browserPage.setViewport(BROWSER_VIEWPORT);
+  }
+  return browserPage;
+}
+
+function getLmsClient(): LMStudioClient {
+  if (!lmsClientInstance) {
+    lmsClientInstance = new LMStudioClient();
+  }
+  return lmsClientInstance;
+}
+
+async function buildSdkMessages(client: LMStudioClient, msgs: any[]): Promise<any[]> {
+  const result: any[] = [];
+  for (const m of msgs) {
+    if (m.image && typeof m.image === 'string') {
+      const match = /^data:image\/(\w+);base64,(.+)$/.exec(m.image);
+      if (match) {
+        try {
+          const [, ext, b64] = match;
+          const handle = await client.files.prepareImageBase64(`sagent-image.${ext}`, b64);
+          result.push({ role: m.role, content: m.content, images: [handle] });
+          continue;
+        } catch (e) {
+          console.error('[Sagent] Görsel SDK\'ya hazırlanamadı:', e);
+        }
+      }
+    }
+    result.push({ role: m.role, content: m.content });
+  }
+  return result;
+}
+
+/** openai/gemini/custom_openai/ollama/local(native-tools) — hepsi OpenAI'ın
+ * image_url content-block formatını konuşuyor. Görseli olan mesajları o formata çevirir,
+ * olmayanları düz string content olarak bırakır (gereksiz yere her mesajı array'e çevirmemek için). */
+function toOpenAIVisionMessages(msgs: any[]): any[] {
+  return msgs.map((m: any) => {
+    if (m.image && typeof m.image === 'string' && m.image.startsWith('data:image/')) {
+      return {
+        role: m.role,
+        content: [
+          { type: 'text', text: m.content || '' },
+          { type: 'image_url', image_url: { url: m.image } },
+        ],
+      };
+    }
+    return { role: m.role, content: m.content };
+  });
+}
+
+let sagentSettings: Record<string, any> = {
   autoApprove: false,
   apiProvider: 'local', // 'local', 'openai', 'gemini', 'anthropic', 'custom_openai', 'ollama'
   apiBaseUrl: '',
@@ -82,7 +148,10 @@ let sagentSettings = {
   notificationsEnabled: true,
   localPort: 1234,
   temperature: 0.3,
-  autoDevServer: true
+  autoDevServer: true,
+  autoGitCommit: false,
+  useNativeTools: false,
+  reasoningMode: 'low',
 };
 
 // SafeStorage encryption for API keys
@@ -164,8 +233,9 @@ app.on('window-all-closed', () => {
 });
 
 // Stream handler for local LLM requests
-ipcMain.handle('chat-stream-start', async (event, messages) => {
+ipcMain.handle('chat-stream-start', async (event, messages, requestId: number, disableNativeTools?: boolean) => {
   try {
+    activeRequestId = requestId;
     if (activeController) {
       activeController.abort();
     }
@@ -193,6 +263,73 @@ ipcMain.handle('chat-stream-start', async (event, messages) => {
       max_tokens: 8192,
     };
 
+    // Anthropic hariç tüm sağlayıcılar OpenAI'ın image_url formatını konuşuyor.
+    // Anthropic'in kendi görsel formatı, aşağıdaki anthropic bloğunda ayrıca ele alınıyor.
+    if (sagentSettings.apiProvider !== 'anthropic') {
+      body.messages = toOpenAIVisionMessages(body.messages);
+    }
+
+    const effectiveUseNativeTools = sagentSettings.useNativeTools && !disableNativeTools;
+
+    // Anthropic hariç tüm sağlayıcılar OpenAI'ın tools/tool_choice formatını kullanıyor
+    // (gemini ve custom_openai da OpenAI-uyumluluk endpoint'i üzerinden konuşuyor).
+    // Anthropic'in şeması (input_schema, tool_use content block'ları) ve stream formatı
+    // tamamen farklı — o, ayrı bir iş olarak bilerek dışarıda bırakıldı.
+    if (sagentSettings.apiProvider !== 'anthropic' && effectiveUseNativeTools) {
+      body.tools = NATIVE_TOOL_SCHEMA;
+      body.tool_choice = 'auto';
+    }
+
+    // Güvenilir iptal (abort) için: useNativeTools KAPALIYKEN, yerel model isteklerini
+    // ham fetch/SSE yerine LM Studio'nun kendi SDK'sı (WebSocket kontrol kanalı) üzerinden
+    // yürütüyoruz. OpenAI-uyumlu REST endpoint'inin abort sinyalini prefill aşamasında
+    // güvenilir şekilde işlemediği bilinen bir LM Studio davranışı/hatası.
+    // useNativeTools AÇIKKEN aşağıdaki eski fetch tabanlı yol kullanılmaya devam ediyor
+    // (tool_calls şeması SDK'nın tool modeliyle henüz eşleştirilmedi — ayrı bir iş).
+    if ((!sagentSettings.apiProvider || sagentSettings.apiProvider === 'local') && !sagentSettings.useNativeTools) {
+      try {
+        const lmsClient = getLmsClient();
+        const model = await lmsClient.llm.model(targetModel);
+        const sdkMessages = await buildSdkMessages(lmsClient, messages);
+        const prediction = model.respond(sdkMessages as any, {
+          signal: activeController?.signal,
+          temperature: sagentSettings.temperature ?? 0.3,
+          maxTokens: 8192,
+        } as any);
+
+        for await (const fragment of prediction as any) {
+          if (requestId !== activeRequestId) break;
+          const fragmentContent: string = (fragment as any).content || '';
+          const reasoningType: string = (fragment as any).reasoningType || 'none';
+          if (!fragmentContent) continue;
+          if (reasoningType === 'none') {
+            const chunk = `data: {"choices":[{"delta":{"content":${JSON.stringify(fragmentContent)}}}]}`;
+            event.sender.send('chat-stream-chunk', { requestId, chunk: chunk + '\n\n' });
+          } else if (reasoningType === 'reasoning') {
+            const rchunk = `data: {"choices":[{"delta":{"reasoning":${JSON.stringify(fragmentContent)}}}]}`;
+            event.sender.send('chat-stream-chunk', { requestId, chunk: rchunk + '\n\n' });
+          }
+          // reasoningType 'reasoningStartTag' / 'reasoningEndTag' fragmentleri kasıtlı olarak atlanıyor
+          // (bunlar <think> etiketinin kendisi, ne gerçek cevaba ne reasoning'e dahil edilmemeli).
+        }
+
+        if (requestId === activeRequestId) {
+          event.sender.send('chat-stream-chunk', { requestId, chunk: '[DONE]' });
+        }
+        activeController = null;
+        return { success: true };
+      } catch (error: any) {
+        if (error?.name === 'AbortError' || activeController?.signal?.aborted) {
+          event.sender.send('chat-stream-chunk', { requestId, chunk: '[DONE]' });
+          return { success: true };
+        }
+        console.error('LM Studio SDK Error:', error);
+        event.sender.send('chat-stream-chunk', { requestId, chunk: '[ERROR]' });
+        activeController = null;
+        throw error;
+      }
+    }
+
     if (sagentSettings.apiProvider === 'openai') {
       url = 'https://api.openai.com/v1/chat/completions';
       headers['Authorization'] = `Bearer ${sagentSettings.apiKey}`;
@@ -202,8 +339,15 @@ ipcMain.handle('chat-stream-start', async (event, messages) => {
       headers['Authorization'] = `Bearer ${sagentSettings.apiKey}`;
       body.model = sagentSettings.apiModel || 'gemini-1.5-pro-latest';
     } else if (sagentSettings.apiProvider === 'custom_openai') {
-      url = sagentSettings.apiBaseUrl || 'https://api.groq.com/openai/v1/chat/completions';
-      headers['Authorization'] = `Bearer ${sagentSettings.apiKey}`;
+      let baseUrl = sagentSettings.apiBaseUrl || 'https://api.groq.com/openai/v1/chat/completions';
+      // Kullanıcı sadece base URL yazmışsa (örn: http://localhost:5001), endpoint path'i ekle
+      if (baseUrl && !baseUrl.includes('/chat/completions')) {
+        baseUrl = baseUrl.replace(/\/+$/, '') + '/v1/chat/completions';
+      }
+      url = baseUrl;
+      if (sagentSettings.apiKey && sagentSettings.apiKey.length > 10) {
+        headers['Authorization'] = `Bearer ${sagentSettings.apiKey}`;
+      }
       body.model = sagentSettings.apiModel || 'llama-3.3-70b-versatile';
     } else if (sagentSettings.apiProvider === 'ollama') {
       url = `http://127.0.0.1:${sagentSettings.localPort || 11434}/v1/chat/completions`;
@@ -221,13 +365,29 @@ ipcMain.handle('chat-stream-start', async (event, messages) => {
       body.messages.forEach((m: any) => {
         if (m.role === 'system') {
           systemPrompt += (systemPrompt ? '\n\n' : '') + m.content;
-        } else {
-          if (m.role === lastRole && anthropicMessages.length > 0) {
-            anthropicMessages[anthropicMessages.length - 1].content += '\n\n' + m.content;
-          } else {
-            anthropicMessages.push({ role: m.role, content: m.content });
-            lastRole = m.role;
+          return;
+        }
+
+        let content: any = m.content;
+        if (m.image && typeof m.image === 'string') {
+          const imgMatch = /^data:image\/(\w+);base64,(.+)$/.exec(m.image);
+          if (imgMatch) {
+            const [, ext, b64] = imgMatch;
+            content = [
+              { type: 'text', text: m.content || '' },
+              { type: 'image', source: { type: 'base64', media_type: `image/${ext}`, data: b64 } },
+            ];
           }
+        }
+
+        if (m.role === lastRole && anthropicMessages.length > 0 && typeof content === 'string' && typeof anthropicMessages[anthropicMessages.length - 1].content === 'string') {
+          // İkisi de düz metinse eskisi gibi birleştir. Görsel varsa (array content),
+          // birleştirmeye çalışmadan ayrı bir mesaj olarak ekle — Anthropic'in content
+          // block dizisiyle string'i birbirine eklemek geçersiz olur.
+          anthropicMessages[anthropicMessages.length - 1].content += '\n\n' + content;
+        } else {
+          anthropicMessages.push({ role: m.role, content });
+          lastRole = m.role;
         }
       });
 
@@ -254,6 +414,10 @@ ipcMain.handle('chat-stream-start', async (event, messages) => {
     const maxRetries = 10;
 
     while (true) {
+      console.log(`\n[SAGENT DEBUG] API İsteği Başlıyor -> URL: ${url}`);
+      console.log(`[SAGENT DEBUG] Payload (Body) Boyutu: ${(JSON.stringify(body).length / 1024).toFixed(2)} KB`);
+      console.log(`[SAGENT DEBUG] Kullanılan Model: ${body.model}`);
+
       response = await fetch(url, {
         method: 'POST',
         headers,
@@ -261,11 +425,13 @@ ipcMain.handle('chat-stream-start', async (event, messages) => {
         body: JSON.stringify(body),
       });
 
+      console.log(`[SAGENT DEBUG] API Yanıt Durumu: ${response.status} ${response.statusText}`);
+
       if (response.status === 429 && retryCount < maxRetries) {
         const errText = await response.text();
         
         let waitTimeSec = 20; // Varsayılan bekleme
-        const match = errText.match(/try again in ([\d\.]+)s/i);
+        const match = errText.match(/try again in ([\d.]+)s/i);
         if (match && match[1]) {
           waitTimeSec = Math.ceil(parseFloat(match[1])) + 2; 
         } else if (response.headers.get('retry-after')) {
@@ -274,7 +440,7 @@ ipcMain.handle('chat-stream-start', async (event, messages) => {
         }
 
         const initialNotify = `data: {"choices":[{"delta":{"content":${JSON.stringify(`\n\n[API KOTASI (429)] - Bekleniyor: ${waitTimeSec}... `)}}}]}`;
-        event.sender.send('chat-stream-chunk', initialNotify + '\n\n');
+        event.sender.send('chat-stream-chunk', { requestId, chunk: initialNotify + '\n\n' });
         
         for (let i = waitTimeSec - 1; i >= 0; i--) {
           if (activeController?.signal?.aborted) break;
@@ -283,10 +449,10 @@ ipcMain.handle('chat-stream-start', async (event, messages) => {
           
           if (i > 0) {
             const tickChunk = `data: {"choices":[{"delta":{"content":${JSON.stringify(`${i}... `)}}}]}`;
-            event.sender.send('chat-stream-chunk', tickChunk + '\n\n');
+            event.sender.send('chat-stream-chunk', { requestId, chunk: tickChunk + '\n\n' });
           } else {
             const tickChunk = `data: {"choices":[{"delta":{"content":${JSON.stringify(`Deneniyor!\n\n`)}}}]}`;
-            event.sender.send('chat-stream-chunk', tickChunk + '\n\n');
+            event.sender.send('chat-stream-chunk', { requestId, chunk: tickChunk + '\n\n' });
           }
         }
         
@@ -303,8 +469,8 @@ ipcMain.handle('chat-stream-start', async (event, messages) => {
     if (!response.ok) {
       const errText = await response.text();
       const fakeErrorChunk = `data: {"choices":[{"delta":{"content":${JSON.stringify("\n\n[API Hatası]: " + errText)}}}]}`;
-      event.sender.send('chat-stream-chunk', fakeErrorChunk + '\n\n');
-      event.sender.send('chat-stream-chunk', '[DONE]');
+      event.sender.send('chat-stream-chunk', { requestId, chunk: fakeErrorChunk + '\n\n' });
+      event.sender.send('chat-stream-chunk', { requestId, chunk: '[DONE]' });
       activeController = null;
       return { success: false, error: errText };
     }
@@ -315,9 +481,21 @@ ipcMain.handle('chat-stream-start', async (event, messages) => {
     const reader = response.body.getReader();
     const decoder = new TextDecoder("utf-8");
 
+    let chunkCount = 0;
+    let totalBytes = 0;
+
     while (true) {
+      if (requestId !== activeRequestId) break;
       const { done, value } = await reader.read();
-      if (done) break;
+      if (requestId !== activeRequestId) break;
+      if (done) {
+        console.log(`[SAGENT DEBUG] Stream Bitti. Toplam Chunk: ${chunkCount}, Toplam Byte: ${totalBytes}`);
+        break;
+      }
+      
+      chunkCount++;
+      totalBytes += value?.length || 0;
+      
       const chunk = decoder.decode(value, { stream: true });
 
       if (sagentSettings.apiProvider === 'anthropic') {
@@ -328,26 +506,28 @@ ipcMain.handle('chat-stream-start', async (event, messages) => {
               const data = JSON.parse(line.substring(6));
               if (data.type === 'content_block_delta' && data.delta && data.delta.text) {
                 const fakeOpenAIChunk = `data: {"choices":[{"delta":{"content":${JSON.stringify(data.delta.text)}}}]}`;
-                event.sender.send('chat-stream-chunk', fakeOpenAIChunk + '\n\n');
+                event.sender.send('chat-stream-chunk', { requestId, chunk: fakeOpenAIChunk + '\n\n' });
               }
-            } catch (e) { }
+            } catch { }
           }
         }
       } else {
-        event.sender.send('chat-stream-chunk', chunk);
+        event.sender.send('chat-stream-chunk', { requestId, chunk });
       }
     }
 
-    event.sender.send('chat-stream-chunk', '[DONE]');
+    if (requestId === activeRequestId) {
+      event.sender.send('chat-stream-chunk', { requestId, chunk: '[DONE]' });
+    }
     activeController = null;
     return { success: true };
   } catch (error: any) {
     if (error.name === 'AbortError') {
-      event.sender.send('chat-stream-chunk', '[DONE]');
+      event.sender.send('chat-stream-chunk', { requestId, chunk: '[DONE]' });
       return { success: true };
     }
     console.error('LLM API Error:', error);
-    event.sender.send('chat-stream-chunk', '[ERROR]');
+    event.sender.send('chat-stream-chunk', { requestId, chunk: '[ERROR]' });
     activeController = null;
     throw error;
   }
@@ -367,7 +547,24 @@ ipcMain.handle('check-connection', async () => {
     } else if (sagentSettings.apiProvider === 'gemini') {
       return { connected: !!sagentSettings.apiKey, model: sagentSettings.apiModel || 'Gemini API' };
     } else if (sagentSettings.apiProvider === 'custom_openai') {
-      return { connected: !!sagentSettings.apiKey, model: sagentSettings.apiModel || 'Custom API' };
+      // Özel endpoint'e gerçek bağlantı kontrolü yap (KoboldCpp gibi yerel sunucularda API key olmayabilir)
+      let modelsUrl = sagentSettings.apiBaseUrl || '';
+      modelsUrl = modelsUrl.replace(/\/+$/, '');
+      if (modelsUrl.includes('/chat/completions')) {
+        modelsUrl = modelsUrl.replace('/chat/completions', '/models');
+      } else {
+        modelsUrl += '/v1/models';
+      }
+      try {
+        const r = await fetch(modelsUrl, { method: 'GET', signal: AbortSignal.timeout(3000) });
+        if (r.ok) {
+          const d = await r.json();
+          const modelId = d.data?.[0]?.id || sagentSettings.apiModel || 'Custom API';
+          return { connected: true, model: modelId };
+        }
+      } catch {}
+      // Endpoint modeller listesi vermediyse ama URL var, yine de bağlı say
+      return { connected: !!sagentSettings.apiBaseUrl, model: sagentSettings.apiModel || 'Custom API' };
     } else if (sagentSettings.apiProvider === 'anthropic') {
       return { connected: !!sagentSettings.apiKey, model: sagentSettings.apiModel || 'Anthropic API' };
     }
@@ -439,7 +636,15 @@ ipcMain.handle('list-dir', async (event, path: string) => {
 
 ipcMain.handle('read-file', async (event, path: string) => {
   try {
-    const content = await fs.readFile(path, 'utf-8');
+    const buf = await fs.readFile(path);
+    let content: string;
+    if (buf.length >= 2 && buf[0] === 0xFF && buf[1] === 0xFE) {
+      content = buf.toString('utf16le').slice(1);
+    } else if (buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF) {
+      content = buf.toString('utf-8').slice(1);
+    } else {
+      content = buf.toString('utf-8');
+    }
     return { content };
   } catch (error) {
     return { error: String(error) };
@@ -459,6 +664,10 @@ ipcMain.handle('read-lines', async (event, filePath: string, start: number, end:
 
 ipcMain.handle('write-file', async (event, filePath: string, content: string) => {
   try {
+    const dir = path.dirname(filePath);
+    if (dir && !fsSync.existsSync(dir)) {
+      fsSync.mkdirSync(dir, { recursive: true });
+    }
     backupFile(filePath);
     let oldContent = '';
     if (fsSync.existsSync(filePath)) {
@@ -510,6 +719,10 @@ ipcMain.handle('rename-file', async (event, oldPath: string, newPath: string) =>
 
 ipcMain.handle('append-file', async (event, filePath: string, content: string) => {
   try {
+    const dir = path.dirname(filePath);
+    if (dir && !fsSync.existsSync(dir)) {
+      fsSync.mkdirSync(dir, { recursive: true });
+    }
     backupFile(filePath);
     await fs.appendFile(filePath, '\n' + content);
     return { success: true };
@@ -533,51 +746,73 @@ ipcMain.handle('read-outline', async (event, filePath: string) => {
   }
 });
 
-async function searchFilesRecursively(dir: string, keyword: string, ext?: string, results: string[] = []) {
+const SEARCH_BINARY_EXTS = ['.png', '.jpg', '.jpeg', '.gif', '.mp4', '.pdf', '.zip', '.exe', '.ttf', '.woff', '.woff2', '.eot', '.svg', '.ico', '.pyc', '.rlib', '.dll', '.so', '.o', '.bin'];
+
+/** Proje kökündeki .gitignore'u okuyup gerçek bir Ignore nesnesi kurar.
+ * .gitignore yoksa bile en azından node_modules/.git hep atlanır. */
+async function loadIgnoreRules(baseDir: string) {
+  const ig = ignoreLib();
+  ig.add(['node_modules', '.git']);
+  try {
+    const gitignoreContent = await fs.readFile(path.join(baseDir, '.gitignore'), 'utf-8');
+    ig.add(gitignoreContent);
+  } catch { /* .gitignore yok, sorun değil, varsayılanlarla devam */ }
+  return ig;
+}
+
+function toRelPosix(baseDir: string, fullPath: string): string {
+  return path.relative(baseDir, fullPath).split(path.sep).join('/');
+}
+
+async function searchFilesRecursively(dir: string, keyword: string, ext: string | undefined, ig: ReturnType<typeof ignoreLib>, baseDir: string, results: string[] = [], currentDepth: number = 0) {
+  if (currentDepth > 8) return results;
   try {
     const files = await fs.readdir(dir);
     for (const file of files) {
       const fullPath = path.join(dir, file);
+      const relPath = toRelPosix(baseDir, fullPath);
+      if (relPath && ig.ignores(relPath)) continue;
       const stat = await fs.stat(fullPath);
-      // Skip heavy directories
-      if (stat.isDirectory() && !fullPath.includes('node_modules') && !fullPath.includes('.git') && !fullPath.includes('dist')) {
-        await searchFilesRecursively(fullPath, keyword, ext, results);
+      if (stat.isDirectory()) {
+        await searchFilesRecursively(fullPath, keyword, ext, ig, baseDir, results, currentDepth + 1);
       } else if (stat.isFile()) {
         if (ext && !fullPath.endsWith(ext)) continue;
+        const fileExt = path.extname(file).toLowerCase();
+        if (SEARCH_BINARY_EXTS.includes(fileExt)) continue;
         try {
           const content = await fs.readFile(fullPath, 'utf-8');
           if (content.includes(keyword)) {
             results.push(fullPath);
           }
-        } catch (e) { /* ignore */ }
+        } catch { /* ignore */ }
       }
     }
-  } catch (e) { }
+  } catch { }
   return results;
 }
 
 ipcMain.handle('search-dir', async (event, dir: string, keyword: string, ext?: string) => {
   try {
-    const results = await searchFilesRecursively(dir, keyword, ext);
+    const ig = await loadIgnoreRules(dir);
+    const results = await searchFilesRecursively(dir, keyword, ext, ig, dir);
     return { results };
   } catch (error) {
     return { error: String(error) };
   }
 });
 
-async function getProjectMapRecursively(dir: string, baseDir: string, results: string[] = [], currentDepth: number = 0) {
+async function getProjectMapRecursively(dir: string, baseDir: string, ig: ReturnType<typeof ignoreLib>, results: string[] = [], currentDepth: number = 0) {
   if (currentDepth > 5) return results; // Güvenlik limiti: Max 5 derinlik
   try {
     const files = await fs.readdir(dir);
     const binaryExts = ['.png', '.jpg', '.jpeg', '.gif', '.mp4', '.pdf', '.zip', '.exe', '.ttf', '.woff', '.woff2', '.eot', '.svg', '.ico', '.pyc'];
     for (const file of files) {
       const fullPath = path.join(dir, file);
+      const relPath = toRelPosix(baseDir, fullPath);
+      if (relPath && ig.ignores(relPath)) continue;
       const stat = await fs.stat(fullPath);
       if (stat.isDirectory()) {
-        const ignoredDirs = ['node_modules', '.git', 'dist', 'build', '.vscode', 'venv', '.venv', 'env', '__pycache__', 'target', '.next', '.svelte-kit', '.cache', 'out'];
-        if (!ignoredDirs.includes(file)) {
-          await getProjectMapRecursively(fullPath, baseDir, results, currentDepth + 1);
-        }
+        await getProjectMapRecursively(fullPath, baseDir, ig, results, currentDepth + 1);
       } else {
         const ext = path.extname(file).toLowerCase();
         if (!binaryExts.includes(ext)) {
@@ -585,13 +820,14 @@ async function getProjectMapRecursively(dir: string, baseDir: string, results: s
         }
       }
     }
-  } catch (e) { }
+  } catch { }
   return results;
 }
 
 ipcMain.handle('map-project', async (event, dir: string) => {
   try {
-    const map = await getProjectMapRecursively(dir, dir);
+    const ig = await loadIgnoreRules(dir);
+    const map = await getProjectMapRecursively(dir, dir, ig);
     return { map: map.join('\n') };
   } catch (error) {
     return { error: String(error) };
@@ -636,7 +872,9 @@ ipcMain.handle('read-browser', async (event, url: string) => {
 function saveSettings() {
   try {
     const settingsPath = path.join(app.getPath('userData'), 'sagent_settings.json');
-    fsSync.writeFileSync(settingsPath, JSON.stringify(sagentSettings, null, 2), 'utf-8');
+    const toSave = { ...sagentSettings };
+    if (toSave.apiKey) toSave.apiKey = encryptString(toSave.apiKey);
+    fsSync.writeFileSync(settingsPath, JSON.stringify(toSave, null, 2), 'utf-8');
   } catch (e) {
     console.error('Ayarlar kaydedilemedi:', e);
   }
@@ -655,18 +893,14 @@ ipcMain.handle('get-local-models', async () => {
         return mJson.data;
       }
     }
-  } catch(e) {}
+  } catch {}
   return [];
 });
 
-ipcMain.handle('set-setting', (event, key: string, value: any) => {
-  if (key === 'autoApprove') sagentSettings.autoApprove = value;
-  if (key === 'apiProvider') sagentSettings.apiProvider = value;
-  if (key === 'apiBaseUrl') sagentSettings.apiBaseUrl = value;
-  if (key === 'apiKey') sagentSettings.apiKey = value;
-  if (key === 'apiModel') sagentSettings.apiModel = value;
-  if (key === 'lastProjectPath') sagentSettings.lastProjectPath = value;
-  if (key === 'notificationsEnabled') sagentSettings.notificationsEnabled = value;
+ipcMain.handle('set-setting', (_event, key: string, value: any) => {
+  if (key in sagentSettings) {
+    sagentSettings[key] = value;
+  }
   saveSettings();
   return { success: true };
 });
@@ -674,6 +908,104 @@ ipcMain.handle('set-setting', (event, key: string, value: any) => {
 ipcMain.handle('show-notification', (event, title: string, body: string) => {
   if (sagentSettings.notificationsEnabled && Notification.isSupported()) {
     new Notification({ title, body }).show();
+  }
+});
+
+ipcMain.handle('git-log', async (event, dir: string) => {
+  try {
+    // Format string boşluk içermiyor, hiçbir shell'de tırnak gerektirmiyor (Windows/Powershell/cmd dahil).
+    const { stdout } = await execAsync('git log --pretty=format:%h%x1f%ci%x1f%s -n 30', { cwd: dir });
+    if (!stdout.trim()) return { commits: [] };
+    const commits = stdout.split('\n').filter(Boolean).map(line => {
+      const [hash, date, ...msgParts] = line.split('\x1f');
+      return { hash, date, message: msgParts.join('\x1f') };
+    });
+    return { commits };
+  } catch (error) {
+    return { error: String(error) };
+  }
+});
+
+ipcMain.handle('git-restore-to-commit', async (event, dir: string, hash: string) => {
+  try {
+    if (!/^[0-9a-fA-F]{4,40}$/.test(hash)) {
+      return { error: 'Geçersiz commit hash formatı.' };
+    }
+    // Kaydedilmemiş değişiklikler varsa önce stash'e alınır, sessizce kaybolmazlar.
+    await execAsync('git stash push -u -m "Sagent-oto-yedek-geri-donmeden-once"', { cwd: dir }).catch(() => {});
+    await execAsync(`git reset --hard ${hash}`, { cwd: dir });
+    return { success: true };
+  } catch (error) {
+    return { error: String(error) };
+  }
+});
+
+ipcMain.handle('capture-window', async (event, titleQuery: string) => {
+  try {
+    const sources = await desktopCapturer.getSources({
+      types: ['window'],
+      thumbnailSize: { width: 1280, height: 800 },
+    });
+    if (!titleQuery || !titleQuery.trim()) {
+      return { error: 'Boş sorgu. Açık pencereler: ' + sources.map(s => s.name).join(', ') };
+    }
+    const match = sources.find(s => s.name.toLowerCase().includes(titleQuery.toLowerCase()));
+    if (!match) {
+      return { error: `"${titleQuery}" içeren bir pencere bulunamadı. Açık pencereler: ${sources.map(s => s.name).join(', ')}` };
+    }
+    const dataUrl = match.thumbnail.toDataURL();
+    if (!dataUrl || match.thumbnail.isEmpty()) {
+      return { error: `"${match.name}" penceresi bulundu ama görüntüsü boş geldi (simge durumuna küçültülmüş olabilir).` };
+    }
+    return { success: true, screenshot: dataUrl, windowName: match.name };
+  } catch (error) {
+    return { error: String(error) };
+  }
+});
+
+
+ipcMain.handle('browser-action', async (event, action: string, params: { url?: string; x?: string; y?: string; text?: string }) => {
+  try {
+    if (action === 'close') {
+      if (browserPage && !browserPage.isClosed()) await browserPage.close();
+      browserPage = null;
+      if (browserInstance) await browserInstance.close();
+      browserInstance = null;
+      return { success: true };
+    }
+
+    const page = await getBrowserPage();
+
+    switch (action) {
+      case 'launch':
+        if (!params.url) return { error: 'launch için url gerekli.' };
+        await page.goto(params.url, { waitUntil: 'networkidle2', timeout: 15000 });
+        break;
+      case 'click': {
+        const x = parseInt(params.x || '0', 10);
+        const y = parseInt(params.y || '0', 10);
+        await page.mouse.click(x, y);
+        await new Promise(r => setTimeout(r, 400)); // olası animasyon/yükleme için kısa bekleme
+        break;
+      }
+      case 'type':
+        if (params.text === undefined) return { error: 'type için text gerekli.' };
+        await page.keyboard.type(params.text);
+        break;
+      case 'scroll_down':
+        await page.evaluate(() => window.scrollBy(0, 400));
+        break;
+      case 'scroll_up':
+        await page.evaluate(() => window.scrollBy(0, -400));
+        break;
+      default:
+        return { error: `Bilinmeyen browser_action: ${action}` };
+    }
+
+    const screenshot = await page.screenshot({ encoding: 'base64', type: 'png' });
+    return { success: true, screenshot: `data:image/png;base64,${screenshot}`, url: page.url() };
+  } catch (error) {
+    return { error: String(error) };
   }
 });
 
@@ -807,12 +1139,48 @@ ipcMain.handle('lsp-check', async (event, filePath: string) => {
   }
 });
 
-// 3. RAG (Vector-like Semantic Chunk Search)
-interface Chunk { path: string; start: number; end: number; text: string; }
+// 3. RAG (Embedding tabanlı semantik arama, embedding modeli yoksa anahtar-kelimeye düşer)
+interface Chunk { path: string; start: number; end: number; text: string; vector?: number[]; }
 let ragChunks: Chunk[] = [];
+
+function cosineSimilarity(a: number[], b: number[]): number {
+  let dot = 0, normA = 0, normB = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i];
+    normA += a[i] * a[i];
+    normB += b[i] * b[i];
+  }
+  if (normA === 0 || normB === 0) return 0;
+  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+}
+
+/** LM Studio'da yüklü bir embedding modeli varsa metinleri vektöre çevirir.
+ * Yoksa (ya da herhangi bir hata olursa) hepsi için null döner — çağıran taraf
+ * bunu "anahtar-kelime aramasına düş" sinyali olarak kullanır. */
+async function embedTextsIfPossible(texts: string[]): Promise<Array<number[] | null>> {
+  try {
+    const client = getLmsClient();
+    const loaded = await client.embedding.listLoaded();
+    if (!loaded || loaded.length === 0) return texts.map(() => null);
+    const model = loaded[0];
+    const BATCH = 64;
+    const results: Array<number[] | null> = [];
+    for (let i = 0; i < texts.length; i += BATCH) {
+      const batch = texts.slice(i, i + BATCH);
+      const embedded = await model.embed(batch);
+      for (const e of embedded) results.push(e.embedding);
+    }
+    return results;
+  } catch (e) {
+    console.error('[Sagent] Embedding hesaplanamadı, anahtar-kelime aramasına düşülüyor:', e);
+    return texts.map(() => null);
+  }
+}
+
 ipcMain.handle('build-rag', async (event, dir: string) => {
   ragChunks = [];
-  const files = await getProjectMapRecursively(dir, dir);
+  const ig = await loadIgnoreRules(dir);
+  const files = await getProjectMapRecursively(dir, dir, ig);
   for (const rel of files) {
     const full = path.join(dir, rel);
     try {
@@ -821,11 +1189,40 @@ ipcMain.handle('build-rag', async (event, dir: string) => {
       for (let i = 0; i < lines.length; i += 30) {
         ragChunks.push({ path: rel, start: i + 1, end: Math.min(i + 30, lines.length), text: lines.slice(i, i + 30).join('\n') });
       }
-    } catch (e) { }
+    } catch { }
   }
-  return { success: true, chunks: ragChunks.length };
+
+  const vectors = await embedTextsIfPossible(ragChunks.map(c => c.text));
+  let embeddedCount = 0;
+  vectors.forEach((v, i) => {
+    if (v) { ragChunks[i].vector = v; embeddedCount++; }
+  });
+
+  return {
+    success: true,
+    chunks: ragChunks.length,
+    embedded: embeddedCount,
+    mode: embeddedCount > 0 ? 'semantic' : 'keyword',
+  };
 });
-ipcMain.handle('rag-search', (event, query: string) => {
+
+ipcMain.handle('rag-search', async (event, query: string) => {
+  const hasVectors = ragChunks.some(c => c.vector);
+
+  if (hasVectors) {
+    try {
+      const [queryVector] = await embedTextsIfPossible([query]);
+      if (queryVector) {
+        const scored = ragChunks
+          .filter(c => c.vector)
+          .map(chunk => ({ chunk, score: cosineSimilarity(queryVector, chunk.vector!) }))
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 5);
+        return { results: scored.map(s => `Dosya: ${s.chunk.path} (Satır ${s.chunk.start}-${s.chunk.end}) [benzerlik: ${s.score.toFixed(2)}]\n\`\`\`\n${s.chunk.text}\n\`\`\``) };
+      }
+    } catch { /* embed başarısız olursa aşağıdaki anahtar-kelime yoluna düş */ }
+  }
+
   const keywords = query.toLowerCase().split(/\W+/).filter(w => w.length > 2);
   const scored = ragChunks.map(chunk => {
     let score = 0;
@@ -842,7 +1239,7 @@ ipcMain.handle('rag-search', (event, query: string) => {
 // Rust projesi doğrulama (cargo check)
 ipcMain.handle('cargo-check', async (event, projectDir: string) => {
   try {
-    const { stdout, stderr } = await execAsync(
+    const { stdout } = await execAsync(
       'cargo check --message-format=json',
       { cwd: projectDir, shell: 'powershell.exe', maxBuffer: 1024 * 1024 * 20 }
     ).catch(e => e); // cargo check hata varsa exit code != 0 döner, yine de stdout'u almak istiyoruz
@@ -862,7 +1259,7 @@ ipcMain.handle('cargo-check', async (event, projectDir: string) => {
             diagnostics.push(`[${level.toUpperCase()}] ${location} — ${text}`);
           }
         }
-      } catch (e) { /* JSON olmayan satırları atla */ }
+      } catch { /* JSON olmayan satırları atla */ }
     }
 
     return {
@@ -928,6 +1325,19 @@ ipcMain.handle('run-sub-agent', async (event, role: string, task: string, contex
       url = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
       headers['Authorization'] = `Bearer ${sagentSettings.apiKey}`;
       body.model = requestedModel || sagentSettings.apiModel || 'gemini-1.5-pro';
+    } else if (sagentSettings.apiProvider === 'custom_openai') {
+      let baseUrl = sagentSettings.apiBaseUrl || 'https://api.groq.com/openai/v1/chat/completions';
+      if (baseUrl && !baseUrl.includes('/chat/completions')) {
+        baseUrl = baseUrl.replace(/\/+$/, '') + '/v1/chat/completions';
+      }
+      url = baseUrl;
+      if (sagentSettings.apiKey && sagentSettings.apiKey.length > 10) {
+        headers['Authorization'] = `Bearer ${sagentSettings.apiKey}`;
+      }
+      body.model = requestedModel || sagentSettings.apiModel || 'llama-3.3-70b-versatile';
+    } else if (sagentSettings.apiProvider === 'ollama') {
+      url = `http://127.0.0.1:${sagentSettings.localPort || 11434}/v1/chat/completions`;
+      body.model = requestedModel || sagentSettings.apiModel || 'llama3';
     }
 
         if (!sagentSettings.apiProvider || sagentSettings.apiProvider === 'local') {
@@ -983,7 +1393,7 @@ ipcMain.handle('get-sessions', async () => {
             createdAt: data.createdAt,
             updatedAt: data.updatedAt
           });
-        } catch (e) { /* ignore invalid json */ }
+        } catch { /* ignore invalid json */ }
       }
     }
     return sessions.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());

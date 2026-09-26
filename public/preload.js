@@ -1,9 +1,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('sagentAPI', {
-  chatStreamStart: (messages) => ipcRenderer.invoke('chat-stream-start', messages),
+  chatStreamStart: (messages, requestId) => ipcRenderer.invoke('chat-stream-start', messages, requestId),
   onChatStreamChunk: (callback) => {
-    ipcRenderer.on('chat-stream-chunk', (event, chunk) => callback(chunk));
+    ipcRenderer.on('chat-stream-chunk', (event, data) => callback(data));
   },
   offChatStreamChunk: () => {
     ipcRenderer.removeAllListeners('chat-stream-chunk');
@@ -11,7 +11,6 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   stopChatStream: () => ipcRenderer.send('chat-stream-stop'),
   listDir: (path) => ipcRenderer.invoke('list-dir', path),
   readFile: (path) => ipcRenderer.invoke('read-file', path),
-  readLines: (path, start, end) => ipcRenderer.invoke('read-lines', path, start, end),
   writeFile: (path, content) => ipcRenderer.invoke('write-file', path, content),
   searchDir: (dir, keyword, ext) => ipcRenderer.invoke('search-dir', dir, keyword, ext),
   searchWeb: (query) => ipcRenderer.invoke('search-web', query),
@@ -19,6 +18,7 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   renameFile: (oldPath, newPath) => ipcRenderer.invoke('rename-file', oldPath, newPath),
   appendFile: (path, content) => ipcRenderer.invoke('append-file', path, content),
   readOutline: (path) => ipcRenderer.invoke('read-outline', path),
+  readLines: (filePath, start, end) => ipcRenderer.invoke('read-lines', filePath, start, end),
   mapProject: (dir) => ipcRenderer.invoke('map-project', dir),
   readBrowser: (url) => ipcRenderer.invoke('read-browser', url),
   runCommand: (command, cwd) => ipcRenderer.invoke('run-command', command, cwd),
@@ -52,5 +52,7 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   getSession: (id) => ipcRenderer.invoke('get-session', id),
   saveSession: (session) => ipcRenderer.invoke('save-session', session),
   deleteSession: (id) => ipcRenderer.invoke('delete-session', id),
-  showNotification: (title, body) => ipcRenderer.invoke('show-notification', title, body)
+  showNotification: (title, body) => ipcRenderer.invoke('show-notification', title, body),
+  browserAction: (action, params) => ipcRenderer.invoke('browser-action', action, params),
+  captureWindow: (titleQuery) => ipcRenderer.invoke('capture-window', titleQuery),
 });

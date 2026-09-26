@@ -1,9 +1,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('sagentAPI', {
-  chatStreamStart: (messages) => ipcRenderer.invoke('chat-stream-start', messages),
+  chatStreamStart: (messages, requestId) => ipcRenderer.invoke('chat-stream-start', messages, requestId),
   onChatStreamChunk: (callback) => {
-    ipcRenderer.on('chat-stream-chunk', (event, chunk) => callback(chunk));
+    ipcRenderer.on('chat-stream-chunk', (event, data) => callback(data));
   },
   offChatStreamChunk: () => {
     ipcRenderer.removeAllListeners('chat-stream-chunk');
@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   renameFile: (oldPath, newPath) => ipcRenderer.invoke('rename-file', oldPath, newPath),
   appendFile: (path, content) => ipcRenderer.invoke('append-file', path, content),
   readOutline: (path) => ipcRenderer.invoke('read-outline', path),
+  readLines: (filePath, start, end) => ipcRenderer.invoke('read-lines', filePath, start, end),
   mapProject: (dir) => ipcRenderer.invoke('map-project', dir),
   readBrowser: (url) => ipcRenderer.invoke('read-browser', url),
   runCommand: (command, cwd) => ipcRenderer.invoke('run-command', command, cwd),
@@ -38,11 +39,20 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   killProcess: (id) => ipcRenderer.invoke('kill-process', id),
   restoreFile: (path) => ipcRenderer.invoke('restore-file', path),
   lspCheck: (filePath) => ipcRenderer.invoke('lsp-check', filePath),
-  cargoCheck: (projectDir) => ipcRenderer.invoke('cargo-check', projectDir),
-  runSubAgent: (role, task, context) => ipcRenderer.invoke('run-sub-agent', role, task, context),
   buildRag: (dir) => ipcRenderer.invoke('build-rag', dir),
   ragSearch: (query) => ipcRenderer.invoke('rag-search', query),
   setSetting: (key, value) => ipcRenderer.invoke('set-setting', key, value),
+  getSettings: () => ipcRenderer.invoke('get-settings'),
+  getLocalModels: () => ipcRenderer.invoke('get-local-models'),
   checkConnection: () => ipcRenderer.invoke('check-connection'),
-  selectFolder: () => ipcRenderer.invoke('select-folder')
+  selectFolder: () => ipcRenderer.invoke('select-folder'),
+  cargoCheck: (projectDir) => ipcRenderer.invoke('cargo-check', projectDir),
+  runSubAgent: (role, task, context, requestedModel) => ipcRenderer.invoke('run-sub-agent', role, task, context, requestedModel),
+  getSessions: () => ipcRenderer.invoke('get-sessions'),
+  getSession: (id) => ipcRenderer.invoke('get-session', id),
+  saveSession: (session) => ipcRenderer.invoke('save-session', session),
+  deleteSession: (id) => ipcRenderer.invoke('delete-session', id),
+  showNotification: (title, body) => ipcRenderer.invoke('show-notification', title, body),
+  browserAction: (action, params) => ipcRenderer.invoke('browser-action', action, params),
+  captureWindow: (titleQuery) => ipcRenderer.invoke('capture-window', titleQuery),
 });

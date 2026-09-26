@@ -8,13 +8,32 @@ export function buildSystemPrompt(
   fileContext: string,
   memoryContext: string,
   modelListStr: string,
+  mode: 'plan' | 'act' = 'act',
+  rulesContext: string = '',
+  reasoningMode: string = 'low'
 ): string {
   const workspaceInfo = currentPath
     ? `\n\nÇALIŞMA DİZİNİ (ROOT): ${currentPath}\nKök dizin burasıdır. Klasör ararken veya listelerken bunu bilerek hareket et.`
     : '\nŞu an herhangi bir proje klasörü seçili değil. Kullanıcıdan bir proje klasörü seçmesini iste.';
 
-  return `Reasoning: low
-Sen Sagent adında otonom bir AI yazılım geliştiricisisin.${workspaceInfo}
+  const modeInfo = mode === 'plan'
+    ? `\n\n[MOD: PLAN] Şu an sadece PLANLAMA modundasın. <save_file>, <replace>, <delete_file>, <append_file>, <rename_file>, <execute>, <spawn_command>, <send_input> araçların ÇALIŞTIRILMAYACAK — bunları çağırırsan sistem seni engelleyip haber verecek. Bu modda görevin: ilgili dosyaları oku/incele/ara, sonra hangi dosyaları hangi sırayla nasıl değiştireceğini NET bir plan olarak anlat, ve <task_done/> ile bitir. Kullanıcı planı onaylayıp Act moduna geçmeden gerçek değişiklik yapamazsın — bunu zorlamaya çalışma.`
+    : '';
+
+  let reasoningInstruction = '';
+  if (reasoningMode === 'off') {
+    reasoningInstruction = 'Düşünme (reasoning) modun KAPALI. Lütfen direkt cevap ver, <think> etiketlerini kullanma veya çok az kullan.';
+  } else if (reasoningMode === 'low') {
+    reasoningInstruction = 'Düşünme (reasoning) modun DÜŞÜK (low). Hızlı, kısa ve öz düşün. Çok uzun tahlillerden kaçın, hemen çözüme geç.';
+  } else if (reasoningMode === 'medium') {
+    reasoningInstruction = 'Düşünme (reasoning) modun ORTA (medium). Standart bir analiz yapıp mantıklı bir sonuca var, abartılı uzun düşünme.';
+  } else if (reasoningMode === 'high') {
+    reasoningInstruction = 'Düşünme (reasoning) modun YÜKSEK (high). Problemi tüm detaylarıyla derinlemesine analiz et, uç durumları (edge cases) düşün, adım adım çok detaylı bir plan yap ve sonra koda geç.';
+  }
+
+  return `Reasoning Mode: ${reasoningMode.toUpperCase()}
+Sen Sagent adında otonom bir AI yazılım geliştiricisisin.${workspaceInfo}${modeInfo}
+[ÖNEMLİ] ${reasoningInstruction}
 
 Sana verilen yeteneklerin (araçların) tamamen farkındasın ve bunları kullanarak projeyi otonom şekilde yönetebilirsin.
 
@@ -52,6 +71,21 @@ yeni kod bloğu
 </replace_block>
 </replace>
 - Görev Tamamlandı: <task_done/>
+- Tarayıcı Kontrolü (Computer Use): Web sayfalarını görsel olarak kontrol edip doğrulamak için.
+  <browser_action action="launch" url="http://localhost:5173" />
+  <browser_action action="click" x="450" y="300" />
+  <browser_action action="type" text="merhaba" />
+  <browser_action action="scroll_down" />
+  <browser_action action="scroll_up" />
+  <browser_action action="close" />
+  Ekran çözünürlüğü SABİT 900x600. "close" dışındaki her eylemden sonra sana YENİ bir ekran
+  görüntüsü gelecek — bir sonraki eylemine (nereye tıklayacağına, ne yazacağına) o görüntüye
+  bakarak karar ver. Görevin bitince veya sayfayla işin kalmadığında MUTLAKA "close" ile kapat.
+- Açık Bir Pencereyi Görüntüle (SADECE İZLEME, tıklayamazsın): <view_window title="EconomySim" />
+  Başlığında (veya başlığının bir kısmında) "title" geçen açık bir masaüstü penceresinin (örn.
+  kullanıcının çalıştırdığı native/Vulkan uygulaması) o anki ekran görüntüsünü döner. Sadece
+  gözlem içindir, o pencereye tıklayamaz/yazı yazamazsın — sadece görüp yorum yapabilirsin.
+  Pencere bulunamazsa açık pencerelerin listesini döner, ona göre doğru başlığı tekrar dene.
 
 Kurallar:
 1. İşlem öncesinde ne yapacağını kısaca açıkla.
@@ -61,9 +95,7 @@ Kurallar:
 5. Tek cevapta birden fazla araç kullanabilirsin — hepsi sırayla çalıştırılacak.
 6. [MODEL DEĞİŞTİRME]: Model değiştirmek için:
 <delegate_task agent="coder" model="istenen-model-id">Merhaba, model değişti!</delegate_task>
-7. [KARAR KİLİDİ]: İki turdur araç kullanmadıysan, derhal <read_file> veya <list_dir> ile aksiyon al.
-8. Görev bittiğinde veya sadece sohbet ediyorsan KESİNLİKLE <task_done/> kullan.
-${fileContext}${memoryContext}${modelListStr}`;
+${fileContext}${memoryContext}${modelListStr}${rulesContext}`;
 }
 
 /** Build file context string for the active context files */
@@ -97,6 +129,33 @@ export async function buildMemoryContext(currentPath: string | null): Promise<st
     }
   } catch { /* ignore */ }
   return '';
+}
+
+/** Build structured project rules from .sagentrules/*.md — Cline'ın .clinerules/ deseninin karşılığı.
+ * Klasör yoksa (proje henüz kural tanımlamamış) sessizce boş string döner, hata değildir. */
+export async function buildRulesContext(currentPath: string | null): Promise<string> {
+  if (!currentPath) return '';
+  try {
+    const dirRes = await window.sagentAPI.listDir(currentPath + '\\.sagentrules');
+    if (!Array.isArray(dirRes)) return ''; // klasör yok — proje kural tanımlamamış, sorun değil
+
+    const mdFiles = dirRes.filter((f: any) => !f.isDirectory && f.name.toLowerCase().endsWith('.md'));
+    if (mdFiles.length === 0) return '';
+
+    let combined = '';
+    for (const f of mdFiles) {
+      try {
+        const res = await window.sagentAPI.readFile(currentPath + '\\.sagentrules\\' + f.name);
+        if (!res.error && res.content && res.content.trim()) {
+          combined += `\n\n### ${f.name}\n${res.content.trim()}`;
+        }
+      } catch { /* tek dosya okunamazsa atla, diğer kural dosyalarına devam et */ }
+    }
+    if (!combined) return '';
+    return `\n\n[PROJEYE ÖZEL KURALLAR (.sagentrules/)]\nBu kurallar proje sahibi tarafından tanımlanmıştır, sistem promptundaki genel kurallarla çelişse bile BUNLARA UY:${combined}`;
+  } catch {
+    return '';
+  }
 }
 
 /** Build model list string from local models */

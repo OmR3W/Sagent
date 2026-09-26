@@ -137,6 +137,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
           </label>
         </div>
 
+        <div className="settings-checkbox-group">
+          <label>
+            <input 
+              type="checkbox" 
+              checked={settings.autoGitCommit ?? false} 
+              onChange={(e) => onUpdate('autoGitCommit', e.target.checked)} 
+            />
+            Her dosya değişikliğinden sonra otomatik git commit at
+          </label>
+        </div>
+
+        {settings.apiProvider !== 'anthropic' && (
+          <div className="settings-checkbox-group">
+            <label>
+              <input
+                type="checkbox"
+                checked={settings.useNativeTools ?? false}
+                onChange={(e) => onUpdate('useNativeTools', e.target.checked)}
+              />
+              Native Function-Calling kullan (XML yerine) — {settings.apiProvider === 'local' ? 'LM Studio' : 'bu sağlayıcı'} destekliyor
+            </label>
+          </div>
+        )}
+
+        <div className="settings-group">
+          <label>Reasoning (Düşünce Süreci)</label>
+          <select
+            className="settings-input"
+            value={settings.reasoningMode ?? 'low'}
+            onChange={(e) => onUpdate('reasoningMode', e.target.value as any)}
+          >
+            <option value="off">Kapalı — direkt cevap (daha hızlı, ama bazı görevlerde daha zayıf)</option>
+            <option value="low">Düşük (varsayılan)</option>
+            <option value="medium">Orta</option>
+            <option value="high">Yüksek — daha yavaş, daha derin düşünür</option>
+          </select>
+          <span className="settings-hint">
+            Not: Bu, modele bir rica — garantili bir API kontrolü değil. Bazı modeller/sürümler
+            görmezden gelebilir.
+          </span>
+        </div>
+
         <div className="settings-footer">
           <button onClick={onClose} className="settings-save-btn">Kapat</button>
         </div>

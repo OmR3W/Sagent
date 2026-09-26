@@ -68,8 +68,8 @@ const TOOL_DEFS: ToolDef[] = [
   },
   {
     type: 'search',
-    regex: /<search>(?:([\s\S]*?)<\/search>|(?:\s*\/?>))/g,
-    extract: m => ({ keyword: (m[1] || '').trim() }),
+    regex: /<search(?:\s+dir="([^"]*)")?>((?:[\s\S]*?)<\/search>|(?:\s*\/?>))/g,
+    extract: m => ({ dir: (m[1] || '').trim(), keyword: (m[2] || '').trim() }),
   },
   {
     type: 'map_project',
@@ -123,8 +123,8 @@ const TOOL_DEFS: ToolDef[] = [
   },
   {
     type: 'cargo_check',
-    regex: /<cargo_check\s*\/?>/g,
-    extract: () => ({}),
+    regex: /<cargo_check(?:\s+dir="([^"]*)")?\s*\/?>/g,
+    extract: m => ({ dir: (m[1] || '').trim() }),
   },
   {
     type: 'save_file',
@@ -135,6 +135,16 @@ const TOOL_DEFS: ToolDef[] = [
     type: 'task_done',
     regex: /<task_done\s*\/?>/g,
     extract: () => ({}),
+  },
+  {
+    type: 'browser_action',
+    regex: /<browser_action\s+action="([^"]+)"(?:\s+url="([^"]*)")?(?:\s+x="([^"]*)")?(?:\s+y="([^"]*)")?(?:\s+text="([^"]*)")?\s*\/?>/g,
+    extract: m => ({ action: m[1], url: m[2] || '', x: m[3] || '', y: m[4] || '', text: m[5] || '' }),
+  },
+  {
+    type: 'view_window',
+    regex: /<view_window\s+title="([^"]*)"\s*\/?>/g,
+    extract: m => ({ title: m[1] }),
   },
 ];
 
@@ -149,7 +159,7 @@ export function parseAllTools(content: string): ToolMatch[] {
   }
 
   // Also handle unclosed <read_file>
-  const unclosedRead = content.match(/<read_file>\s*([\w.\/\\]+)/);
+  const unclosedRead = content.match(/<read_file>\s*([\w./\\]+)/);
   if (unclosedRead && !/<read_file>[\s\S]*?<\/read_file>/.test(content)) {
     const idx = content.indexOf('<read_file>');
     tools.push({ type: 'read_file', params: { file: unclosedRead[1].trim() }, raw: unclosedRead[0], index: idx });
@@ -178,7 +188,7 @@ export function parseAllTools(content: string): ToolMatch[] {
 
 /** Check if model attempted tools but with bad syntax */
 export function detectBrokenToolAttempts(content: string): string | null {
-  const attemptedTools = content.match(/<(execute|read_file|read_lines|list_dir|search_ext|web_search|delegate_task|replace|search|save_file|append_file|delete_file|rename_file|read_outline|map_project|update_memory|read_browser|lsp_check|build_rag|rag_search|spawn_command|send_input|restore_file|cargo_check|task_done)[^>]*>/g);
+  const attemptedTools = content.match(/<(execute|read_file|read_lines|list_dir|search_ext|web_search|delegate_task|replace|search|save_file|append_file|delete_file|rename_file|read_outline|map_project|update_memory|read_browser|lsp_check|build_rag|rag_search|spawn_command|send_input|restore_file|cargo_check|task_done|browser_action|view_window)[^>]*>/g);
   if (attemptedTools && attemptedTools.length > 0) {
     return `[SİSTEM OTOMATİK MESAJI] - Sözdizimi (Syntax) Hatası! Yanıtında "${attemptedTools[0]}" yazarak bir araç çağırmaya çalıştın ancak Sagent bunu ayrıştıramadı. Muhtemelen gerekli XML parametrelerini eksik yazdın, içeriği yanlış kapattın veya tag formatını bozdun. Lütfen kullanmak istediğin aracın tam ve eksiksiz XML formatını kontrol ederek tekrar yaz!`;
   }

@@ -1,9 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
 contextBridge.exposeInMainWorld('sagentAPI', {
-  chatStreamStart: (messages: any[]) => ipcRenderer.invoke('chat-stream-start', messages),
-  onChatStreamChunk: (callback: (chunk: string) => void) => {
-    ipcRenderer.on('chat-stream-chunk', (event, chunk) => callback(chunk));
+  chatStreamStart: (messages: any[], requestId: number, disableNativeTools?: boolean) => ipcRenderer.invoke('chat-stream-start', messages, requestId, disableNativeTools),
+  onChatStreamChunk: (callback: (data: { requestId: number; chunk: string }) => void) => {
+    ipcRenderer.on('chat-stream-chunk', (event, data) => callback(data));
   },
   offChatStreamChunk: () => {
     ipcRenderer.removeAllListeners('chat-stream-chunk');
@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   renameFile: (oldPath: string, newPath: string) => ipcRenderer.invoke('rename-file', oldPath, newPath),
   appendFile: (path: string, content: string) => ipcRenderer.invoke('append-file', path, content),
   readOutline: (path: string) => ipcRenderer.invoke('read-outline', path),
+  readLines: (filePath: string, start: number, end: number) => ipcRenderer.invoke('read-lines', filePath, start, end),
   mapProject: (dir: string) => ipcRenderer.invoke('map-project', dir),
   readBrowser: (url: string) => ipcRenderer.invoke('read-browser', url),
   runCommand: (command: string, cwd: string) => ipcRenderer.invoke('run-command', command, cwd),
@@ -51,5 +52,7 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   getSession: (id: string) => ipcRenderer.invoke('get-session', id),
   saveSession: (session: any) => ipcRenderer.invoke('save-session', session),
   deleteSession: (id: string) => ipcRenderer.invoke('delete-session', id),
-  showNotification: (title: string, body: string) => ipcRenderer.invoke('show-notification', title, body)
+  showNotification: (title: string, body: string) => ipcRenderer.invoke('show-notification', title, body),
+  browserAction: (action: string, params: { url?: string; x?: string; y?: string; text?: string }) => ipcRenderer.invoke('browser-action', action, params),
+  captureWindow: (titleQuery: string) => ipcRenderer.invoke('capture-window', titleQuery)
 })

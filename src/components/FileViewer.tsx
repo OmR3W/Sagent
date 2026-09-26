@@ -42,7 +42,10 @@ export const FileViewer: React.FC<FileViewerProps> = ({ filePath }) => {
   if (!filePath) {
     return (
       <div className="file-viewer file-viewer--empty">
-        <span>Görüntülemek için soldan bir dosya seçin.</span>
+        <div className="file-viewer-empty-card">
+          <div className="file-viewer-empty-icon">{'{ }'}</div>
+          <span>Görüntülemek için soldan bir dosya seçin.</span>
+        </div>
       </div>
     );
   }

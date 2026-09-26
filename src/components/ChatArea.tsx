@@ -1,6 +1,7 @@
 import React, { useRef, useEffect, useState } from 'react';
-import type { Message } from '../types';
+import type { Message, PendingApproval } from '../types';
 import { MessageBubble } from './MessageBubble';
+import { ApprovalCard, BatchApprovalBar } from './ApprovalCard';
 
 interface ChatAreaProps {
   messages: Message[];
@@ -9,10 +10,17 @@ interface ChatAreaProps {
   isTerminalOpen: boolean;
   onApplyCode?: (code: string) => void;
   onRunCommand?: (cmd: string) => void;
+  pendingApprovals?: PendingApproval[];
+  onApprove?: (id: string) => void;
+  onReject?: (id: string) => void;
+  onApproveAll?: () => void;
+  onRejectAll?: () => void;
 }
 
 export const ChatArea: React.FC<ChatAreaProps> = ({
-  messages, loading, loadingText, isTerminalOpen, onApplyCode, onRunCommand
+  messages, loading, loadingText, isTerminalOpen, onApplyCode, onRunCommand,
+  pendingApprovals = [], onApprove = () => {}, onReject = () => {},
+  onApproveAll = () => {}, onRejectAll = () => {}
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -74,9 +82,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           <MessageBubble 
             key={i} 
             msg={msg} 
+            isStreaming={loading && i === groupedMessages.length - 1 && msg.role !== 'user'}
             onApplyCode={onApplyCode}
             onRunCommand={onRunCommand}
           />
+        ))}
+        <BatchApprovalBar count={pendingApprovals.length} onApproveAll={onApproveAll} onRejectAll={onRejectAll} />
+        {pendingApprovals.map(item => (
+          <ApprovalCard key={item.id} item={item} onApprove={onApprove} onReject={onReject} />
         ))}
         {loading && (
           <div className="chat-loading-indicator">
