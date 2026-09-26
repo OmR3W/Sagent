@@ -19,59 +19,44 @@ import { useChat } from './hooks/useChat';
 
 function App() {
   const { settings, isConnected, modelName, showSettings, setShowSettings, updateSetting } = useSettings();
-  const { files, currentPath, activeFile, contextFiles, toggleContextFile, handleSelectFolder, handleFileClick, navigateUp, navigateInto } = useFileExplorer();
-  const { terminalLogs, terminalInput, setTerminalInput, isTerminalOpen, setIsTerminalOpen, terminalEndRef, addLog, clearLogs, runShellCommand, handleTerminalSubmit } = useTerminal(currentPath);
-  const { sessions, currentSessionId, saveCurrentSession, handleSelectSession, handleNewChat, handleDeleteSession } = useSession();
+  const { files, currentPath, activeFile, contextFiles, toggleContextFile, clearContextFiles, handleSelectFolder, handleFileClick, navigateUp, navigateInto } = useFileExplorer();
+  const { terminalLogs, terminalInput, setTerminalInput, isTerminalOpen, setIsTerminalOpen, terminalEndRef, clearLogs, handleTerminalSubmit } = useTerminal(currentPath);
+  const { sessions, saveSession, loadSession, deleteSession } = useSession();
 
-  const {
-    messages, setMessages, input, setInput, attachedImage, setAttachedImage,
-    loading, loadingText, handleSend, handleStopStream,
-    agentMode, setAgentMode,
-    pendingApprovals, approvePending, rejectPending, approveAll, rejectAll,
-    hasAutoCommit, revertLastCommit
-  } = useChat(
-    settings, isConnected, currentPath, contextFiles, terminalLogs,
-    runShellCommand, saveCurrentSession, addLog
-  );
+  const chat = useChat({
+    currentPath, contextFiles, clearContextFiles,
+    mode: settings.permissionMode ?? 'default',
+    onModeChange: m => updateSetting('permissionMode', m),
+    saveSession,
+  });
 
   const [showPreview, setShowPreview] = useState(false);
 
-  // Apply code snippet to the active file
   const handleApplyCode = async (code: string) => {
-    if (!activeFile) {
-      alert("Lütfen önce soldan bir dosya seçin.");
-      return;
-    }
+    if (!activeFile) { alert('Önce soldan bir dosya seç.'); return; }
+    if (!window.confirm(`Bu kod ${activeFile} dosyasının tüm içeriğinin yerine yazılsın mı?`)) return;
     const res = await window.sagentAPI.writeFile(activeFile, code);
     if (res.error) alert(`Hata: ${res.error}`);
-    else alert("Kod başarıyla dosyaya yazıldı.");
-  };
-
-  const onSelectSessionWrapper = async (id: string) => {
-    const msgs = await handleSelectSession(id);
-    if (msgs) setMessages(msgs);
-  };
-
-  const onNewChatWrapper = () => {
-    const msgs = handleNewChat();
-    setMessages(msgs);
   };
 
   return (
     <div className="app-container">
       <Sidebar 
         sessions={sessions}
-        currentSessionId={currentSessionId}
+        currentSessionId={chat.chatId}
         files={files}
         currentPath={currentPath}
         activeFile={activeFile}
         contextFiles={contextFiles}
-        onSelectSession={onSelectSessionWrapper}
-        onDeleteSession={async (id) => {
-          const isCurrent = await handleDeleteSession(id);
-          if (isCurrent) setMessages(handleNewChat());
+        onSelectSession={async id => {
+          const msgs = await loadSession(id);
+          if (msgs) chat.loadChat(id, msgs);
         }}
-        onNewChat={onNewChatWrapper}
+        onDeleteSession={async id => {
+          await deleteSession(id);
+          if (id === chat.chatId) chat.loadChat(null, []);
+        }}
+        onNewChat={() => chat.loadChat(null, [])}
         onSelectFolder={handleSelectFolder}
         onFileClick={handleFileClick}
         onToggleContext={toggleContextFile}
@@ -86,23 +71,6 @@ function App() {
           </div>
           <div className="header-actions">
             <div className="header-group">
-              <button
-                className={`btn-toggle ${agentMode === 'plan' ? 'btn-toggle--active' : ''}`}
-                onClick={() => setAgentMode(agentMode === 'plan' ? 'act' : 'plan')}
-                title={agentMode === 'plan' ? 'Sadece planlıyor, dosya değiştirmiyor. Değiştirmek için tıkla.' : 'Değişiklikleri gerçekten uyguluyor. Sadece plan yaptırmak için tıkla.'}
-              >
-                {agentMode === 'plan' ? '📝 Plan Modu' : '⚡ Act Modu'}
-              </button>
-
-              <label className={`auto-approve-toggle ${settings.autoApprove ? 'auto-approve-toggle--active' : ''}`}>
-                <input type="checkbox" checked={settings.autoApprove} onChange={e => updateSetting('autoApprove', e.target.checked)} />
-                Oto-İzin
-              </label>
-            </div>
-
-            <div className="header-divider" />
-
-            <div className="header-group">
               <button className={`btn-toggle ${showPreview ? 'btn-toggle--active' : ''}`} onClick={() => setShowPreview(!showPreview)}>
                 Canvas {showPreview ? 'Açık' : 'Kapalı'}
               </button>
@@ -110,20 +78,6 @@ function App() {
               <button className={`btn-toggle ${isTerminalOpen ? 'btn-toggle--active' : ''}`} onClick={() => setIsTerminalOpen(!isTerminalOpen)}>
                 Terminal {isTerminalOpen ? 'Kapat' : 'Aç'}
               </button>
-
-              {settings.autoGitCommit && hasAutoCommit && (
-                <button
-                  className="btn-toggle"
-                  onClick={() => {
-                    if (window.confirm(`Sagent'in son otomatik commit'ini geri almak istiyor musun? Bu, "git revert" ile yapılır ve geri alınamaz.`)) {
-                      revertLastCommit();
-                    }
-                  }}
-                  title="Son otomatik commit'i geri al"
-                >
-                  ↩ Son Commit'i Geri Al
-                </button>
-              )}
             </div>
 
             <div className="header-divider" />
@@ -138,34 +92,38 @@ function App() {
 
         <div className="chat-and-viewer-container">
           <div className="chat-section">
-            <ChatArea 
-              messages={messages} 
-              loading={loading} 
-              loadingText={loadingText} 
-              isTerminalOpen={isTerminalOpen}
+            <ChatArea
+              messages={chat.messages}
+              running={chat.running}
+              streaming={chat.streaming}
+              status={chat.status}
+              permission={chat.permission}
+              notice={chat.notice}
+              onDismissNotice={() => chat.setNotice(null)}
+              onRespond={chat.respond}
+              onRewind={chat.rewind}
               onApplyCode={handleApplyCode}
               onRunCommand={cmd => { setTerminalInput(cmd); setIsTerminalOpen(true); }}
-              pendingApprovals={pendingApprovals}
-              onApprove={approvePending}
-              onReject={rejectPending}
-              onApproveAll={approveAll}
-              onRejectAll={rejectAll}
+              isTerminalOpen={isTerminalOpen}
             />
             
-            <ChatInput 
-              input={input}
-              onInputChange={setInput}
-              onSend={handleSend}
-              onStop={handleStopStream}
-              loading={loading}
+            <ChatInput
+              input={chat.input}
+              onInputChange={chat.setInput}
+              onSend={chat.send}
+              onStop={chat.stop}
+              running={chat.running}
               isConnected={isConnected}
-              activeFile={activeFile}
               contextFiles={contextFiles}
-              attachedImage={attachedImage}
-              onImageAttach={setAttachedImage}
+              onToggleContextFile={toggleContextFile}
+              attachedImage={chat.attachedImage}
+              onImageAttach={chat.setAttachedImage}
               files={files}
               currentPath={currentPath}
-              onAddContextFile={toggleContextFile}
+              mode={settings.permissionMode ?? 'default'}
+              onModeChange={m => updateSetting('permissionMode', m)}
+              onCycleMode={chat.cycleMode}
+              usage={chat.usage}
             />
 
             {isTerminalOpen && (

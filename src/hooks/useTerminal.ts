@@ -54,9 +54,7 @@ export function useTerminal(currentPath: string | null) {
     isTerminalOpen,
     setIsTerminalOpen,
     terminalEndRef,
-    addLog,
     clearLogs,
-    runShellCommand,
     handleTerminalSubmit,
   };
 }

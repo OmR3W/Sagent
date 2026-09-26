@@ -1,0 +1,338 @@
+// Ajan döngüsü: model → araçlar → model… Bağlam penceresini yönetir, izinleri sorar.
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import type { AgentEvent, Message, PermissionDecision, PermissionMode, PermissionRequest } from '../../src/types.ts';
+import { chat as llmChat, type LlmConfig, type ToolDef } from './llm.ts';
+import { isInside, runTool, shellLabel, toolDefs, type ChatState, type PermAsk, type Shell, type ToolContext } from './tools.ts';
+
+const execFileAsync = promisify(execFile);
+
+const BASE_PROMPT = `You are Sagent, an AI coding agent working in the user's project on their computer. You help with software engineering tasks: fixing bugs, adding features, refactoring, explaining code, running builds and tests.
+
+Always respond in the language the user writes in.
+
+# How to work
+- Understand before changing: find the relevant code with glob/grep and read it. Never guess file contents, paths or APIs.
+- Read a file before editing it. Use edit_file for changes to existing files; use write_file only for new files or complete rewrites.
+- Make the smallest change that fully solves the task and match the surrounding code style. Do not add features, files or comments nobody asked for.
+- After changing code, verify it when you can (build, type-check, tests, or running it) and fix what you broke.
+- For tasks with 3 or more steps, keep a todo list with todo_write and update it as you go.
+- Start dev servers, watchers and other long-running commands with run_in_background and check them with bash_output.
+- When a tool call fails, read the error and change your approach. Never repeat the same failing call.
+- If you are blocked, or the request is ambiguous in a way that matters, ask the user a short question instead of guessing.
+- Never run destructive commands (deleting data, force-pushing, rewriting git history) unless the user explicitly asked for it.
+
+# Communication
+- Be concise and direct. No filler, no emojis.
+- Refer to code as path:line.
+- When you finish, briefly summarize what you did and anything the user should know. Do not repeat file contents you already wrote.`;
+
+const PLAN_PROMPT = `# Plan mode is active
+The user wants to review a plan before anything changes. Do not modify files or run commands that change anything. Research with the read-only tools, then call exit_plan_mode with a concise plan. If the user only asked a question, answer it directly without exit_plan_mode.`;
+
+const INSTRUCTION_FILES = ['SAGENT.md', 'AGENTS.md', 'CLAUDE.md', '.sagent_memory.md'];
+
+/** Ortam + proje talimatları. Sohbet başına bir kez hesaplanır ki prompt öneki sabit kalsın. */
+async function environment(root: string, shell: Shell): Promise<string> {
+  const git = async (...args: string[]) => {
+    try { return (await execFileAsync('git', args, { cwd: root, timeout: 5000, windowsHide: true })).stdout.trim(); } catch { return ''; }
+  };
+  const status = await git('status', '--short', '--branch');
+  const lines = status.split('\n');
+  const log = status ? await git('log', '--oneline', '-5') : '';
+  let env = `# Environment
+Project root: ${root}
+Platform: ${process.platform}
+Shell for the bash tool: ${shellLabel(shell)}
+Date: ${new Date().toISOString().slice(0, 10)}`;
+  if (status) env += `\nGit status:\n${lines.slice(0, 20).join('\n')}${lines.length > 20 ? `\n… (${lines.length - 20} more)` : ''}`;
+  if (log) env += `\nRecent commits:\n${log}`;
+
+  const docs: string[] = [];
+  for (const f of INSTRUCTION_FILES) {
+    const text = await fs.readFile(path.join(root, f), 'utf8').catch(() => '');
+    if (text.trim()) docs.push(`## ${f}\n${text.trim().slice(0, 20_000)}`);
+  }
+  const rulesDir = path.join(root, '.sagentrules');
+  for (const f of (await fs.readdir(rulesDir).catch(() => [])).filter(f => f.endsWith('.md')).sort()) {
+    const text = await fs.readFile(path.join(rulesDir, f), 'utf8').catch(() => '');
+    if (text.trim()) docs.push(`## .sagentrules/${f}\n${text.trim().slice(0, 20_000)}`);
+  }
+  if (docs.length) env += `\n\n# Project instructions\nThe user wrote these instructions for this project. Follow them.\n\n${docs.join('\n\n')}`;
+  return env;
+}
+
+// ---------- İzinler ----------
+
+/** Onay sormadan çalışabilen komutlar. */
+const SAFE_COMMAND = /^(ls|dir|pwd|git (status|log|diff|show)|where|which|node -v|npm -v)(\s|$)/;
+
+/** Sormadan izin verilir mi? */
+export function autoAllowed(mode: PermissionMode, ask: PermAsk, chat: ChatState): boolean {
+  if (ask.kind === 'plan') return false;
+  if (mode === 'bypass') return true;
+  if (ask.kind === 'edit' && mode === 'acceptEdits' && ask.path && isInside(chat.root, ask.path)) return true;
+  if (ask.kind === 'bash' && ask.key && SAFE_COMMAND.test(ask.key) && !/--output/.test(ask.request.command ?? '')) return true;
+  return !!ask.key && chat.allow.has(ask.key);
+}
+
+function alwaysLabel(ask: PermAsk, chat: ChatState): string | undefined {
+  if (ask.kind === 'edit') return ask.path && isInside(chat.root, ask.path) ? 'Evet, bu oturumda düzenlemelere hep izin ver' : undefined;
+  if (!ask.key) return undefined;
+  if (ask.kind === 'bash') return `Evet, "${ask.key}" komutlarına bu oturumda izin ver`;
+  if (ask.kind === 'fetch') return `Evet, ${ask.key.slice(6)} için bu oturumda izin ver`;
+  if (ask.kind === 'read') return 'Evet, proje dışını okumaya bu oturumda izin ver';
+  return undefined;
+}
+
+// ---------- Bağlam yönetimi ----------
+
+const TRIGGER = 0.8, TRIM_TARGET = 0.6, TAIL = 0.3;
+const TRIMMED_STUB = '[Old tool output removed to save context. Run the tool again if you need it.]';
+
+const charsOf = (m: Message) =>
+  (m.content?.length ?? 0) + (m.attached?.length ?? 0) + (m.toolCalls ? JSON.stringify(m.toolCalls).length : 0)
+  + ((m.images?.length ?? 0) + (m.image ? 1 : 0)) * 3000 + 20;
+
+/** Modelin gördüğü kısım: son özetten itibaren; düşürülmüş araç çıktıları kısa bir notla. */
+export function modelView(transcript: Message[]): Message[] {
+  let start = 0;
+  for (let i = transcript.length - 1; i >= 0; i--) if (transcript[i].summary) { start = i; break; }
+  return transcript.slice(start).map(m => {
+    if (m.role === 'tool' && !m.toolCallId) return { role: 'user', content: m.content }; // eski oturum formatı
+    return m.trimmed ? { ...m, content: TRIMMED_STUB } : m;
+  });
+}
+
+const viewStart = (t: Message[]) => {
+  for (let i = t.length - 1; i >= 0; i--) if (t[i].summary) return i;
+  return 0;
+};
+
+/** Özetlenecek kısmın sonu: kuyruk bütçenin ~%30'u kadar kalır, araç sonucu ortadan bölünmez. */
+export function cutIndex(transcript: Message[], from: number, tailChars: number): number {
+  let k = transcript.length, acc = 0;
+  while (k > from + 1 && acc + charsOf(transcript[k - 1]) <= tailChars) acc += charsOf(transcript[--k]);
+  while (k < transcript.length && transcript[k].role === 'tool') k++;
+  return k;
+}
+
+function flatten(messages: Message[]): string {
+  return messages.map(m => {
+    const body = m.trimmed ? TRIMMED_STUB : (m.content ?? '');
+    if (m.role === 'tool') return `[tool result: ${m.name}]\n${body.length > 2000 ? body.slice(0, 2000) + '…' : body}`;
+    const calls = m.toolCalls?.map(c => `→ ${c.name}(${JSON.stringify(c.args).slice(0, 500)})`).join('\n') ?? '';
+    return `[${m.summary ? 'earlier summary' : m.role}]\n${body}${m.attached ? `\n(attached files omitted)` : ''}${calls ? '\n' + calls : ''}`;
+  }).join('\n\n');
+}
+
+const SUMMARY_PROMPT = `You are summarizing a coding session so the work can continue with a fresh context. Write compact notes covering:
+- The user's requests and goals, in their own words where it matters
+- Key decisions and constraints
+- Files read or changed, with the important details (paths, functions, what changed)
+- Errors hit and how they were resolved
+- Current state and the remaining next steps
+Be specific. Do not invent anything. Keep it under 600 words.`;
+
+async function summarize(llm: LlmConfig, messages: Message[], budgetChars: number, signal: AbortSignal, focus?: string): Promise<string> {
+  const text = flatten(messages);
+  const clipped = text.length > budgetChars ? `${text.slice(0, budgetChars * 0.3)}\n…\n${text.slice(text.length - budgetChars * 0.7)}` : text;
+  const res = await llmChat({ ...llm, temperature: 0.2 }, {
+    system: SUMMARY_PROMPT,
+    messages: [{ role: 'user', content: `${clipped}\n\n---\nSummarize the session above.${focus ? ` Focus on: ${focus}` : ''}` }],
+    tools: [],
+    signal,
+    onDelta: () => {},
+    maxTokens: Math.min(2048, llm.maxTokens),
+  });
+  if (!res.text.trim()) throw new Error('Özet boş döndü.');
+  return res.text.trim();
+}
+
+const summaryMessage = (text: string): Message => ({
+  role: 'user',
+  summary: true,
+  content: `This session continues from an earlier conversation that was summarized to save context:\n\n${text}`,
+});
+
+interface Budget { llm: LlmConfig; ctx: number; fixedChars: number; signal: AbortSignal; status: (t: string) => void }
+
+/** Gerekirse eski araç çıktılarını düşürür, yetmezse eski kısmı özetler. transcript yerinde değişir. */
+async function fitContext(transcript: Message[], chat: ChatState, b: Budget): Promise<void> {
+  const budget = (b.ctx - b.llm.maxTokens) * chat.cpt - b.fixedChars; // karakter
+  const size = () => modelView(transcript).reduce((n, m) => n + charsOf(m), 0);
+  if (size() <= budget * TRIGGER) return;
+
+  // 1) Son adımdan önceki araç çıktılarını, eskiden yeniye, hedefe inene kadar düşür (kalıcı: önek sabit kalsın).
+  let lastAssistant = transcript.length - 1;
+  while (lastAssistant > 0 && transcript[lastAssistant].role !== 'assistant') lastAssistant--;
+  for (let i = viewStart(transcript); i < lastAssistant && size() > budget * TRIM_TARGET; i++) {
+    const m = transcript[i];
+    if (m.role === 'tool' && !m.trimmed && m.content.length > 300) m.trimmed = true;
+  }
+  if (size() <= budget * TRIGGER) return;
+
+  // 2) Eski kısmı özetle.
+  const from = viewStart(transcript);
+  const k = cutIndex(transcript, from, budget * TAIL);
+  if (k > from + 1 && k < transcript.length) {
+    b.status('Bağlam doldu, eski konuşma özetleniyor…');
+    try {
+      const text = await summarize(b.llm, modelView(transcript.slice(0, k)), budget * 0.8, b.signal);
+      transcript.splice(k, 0, summaryMessage(text));
+      if (size() <= budget) return;
+    } catch (e) {
+      if (b.signal.aborted) throw e;
+      transcript.splice(k, 0, summaryMessage('[The earlier conversation was dropped to fit the context window; the summary failed.]'));
+      if (size() <= budget) return;
+    }
+  }
+  // 3) Son çare: görünen bütün araç çıktılarını düşür.
+  for (let i = viewStart(transcript); i < transcript.length; i++) {
+    if (transcript[i].role === 'tool' && transcript[i].content.length > 300) transcript[i].trimmed = true;
+  }
+}
+
+/** /compact: bütün konuşmayı özetleyip sona özet işareti koyar. */
+export async function compactNow(transcript: Message[], llm: LlmConfig, ctx: number, cpt: number, signal: AbortSignal, focus?: string): Promise<Message[]> {
+  const view = modelView(transcript);
+  if (!view.length) return transcript;
+  const text = await summarize(llm, view, (ctx - llm.maxTokens) * cpt * 0.8, signal, focus);
+  return [...transcript, summaryMessage(text)];
+}
+
+// ---------- Döngü ----------
+
+export interface RunOptions {
+  chat: ChatState;
+  llm: LlmConfig;
+  /** Modelin context uzunluğu (token). */
+  ctx: number;
+  shell: Shell;
+  maxTurns: number;
+  timeoutSec: number;
+  transcript: Message[];
+  userMessage: Message;
+  signal: AbortSignal;
+  emit: (e: AgentEvent) => void;
+  ask: (req: PermissionRequest) => Promise<PermissionDecision>;
+  getMode: () => PermissionMode;
+  setMode: (m: PermissionMode) => void;
+  describeError: (e: unknown) => string;
+}
+
+export const resultCapFor = (ctx: number) => Math.round(Math.min(30_000, Math.max(4_000, ctx * 0.25 * 3.5)));
+
+export async function runAgent(o: RunOptions): Promise<Message[]> {
+  const { chat, emit, signal } = o;
+  const transcript = [...o.transcript, o.userMessage];
+  const publish = () => emit({ type: 'messages', messages: [...transcript] });
+  const push = (m: Message) => { transcript.push(m); publish(); };
+  if (o.userMessage.id) chat.checkpoints.push({ messageId: o.userMessage.id, files: new Map() });
+  chat.env ??= await environment(chat.root, o.shell);
+  publish();
+
+  const permit = async (ask: PermAsk): Promise<PermissionDecision> => {
+    if (autoAllowed(o.getMode(), ask, chat)) return { allow: true };
+    const label = alwaysLabel(ask, chat);
+    const d = await o.ask({ ...ask.request, id: crypto.randomUUID(), alwaysLabel: label });
+    if (d.allow && d.always && label) {
+      if (ask.kind === 'edit') o.setMode('acceptEdits');
+      else chat.allow.add(ask.key!);
+    }
+    return d;
+  };
+  const toolCtx: ToolContext = { chat, shell: o.shell, timeoutSec: o.timeoutSec, signal, resultCap: resultCapFor(o.ctx), permit, setMode: o.setMode };
+
+  const repeats = new Map<string, number>();
+  let emptyRetried = false;
+  let streamed = { text: '', reasoning: '' };
+
+  try {
+    for (let turn = 1; ; turn++) {
+      if (signal.aborted) break;
+      if (turn > o.maxTurns) {
+        emit({ type: 'error', message: `Tur sınırına (${o.maxTurns}) ulaşıldı. Devam etmesi için "devam" yaz; sınırı Ayarlar'dan değiştirebilirsin.` });
+        break;
+      }
+      const mode = o.getMode();
+      const tools: ToolDef[] = toolDefs(o.shell, mode, o.timeoutSec);
+      const system = `${BASE_PROMPT}\n\n${chat.env}${mode === 'plan' ? `\n\n${PLAN_PROMPT}` : ''}`;
+      const fixedChars = system.length + JSON.stringify(tools).length;
+      await fitContext(transcript, chat, { llm: o.llm, ctx: o.ctx, fixedChars, signal, status: text => emit({ type: 'status', text }) });
+      const view = modelView(transcript);
+
+      emit({ type: 'turn_start' });
+      streamed = { text: '', reasoning: '' };
+      let lastProgress = 0;
+      const res = await llmChat(o.llm, {
+        system, messages: view, tools, signal,
+        onDelta: d => {
+          if (d.text) { streamed.text += d.text; emit({ type: 'text', delta: d.text }); }
+          if (d.reasoning) { streamed.reasoning += d.reasoning; emit({ type: 'reasoning', delta: d.reasoning }); }
+          if (d.status) emit({ type: 'status', text: d.status });
+          if (d.toolProgress && Date.now() - lastProgress > 250) {
+            lastProgress = Date.now();
+            emit({ type: 'status', text: `${d.toolProgress.name || 'araç'} hazırlanıyor… (${d.toolProgress.chars} karakter)` });
+          }
+        },
+      });
+
+      if (res.promptTokens) {
+        const sent = fixedChars + view.reduce((n, m) => n + charsOf(m), 0);
+        chat.cpt = Math.min(6, Math.max(2, sent / res.promptTokens));
+        emit({ type: 'usage', promptTokens: res.promptTokens, contextTokens: o.ctx });
+      }
+
+      if (!res.text.trim() && !res.toolCalls.length) {
+        if (!emptyRetried) { emptyRetried = true; continue; }
+        emit({ type: 'error', message: res.finish === 'length' ? 'Model çıktı sınırına ulaştı ama görünür yanıt üretmedi (düşünme çok uzun olabilir). Maks çıktı token\'ı artır ya da düşünme seviyesini düşür.' : 'Model boş yanıt döndü.' });
+        if (res.reasoning) push({ role: 'assistant', content: '', reasoning: res.reasoning });
+        break;
+      }
+      emptyRetried = false;
+      push({ role: 'assistant', content: res.text, reasoning: res.reasoning || undefined, toolCalls: res.toolCalls.length ? res.toolCalls : undefined });
+      streamed = { text: '', reasoning: '' };
+      if (!res.toolCalls.length) {
+        if (res.finish === 'length') emit({ type: 'error', message: 'Yanıt maks çıktı token sınırında kesildi. Ayarlar\'dan artırabilir ya da "devam" yazabilirsin.' });
+        break;
+      }
+
+      let stop = false;
+      for (const call of res.toolCalls) {
+        if (stop || signal.aborted) {
+          push({ role: 'tool', toolCallId: call.id, name: call.name, content: 'Skipped: the run was stopped before this call.', meta: { isError: true, summary: 'Atlandı' } });
+          continue;
+        }
+        if (call.args.__invalid !== undefined && res.finish === 'length') {
+          push({ role: 'tool', toolCallId: call.id, name: call.name, content: 'Error: your output hit the max output token limit, so the arguments were cut off. Split the work into smaller steps (e.g. create the file with part of the content, then add the rest with edit_file).', meta: { isError: true, summary: 'Çıktı sınırında kesildi' } });
+          continue;
+        }
+        const key = call.name + JSON.stringify(call.args);
+        const seen = (repeats.get(key) ?? 0) + 1;
+        repeats.set(key, seen);
+        if (seen >= 5) {
+          push({ role: 'tool', toolCallId: call.id, name: call.name, content: 'Error: this exact call was repeated too many times.', meta: { isError: true, summary: 'Tekrar döngüsü' } });
+          emit({ type: 'error', message: `Model aynı çağrıyı (${call.name}) tekrar edip duruyor; döngü durduruldu. Yönlendirip "devam" diyebilirsin.` });
+          stop = true;
+          continue;
+        }
+        const r = await runTool(call, toolCtx, tools);
+        let content = r.content;
+        if (seen === 3) content += '\n\n[Note: you have made this exact call 3 times. Its result will not change; try a different approach.]';
+        push({ role: 'tool', toolCallId: call.id, name: call.name, content, meta: r.meta });
+        if (r.rejected) stop = true;
+      }
+      if (stop) break;
+    }
+  } catch (e) {
+    if (!signal.aborted) emit({ type: 'error', message: o.describeError(e) });
+  }
+  // Durdurulan yanıtın yarım kısmı kaybolmasın.
+  if (signal.aborted && (streamed.text.trim() || streamed.reasoning.trim())) {
+    push({ role: 'assistant', content: streamed.text, reasoning: streamed.reasoning || undefined });
+  }
+  return transcript;
+}

@@ -129,7 +129,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
             value={settings.contextLength ?? 0}
             onChange={(e) => onUpdate('contextLength', parseInt(e.target.value))}
           >
-            <option value={0}>{settings.apiProvider === 'local' ? "Otomatik — LM Studio'da yüklü ayarı kullan" : 'Otomatik (16K varsayılır)'}</option>
+            <option value={0}>{
+              settings.apiProvider === 'local' ? "Otomatik — LM Studio'da yüklü ayarı kullan"
+              : settings.apiProvider === 'ollama' ? "Otomatik — Ollama'nın varsayılanı (çoğu zaman ajan için az)"
+              : 'Otomatik — sağlayıcının sınırı'
+            }</option>
             {[4096, 8192, 16384, 32768, 65536, 131072].map(n => (
               <option key={n} value={n} disabled={modelMaxCtx > 0 && n > modelMaxCtx}>{n / 1024}K</option>
             ))}
@@ -137,11 +141,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
           <span className="settings-hint">
             Büyük context daha çok VRAM/RAM ister. Model belleğe sığmazsa yükleme başarısız olur ya da yavaşlar; küçült.
             {modelMaxCtx > 0 && ` Bu modelin desteklediği en fazla: ${Math.round(modelMaxCtx / 1024)}K.`}
-            {settings.apiProvider === 'local' && ' Değişiklik bir sonraki mesajda modeli yeniden yükler.'}
+            {isLocal && ' Değişiklik bir sonraki mesajda modeli yeniden yükler.'}
           </span>
         </div>
 
-        {settings.apiProvider === 'local' && (
+        {isLocal && (
           <>
             <div className="settings-group">
               <label>GPU offload</label>
@@ -150,7 +154,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
                 value={settings.gpuOffload ?? 'auto'}
                 onChange={(e) => onUpdate('gpuOffload', e.target.value as SagentSettings['gpuOffload'])}
               >
-                <option value="auto">LM Studio'nun ayarı</option>
+                <option value="auto">{settings.apiProvider === 'ollama' ? "Ollama'nın ayarı" : "LM Studio'nun ayarı"}</option>
                 <option value="max">Tamamı GPU'da (en hızlı, en çok VRAM)</option>
                 <option value="0.75">%75 GPU</option>
                 <option value="0.5">%50 GPU</option>
@@ -167,7 +171,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
                   checked={settings.unloadOtherModels ?? true}
                   onChange={(e) => onUpdate('unloadOtherModels', e.target.checked)}
                 />
-                Model yüklerken LM Studio'daki diğer modelleri boşalt (VRAM'i tek modele ver)
+                Model yüklerken diğer yüklü modelleri boşalt (VRAM'i tek modele ver)
               </label>
             </div>
           </>
@@ -183,13 +187,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
 
         <div className="settings-group">
           <label>Tek görevde en fazla otomatik tur</label>
-          {numberInput('maxAgentTurns', 15, 1)}
+          {numberInput('maxAgentTurns', 50, 1)}
+          <span className="settings-hint">Model bu kadar araç turu sonunda durur ve özet verir; kaldığı yerden "devam" diyebilirsin.</span>
         </div>
 
         <div className="settings-group">
           <label>Komut zaman aşımı (saniye)</label>
-          {numberInput('commandTimeoutSec', 45, 5)}
-          <span className="settings-hint">Uzun süren komutlar (build, test) bu süreden sonra durdurulur. Sunucular için ajan spawn_command kullanır.</span>
+          {numberInput('commandTimeoutSec', 120, 5)}
+          <span className="settings-hint">Uzun süren komutlar (build, test) bu süreden sonra durdurulur. Sunucu gibi bitmeyen komutları ajan arka planda (run_in_background) başlatır.</span>
         </div>
 
         <div className="settings-group">
@@ -215,40 +220,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
           </label>
         </div>
 
-        <div className="settings-checkbox-group">
-          <label>
-            <input 
-              type="checkbox" 
-              checked={settings.autoDevServer ?? true} 
-              onChange={(e) => onUpdate('autoDevServer', e.target.checked)} 
-            />
-            Projelerde otomatik "npm run dev" başlatmayı dene
-          </label>
-        </div>
-
-        <div className="settings-checkbox-group">
-          <label>
-            <input 
-              type="checkbox" 
-              checked={settings.autoGitCommit ?? false} 
-              onChange={(e) => onUpdate('autoGitCommit', e.target.checked)} 
-            />
-            Her dosya değişikliğinden sonra otomatik git commit at
-          </label>
-        </div>
-
-        {settings.apiProvider !== 'anthropic' && (
-          <div className="settings-checkbox-group">
-            <label>
-              <input
-                type="checkbox"
-                checked={settings.useNativeTools ?? false}
-                onChange={(e) => onUpdate('useNativeTools', e.target.checked)}
-              />
-              Native Function-Calling kullan (XML yerine) — {settings.apiProvider === 'local' ? 'LM Studio' : 'bu sağlayıcı'} destekliyor
-            </label>
-          </div>
-        )}
 
         <div className="settings-group">
           <label>Reasoning (Düşünce Süreci)</label>
@@ -263,9 +234,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
             <option value="high">Yüksek — daha yavaş, daha derin düşünür</option>
           </select>
           <span className="settings-hint">
-            Not: Bu, modele bir rica — garantili bir API kontrolü değil. Bazı modeller/sürümler
-            görmezden gelebilir.
+            LM Studio/OpenAI'da reasoning_effort, Ollama'da think olarak gönderilir; modelin desteklemesi gerekir.
           </span>
+        </div>
+
+        <div className="settings-group">
+          <label>Ajanın komut kabuğu</label>
+          <select
+            className="settings-input"
+            value={settings.shell ?? 'auto'}
+            onChange={(e) => onUpdate('shell', e.target.value as SagentSettings['shell'])}
+          >
+            <option value="auto">Otomatik (Git Bash varsa o, yoksa PowerShell)</option>
+            <option value="bash">Bash (Git Bash)</option>
+            <option value="powershell">PowerShell</option>
+          </select>
         </div>
 
         <div className="settings-footer">

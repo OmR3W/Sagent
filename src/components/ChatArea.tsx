@@ -1,101 +1,100 @@
-import React, { useRef, useEffect, useState } from 'react';
-import type { Message, PendingApproval } from '../types';
+import React, { useRef, useEffect, useState, useMemo } from 'react';
+import type { Message, PermissionDecision, PermissionRequest } from '../types';
+import type { Notice } from '../hooks/useChat';
 import { MessageBubble } from './MessageBubble';
-import { ApprovalCard, BatchApprovalBar } from './ApprovalCard';
+import { PermissionCard } from './PermissionCard';
 
-interface ChatAreaProps {
+interface Props {
   messages: Message[];
-  loading: boolean;
-  loadingText: string;
+  running: boolean;
+  streaming: { text: string; reasoning: string };
+  status: string;
+  permission: PermissionRequest | null;
+  notice: Notice | null;
+  onDismissNotice: () => void;
+  onRespond: (d: PermissionDecision) => void;
+  onRewind: (id: string) => void;
+  onApplyCode: (code: string) => void;
+  onRunCommand: (cmd: string) => void;
   isTerminalOpen: boolean;
-  onApplyCode?: (code: string) => void;
-  onRunCommand?: (cmd: string) => void;
-  pendingApprovals?: PendingApproval[];
-  onApprove?: (id: string) => void;
-  onReject?: (id: string) => void;
-  onApproveAll?: () => void;
-  onRejectAll?: () => void;
 }
 
-export const ChatArea: React.FC<ChatAreaProps> = ({
-  messages, loading, loadingText, isTerminalOpen, onApplyCode, onRunCommand,
-  pendingApprovals = [], onApprove = () => {}, onReject = () => {},
-  onApproveAll = () => {}, onRejectAll = () => {}
-}) => {
+const StatusLine: React.FC<{ text: string }> = ({ text }) => {
+  const [t0] = useState(() => Date.now());
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const iv = setInterval(() => tick(n => n + 1), 1000);
+    return () => clearInterval(iv);
+  }, []);
+  return (
+    <div className="status-line">
+      <span className="status-spinner">✻</span> {text} <span className="status-hint">({Math.floor((Date.now() - t0) / 1000)} sn · esc ile durdur)</span>
+    </div>
+  );
+};
+
+export const ChatArea: React.FC<Props> = (p) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const [showScrollButton, setShowScrollButton] = useState(false);
 
-  const handleScroll = () => {
-    if (containerRef.current) {
-      const { scrollTop, scrollHeight, clientHeight } = containerRef.current;
-      setShowScrollButton(scrollHeight - scrollTop - clientHeight > 100);
-    }
+  // Akış sırasında her delta'da tüm transkripti yeniden çizmemek için liste sadece mesajlar
+  // değişince yeniden kurulur; geri çağrılar ref üzerinden her zaman güncel olanı çağırır.
+  const cb = useRef(p);
+  cb.current = p;
+  const list = useMemo(() => {
+    const results = new Map<string, Message>();
+    for (const m of p.messages) if (m.role === 'tool' && m.toolCallId) results.set(m.toolCallId, m);
+    const handlers = {
+      onRewind: (id: string) => cb.current.onRewind(id),
+      onApplyCode: (c: string) => cb.current.onApplyCode(c),
+      onRunCommand: (c: string) => cb.current.onRunCommand(c),
+    };
+    return p.messages
+      .filter(m => !(m.role === 'tool' && m.toolCallId))
+      .map((m, i) => <MessageBubble key={m.id ?? i} msg={m} results={results} running={p.running} {...handlers} />);
+  }, [p.messages, p.running]);
+
+  const nearBottom = () => {
+    const el = containerRef.current;
+    return !el || el.scrollHeight - el.scrollTop - el.clientHeight < 150;
   };
 
   useEffect(() => {
-    if (containerRef.current) {
-      const { scrollTop, scrollHeight, clientHeight } = containerRef.current;
-      const isNearBottom = scrollHeight - scrollTop - clientHeight < 150;
-      if (isNearBottom) {
-        endRef.current?.scrollIntoView({ behavior: 'auto' });
-      }
-    }
-  }, [messages, loading]);
+    if (nearBottom()) endRef.current?.scrollIntoView({ behavior: 'auto' });
+  }, [p.messages, p.streaming, p.permission, p.status, p.notice]);
 
-  // Group multiple AI turns and System tool responses into a single visual message bubble
-  const groupedMessages: Message[] = [];
-  
-  messages.forEach(m => {
-    if (m.role === 'user') {
-      groupedMessages.push({ ...m });
-    } else {
-      if (groupedMessages.length === 0 || groupedMessages[groupedMessages.length - 1].role === 'user') {
-        // Start a new group
-        groupedMessages.push({ ...m });
-      } else {
-        // Append to the last assistant group
-        const last = groupedMessages[groupedMessages.length - 1];
-        
-        if (m.reasoning) {
-          last.reasoning = (last.reasoning ? last.reasoning + '\n\n' : '') + m.reasoning;
-        }
-        
-        if (m.content) {
-          let contentToAdd = m.content;
-          if (m.role === 'system') {
-            const systemTitle = contentToAdd.split('\n')[0].replace('[SİSTEM OTOMATİK MESAJI] -', '').replace('[SİSTEM UYARISI]', '').trim() || 'Sistem Logu';
-            contentToAdd = `\n\n**[⚙️ ${systemTitle}]**\n\`\`\`bash\n${m.content}\n\`\`\``;
-          } else {
-            contentToAdd = `\n\n${m.content}`;
-          }
-          last.content = (last.content || '') + contentToAdd;
-        }
-      }
-    }
-  });
+  const { streaming, running } = p;
+  const statusText = p.status || (streaming.reasoning && !streaming.text ? 'Düşünüyor…' : streaming.text ? 'Yazıyor…' : 'Çalışıyor…');
 
   return (
-    <div className="chat-area" ref={containerRef} onScroll={handleScroll}>
+    <div className="chat-area" ref={containerRef} onScroll={() => setShowScrollButton(!nearBottom())}>
       <div className="chat-message-list">
-        {groupedMessages.map((msg, i) => (
-          <MessageBubble 
-            key={i} 
-            msg={msg} 
-            isStreaming={loading && i === groupedMessages.length - 1 && msg.role !== 'user'}
-            onApplyCode={onApplyCode}
-            onRunCommand={onRunCommand}
-          />
-        ))}
-        <BatchApprovalBar count={pendingApprovals.length} onApproveAll={onApproveAll} onRejectAll={onRejectAll} />
-        {pendingApprovals.map(item => (
-          <ApprovalCard key={item.id} item={item} onApprove={onApprove} onReject={onReject} />
-        ))}
-        {loading && (
-          <div className="chat-loading-indicator">
-            <div className="thinking-badge">
-              <span>✨</span> {loadingText}
-            </div>
+        {!p.messages.length && !running && (
+          <div className="chat-empty">
+            <div className="chat-empty-title">Sagent</div>
+            <div>Projende ne yapmak istediğini yaz. Dosya eklemek için <b>@</b>, konuşmayı özetlemek için <b>/compact</b>, temizlemek için <b>/clear</b>.</div>
+            <div className="chat-empty-hint">Shift+Tab ile izin modunu değiştir · Esc ile durdur</div>
+          </div>
+        )}
+        {list}
+        {running && (streaming.reasoning || streaming.text) && (
+          <div className="message-row message-row--assistant">
+            {streaming.reasoning && (
+              <details className="sagent-reasoning" open={!streaming.text}>
+                <summary>✻ Düşünce</summary>
+                <div className="sagent-reasoning-content">{streaming.reasoning}</div>
+              </details>
+            )}
+            {streaming.text && <pre className="streaming-raw-text">{streaming.text}</pre>}
+          </div>
+        )}
+        {p.permission && <PermissionCard key={p.permission.id} request={p.permission} onRespond={p.onRespond} />}
+        {running && !p.permission && <StatusLine text={statusText} />}
+        {p.notice && (
+          <div className={`chat-notice chat-notice--${p.notice.kind}`}>
+            <span>{p.notice.text}</span>
+            <button onClick={p.onDismissNotice} title="Kapat">✕</button>
           </div>
         )}
         <div ref={endRef} />
@@ -104,7 +103,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       {showScrollButton && (
         <button
           className="scroll-bottom-btn"
-          style={{ bottom: isTerminalOpen ? '320px' : '100px' }}
+          style={{ bottom: p.isTerminalOpen ? '320px' : '100px' }}
           onClick={() => endRef.current?.scrollIntoView({ behavior: 'smooth' })}
           title="En aşağı kaydır"
         >

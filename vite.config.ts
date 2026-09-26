@@ -12,7 +12,7 @@ export default defineConfig({
         vite: {
           build: {
             rolldownOptions: {
-              external: ['@lmstudio/sdk', 'puppeteer', 'ignore'],
+              external: ['@lmstudio/sdk', 'ignore'],
             },
           },
         },

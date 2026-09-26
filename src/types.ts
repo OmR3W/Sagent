@@ -1,5 +1,6 @@
+export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'bypass';
+
 export interface SagentSettings {
-  autoApprove: boolean;
   apiProvider: string;
   apiBaseUrl: string;
   apiKey: string;
@@ -8,25 +9,24 @@ export interface SagentSettings {
   notificationsEnabled: boolean;
   localPort?: number;
   temperature?: number;
-  autoDevServer?: boolean;
-  autoGitCommit?: boolean;
-  useNativeTools?: boolean;
   reasoningMode?: ReasoningMode;
-  /** Token. 0 = otomatik (LM Studio'da yüklü modelin ayarı). */
+  /** Token. 0 = otomatik (sağlayıcıda yüklü modelin ayarı). */
   contextLength?: number;
-  /** 'auto' = LM Studio'nun kendi ayarı. */
+  /** 'auto' = sağlayıcının kendi ayarı. */
   gpuOffload?: 'auto' | 'max' | 'off' | '0.75' | '0.5' | '0.25';
   maxOutputTokens?: number;
-  /** Seçili model yüklenirken LM Studio'daki diğer LLM'leri boşalt (VRAM'i tek modele ver). */
+  /** Seçili model yüklenirken diğer modelleri boşalt (VRAM'i tek modele ver). */
   unloadOtherModels?: boolean;
   maxAgentTurns?: number;
   commandTimeoutSec?: number;
+  permissionMode?: PermissionMode;
+  /** Ajanın komut kabuğu. 'auto' = Git Bash varsa o, yoksa PowerShell. */
+  shell?: 'auto' | 'bash' | 'powershell';
 }
 
 export type ReasoningMode = 'off' | 'low' | 'medium' | 'high';
 
 export const DEFAULT_SETTINGS: SagentSettings = {
-  autoApprove: false,
   apiProvider: 'local',
   apiBaseUrl: '',
   apiKey: '',
@@ -35,25 +35,103 @@ export const DEFAULT_SETTINGS: SagentSettings = {
   notificationsEnabled: true,
   localPort: 0,
   temperature: 0.3,
-  autoDevServer: true,
-  autoGitCommit: false,
-  useNativeTools: false,
   reasoningMode: 'low',
   contextLength: 0,
   gpuOffload: 'auto',
   maxOutputTokens: 8192,
   unloadOtherModels: true,
-  maxAgentTurns: 15,
-  commandTimeoutSec: 45,
+  maxAgentTurns: 50,
+  commandTimeoutSec: 120,
+  permissionMode: 'default',
+  shell: 'auto',
 };
 
+export interface ToolCall {
+  id: string;
+  name: string;
+  args: Record<string, any>;
+}
+
+export interface Todo {
+  content: string;
+  status: 'pending' | 'in_progress' | 'completed';
+}
+
+export interface EditDiff {
+  path: string;
+  startLine: number;
+  removed: string[];
+  added: string[];
+}
+
+/** Sadece arayüz için; modele gönderilmez. */
+export interface ToolMeta {
+  isError?: boolean;
+  /** Tek satırlık sonuç özeti ("120 satır", "çıkış kodu 1"). */
+  summary?: string;
+  diff?: EditDiff;
+  todos?: Todo[];
+}
+
 export interface Message {
-  role: 'user' | 'assistant' | 'system';
+  /** Kullanıcı mesajlarında: geri alma (rewind) noktası. */
+  id?: string;
+  /** 'system' sadece eski oturumlarda bulunur. */
+  role: 'user' | 'assistant' | 'tool' | 'system';
   content: string;
   reasoning?: string;
+  /** data: URL görseller. */
+  images?: string[];
+  /** Eski oturum formatı. */
   image?: string;
-  agentRole?: string;
+  toolCalls?: ToolCall[];
+  toolCallId?: string;
+  /** Araç mesajında aracın adı. */
+  name?: string;
+  meta?: ToolMeta;
+  /** Bağlam özeti: model bu mesajdan öncesini görmez. */
+  summary?: boolean;
+  /** Eski araç çıktısı bağlamdan düşürüldü (ekranda tamamı kalır). */
+  trimmed?: boolean;
+  /** @ ile eklenen dosyaların içeriği; modele gider, ekranda gösterilmez. */
+  attached?: string;
+  /** @ ile eklenen dosya yolları. */
+  attachedFiles?: string[];
 }
+
+export interface PermissionRequest {
+  id: string;
+  tool: string;
+  title: string;
+  command?: string;
+  diff?: EditDiff;
+  /** write_file: dosyanın eski ve yeni tam hali. */
+  before?: string;
+  after?: string;
+  plan?: string;
+  url?: string;
+  /** Doluysa "oturum boyunca izin ver" seçeneği bu açıklamayla gösterilir. */
+  alwaysLabel?: string;
+}
+
+export interface PermissionDecision {
+  allow: boolean;
+  always?: boolean;
+  feedback?: string;
+  /** Plan onayında geçilecek mod. */
+  mode?: PermissionMode;
+}
+
+export type AgentEvent =
+  | { type: 'messages'; messages: Message[] }
+  | { type: 'turn_start' }
+  | { type: 'text'; delta: string }
+  | { type: 'reasoning'; delta: string }
+  | { type: 'status'; text: string }
+  | { type: 'permission'; request: PermissionRequest }
+  | { type: 'usage'; promptTokens: number; contextTokens: number }
+  | { type: 'error'; message: string }
+  | { type: 'mode'; mode: PermissionMode };
 
 export interface SessionSummary {
   id: string;
@@ -73,38 +151,4 @@ export interface ConnectionStatus {
   model?: string;
 }
 
-export interface ToolMatch {
-  type: string;
-  params: Record<string, string>;
-  raw: string;
-  index: number;
-}
-
-export interface StreamDelta {
-  content?: string;
-  reasoning?: string;
-  finishReason?: string | null;
-  toolCallDeltas?: any[];
-}
-
-export interface PendingApproval {
-  id: string;
-  kind: 'write' | 'delete' | 'append' | 'command';
-  file?: string;
-  command?: string;
-  before?: string;
-  after?: string;
-  toolType: string;
-  autoCount?: number;
-  /** Onaylanınca çalışır; dönen metin modele geri bildirilir. */
-  execute: () => Promise<string>;
-}
-
-export const KEEP_RECENT_VERBATIM = 8;
 export const MAX_TERMINAL_LINES = 500;
-
-export const ROLE_COLORS: Record<string, string> = {
-  architect: '#f59e0b',
-  coder: '#3b82f6',
-  tester: '#10b981',
-};

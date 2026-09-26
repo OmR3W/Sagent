@@ -1,104 +1,45 @@
 import { useState, useEffect, useRef } from 'react';
 import type { Message, SessionSummary } from '../types';
 
-const WELCOME_MSG: Message = {
-  role: 'assistant',
-  content: 'Merhaba! Ben Sagent. Projeni analiz etmeye ve geliştirmeye hazırım. Klasörünü seçtikten sonra komutlarını bekliyorum.',
-};
-
 export function useSession() {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
-  const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
-  const currentSessionIdRef = useRef<string | null>(null);
+  const sessionsRef = useRef<SessionSummary[]>([]);
 
   const loadSessions = async () => {
     try {
-      if (window.sagentAPI.getSessions) {
-        const s = await window.sagentAPI.getSessions();
-        setSessions(s);
-      }
-    } catch { /* ignore */ }
+      const s: SessionSummary[] = await window.sagentAPI.getSessions();
+      sessionsRef.current = s;
+      setSessions(s);
+    } catch { /* oturum dizini okunamadı */ }
   };
 
   useEffect(() => { loadSessions(); }, []);
 
-  const saveCurrentSession = async (history: Message[]) => {
-    try {
-      if (!window.sagentAPI?.saveSession) return;
-
-      const realMessages = history.filter(
-        m => !(m.role === 'system' && m.content.includes('Sen Sagent adında')) && !(m.role === 'assistant' && m.content === WELCOME_MSG.content)
-      );
-      if (realMessages.length === 0) return;
-
-      let id = currentSessionIdRef.current;
-      let title = 'Yeni Sohbet';
-      let createdAt = new Date().toISOString();
-
-      if (!id) {
-        id = Date.now().toString();
-        currentSessionIdRef.current = id;
-        setCurrentSessionId(id);
-        const firstUser = realMessages.find(m => m.role === 'user');
-        if (firstUser?.content) {
-          title = firstUser.content.substring(0, 30) + (firstUser.content.length > 30 ? '...' : '');
-        }
-      } else {
-        const existing = sessions.find(s => s.id === id);
-        if (existing) {
-          title = existing.title;
-          createdAt = existing.createdAt || createdAt;
-        }
-      }
-
-      const totalChars = history.reduce((acc, m) => acc + (m.content?.length || 0), 0);
-      const sessionData = {
-        id,
-        title,
-        createdAt,
-        updatedAt: new Date().toISOString(),
-        totalTokens: Math.ceil(totalChars / 4),
-        messages: history,
-      };
-
-      const res = await window.sagentAPI.saveSession(sessionData);
-      if (res?.error) console.error('Save Session Error:', res.error);
-      loadSessions();
-    } catch (e) {
-      console.error('saveCurrentSession crash:', e);
-    }
+  const saveSession = async (id: string, messages: Message[]) => {
+    if (!messages.length) return;
+    const existing = sessionsRef.current.find(s => s.id === id);
+    const firstUser = messages.find(m => m.role === 'user' && !m.summary)?.content ?? 'Yeni Sohbet';
+    const res = await window.sagentAPI.saveSession({
+      id,
+      title: existing?.title ?? (firstUser.length > 40 ? firstUser.slice(0, 40) + '…' : firstUser),
+      createdAt: existing?.createdAt ?? new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      totalTokens: Math.ceil(messages.reduce((n, m) => n + (m.content?.length || 0), 0) / 4),
+      messages,
+    });
+    if (res?.error) console.error('Oturum kaydedilemedi:', res.error);
+    loadSessions();
   };
 
-  const handleSelectSession = async (id: string) => {
+  const loadSession = async (id: string): Promise<Message[] | null> => {
     const session = await window.sagentAPI.getSession(id);
-    if (session) {
-      setCurrentSessionId(id);
-      currentSessionIdRef.current = id;
-      return session.messages as Message[];
-    }
-    return null;
+    return session ? (session.messages as Message[]) : null;
   };
 
-  const handleNewChat = (): Message[] => {
-    setCurrentSessionId(null);
-    currentSessionIdRef.current = null;
-    return [WELCOME_MSG];
-  };
-
-  const handleDeleteSession = async (id: string) => {
+  const deleteSession = async (id: string) => {
     await window.sagentAPI.deleteSession(id);
     loadSessions();
-    return currentSessionId === id;
   };
 
-  return {
-    sessions,
-    currentSessionId,
-    setCurrentSessionId,
-    saveCurrentSession,
-    handleSelectSession,
-    handleNewChat,
-    handleDeleteSession,
-    WELCOME_MSG,
-  };
+  return { sessions, saveSession, loadSession, deleteSession };
 }

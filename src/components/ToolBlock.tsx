@@ -1,0 +1,120 @@
+import React, { useState } from 'react';
+import type { EditDiff, Message, ToolCall } from '../types';
+
+type DiffLine = { type: 'same' | 'add' | 'del'; text: string; n?: number } | null;
+
+const MAX_DIFF_LINES = 1500; // üstü: LCS tablosu çok büyür, ham içeriğe düş
+
+/** Satır bazlı LCS diff'i; değişmeyen uzun bölgeler null (⋯) ile kısaltılır. */
+export function lineDiff(before: string, after: string, context = 2): DiffLine[] | null {
+  const a = before ? before.split('\n') : [];
+  const b = after.split('\n');
+  if (a.length > MAX_DIFF_LINES || b.length > MAX_DIFF_LINES) return null;
+  const m = a.length, n = b.length;
+  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = m - 1; i >= 0; i--)
+    for (let j = n - 1; j >= 0; j--)
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+
+  const all: NonNullable<DiffLine>[] = [];
+  let i = 0, j = 0;
+  while (i < m || j < n) {
+    if (i < m && j < n && a[i] === b[j]) { all.push({ type: 'same', text: a[i], n: j + 1 }); i++; j++; }
+    else if (j >= n || (i < m && dp[i + 1][j] >= dp[i][j + 1])) { all.push({ type: 'del', text: a[i], n: i + 1 }); i++; }
+    else { all.push({ type: 'add', text: b[j], n: j + 1 }); j++; }
+  }
+  const keep = all.map(() => false);
+  all.forEach((l, k) => {
+    if (l.type !== 'same') for (let x = Math.max(0, k - context); x <= Math.min(all.length - 1, k + context); x++) keep[x] = true;
+  });
+  const out: DiffLine[] = [];
+  all.forEach((l, k) => {
+    if (keep[k]) out.push(l);
+    else if (out.length && out[out.length - 1] !== null) out.push(null);
+  });
+  if (out[out.length - 1] === null) out.pop();
+  return out;
+}
+
+export const DiffView: React.FC<{ lines: DiffLine[] }> = ({ lines }) => (
+  <div className="diff-view">
+    {lines.length === 0 && <div className="diff-line diff-line--same">(değişiklik yok)</div>}
+    {lines.slice(0, 600).map((l, k) => l === null
+      ? <div key={k} className="diff-line diff-line--gap">⋯</div>
+      : (
+        <div key={k} className={`diff-line diff-line--${l.type}`}>
+          <span className="diff-line-no">{l.n}</span>
+          <span className="diff-line-marker">{l.type === 'add' ? '+' : l.type === 'del' ? '-' : ' '}</span>
+          <span className="diff-line-text">{l.text}</span>
+        </div>
+      ))}
+    {lines.length > 600 && <div className="diff-line diff-line--gap">… {lines.length - 600} satır daha</div>}
+  </div>
+);
+
+export const editDiffLines = (d: EditDiff): DiffLine[] => [
+  ...d.removed.map((text, k) => ({ type: 'del' as const, text, n: d.startLine + k })),
+  ...d.added.map((text, k) => ({ type: 'add' as const, text, n: d.startLine + k })),
+];
+
+const clip = (s: unknown, n = 90) => {
+  const t = String(s ?? '').replace(/\s+/g, ' ').trim();
+  return t.length > n ? t.slice(0, n) + '…' : t;
+};
+
+/** Claude Code tarzı başlık: fiil + kısa argüman. */
+export function toolLabel(call: ToolCall): [string, string] {
+  const a = call.args || {};
+  switch (call.name) {
+    case 'read_file': return ['Read', clip(a.path) + (a.offset ? `:${a.offset}` : '')];
+    case 'edit_file': return ['Update', clip(a.path)];
+    case 'write_file': return ['Write', clip(a.path)];
+    case 'bash': return [a.run_in_background ? 'Bash (arka plan)' : 'Bash', clip(a.command, 120)];
+    case 'bash_output': return ['BashOutput', clip(a.id)];
+    case 'kill_shell': return ['KillShell', clip(a.id)];
+    case 'glob': return ['Glob', clip(a.pattern) + (a.path ? ` · ${clip(a.path, 40)}` : '')];
+    case 'grep': return ['Search', clip(a.pattern, 60) + (a.glob ? ` · ${a.glob}` : '') + (a.path ? ` · ${clip(a.path, 40)}` : '')];
+    case 'todo_write': return ['Update Todos', ''];
+    case 'web_fetch': return ['Fetch', clip(a.url)];
+    case 'web_search': return ['WebSearch', clip(a.query)];
+    case 'exit_plan_mode': return ['Plan', ''];
+    default: return [call.name, clip(JSON.stringify(a))];
+  }
+}
+
+const TODO_ICON = { completed: '☑', in_progress: '◐', pending: '☐' } as const;
+
+interface Props {
+  call: ToolCall;
+  result?: Message;
+  /** Sonuç yoksa: true = hâlâ çalışıyor, false = kesildi. */
+  pending: boolean;
+}
+
+export const ToolBlock: React.FC<Props> = ({ call, result, pending }) => {
+  const [open, setOpen] = useState(false);
+  const [verb, arg] = toolLabel(call);
+  const meta = result?.meta;
+  const state = !result ? (pending ? 'running' : 'error') : meta?.isError ? 'error' : 'ok';
+  const summary = !result ? (pending ? 'Çalışıyor…' : 'Kesildi') : meta?.summary ?? '';
+
+  return (
+    <div className="tool-block">
+      <div className="tool-head" onClick={() => result && setOpen(o => !o)} title={result ? 'Çıktıyı göster/gizle' : undefined}>
+        <span className={`tool-dot tool-dot--${state}`}>●</span>
+        <span className="tool-verb">{verb}</span>
+        {arg && <span className="tool-arg">({arg})</span>}
+      </div>
+      {summary && <div className="tool-sub">⎿ {summary}</div>}
+      {meta?.diff && <DiffView lines={editDiffLines(meta.diff)} />}
+      {meta?.todos && (
+        <ul className="todo-list">
+          {meta.todos.map((t, k) => (
+            <li key={k} className={`todo-item todo-item--${t.status}`}>{TODO_ICON[t.status]} {t.content}</li>
+          ))}
+        </ul>
+      )}
+      {open && result && <pre className="tool-output">{result.content}</pre>}
+    </div>
+  );
+};

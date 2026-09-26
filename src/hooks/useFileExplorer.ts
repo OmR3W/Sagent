@@ -84,6 +84,7 @@ export function useFileExplorer() {
     setActiveFile,
     contextFiles,
     toggleContextFile,
+    clearContextFiles: () => setContextFiles([]),
     handleSelectFolder,
     handleFileClick,
     navigateUp,
