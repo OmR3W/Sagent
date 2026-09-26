@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import type { AgentEvent, Message, PermissionDecision, PermissionMode, PermissionRequest } from '../../src/types.ts';
 import { chat as llmChat, type LlmConfig, type ToolDef } from './llm.ts';
 import { loadSkills, skillList } from './skills.ts';
-import { isInside, runTool, shellLabel, toolDefs, type ChatState, type PermAsk, type Shell, type ToolContext } from './tools.ts';
+import { isInside, runTool, shellLabel, skillText, toolDefs, type ChatState, type PermAsk, type Shell, type ToolContext } from './tools.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -250,6 +250,15 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
     return d;
   };
   const toolCtx: ToolContext = { chat, shell: o.shell, timeoutSec: o.timeoutSec, signal, resultCap: resultCapFor(o.ctx), permit, setMode: o.setMode };
+
+  // "/ad argümanlar": kullanıcının çağırdığı skill mesaja gömülür (komutları izin sisteminden geçer).
+  const slash = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(o.userMessage.content.trim());
+  const invoked = slash && (await loadSkills(chat.root)).find(s => s.user && s.name === slash[1]);
+  if (invoked) {
+    const text = `The user invoked the /${invoked.name} skill. Follow its instructions:\n\n${await skillText(invoked, slash[2]?.trim() ?? '', toolCtx)}`;
+    transcript[transcript.length - 1] = { ...o.userMessage, attached: [text, o.userMessage.attached].filter(Boolean).join('\n\n') };
+    publish();
+  }
 
   const repeats = new Map<string, number>();
   let emptyRetried = false;

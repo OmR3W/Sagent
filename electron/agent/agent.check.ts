@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import type { Message } from '../../src/types.ts';
 import { extractTextToolCalls, splitThink, toAnthropic, toOllama, toOpenAI } from './llm.ts';
-import { applyEdit, bashKey, htmlToText, listProjectFiles, newChat, parseDuckDuckGo } from './tools.ts';
+import { applyEdit, bashKey, htmlToText, listProjectFiles, newChat, parseDuckDuckGo, skillText } from './tools.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import { autoAllowed, cutIndex, modelView } from './loop.ts';
@@ -124,6 +124,9 @@ assert.doesNotMatch(skillList(sk), /zz-hidden/, 'disable-model-invocation listed
 const rev = sk.find(s => s.name === 'zz-rev')!;
 assert.equal(await skillPrompt(rev, 'a "b c"'), `Base directory for this skill: ${path.dirname(rev.file)}\n\nReview b c in ${path.dirname(rev.file)}`);
 assert.match(await skillPrompt(sk[0], 'x$&y'), /Steps\n\nARGUMENTS: x\$&y$/, 'yer tutucu yoksa sona eklenir, $& bozulmaz');
+fs.writeFileSync(rev.file, 'Durum: !`echo sagent-ok` ve !`echo hayir` · a!`b`');
+const skCtx = (allow: (c?: string) => boolean) => ({ chat: newChat(sp), shell: 'powershell' as const, timeoutSec: 20, signal: new AbortController().signal, resultCap: 4000, setMode() {}, permit: async (a: any) => ({ allow: allow(a.request.command) }) });
+assert.match(await skillText(rev, '', skCtx(c => c !== 'echo hayir')), /Durum: sagent-ok ve \[the user denied this command\] · a!`b`$/, '!`komut` izinle çalışır, kelime içindeki dokunulmaz');
 fs.rmSync(sp, { recursive: true });
 
 console.log('agent.check: tamam');

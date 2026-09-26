@@ -9,7 +9,7 @@ import { DEFAULT_SETTINGS, type AgentEvent, type McpServerStatus, type Message, 
 import { ollama, type LlmConfig } from './agent/llm.ts'
 import { compactNow, runAgent } from './agent/loop.ts'
 import { closeMcp, syncMcp } from './agent/mcp.ts'
-import { loadSkills, skillPrompt } from './agent/skills.ts'
+import { loadSkills } from './agent/skills.ts'
 import { decode, encode, isBinary, isInside, killAllBackground, newChat, resolveShell, rewind, toPosix, type ChatState } from './agent/tools.ts'
 import { killTerminals, registerIde } from './ide.ts'
 
@@ -308,9 +308,6 @@ async function expandAttachments(msg: Message, chat: ChatState): Promise<Message
     } catch { /* silinmiş dosya: atla */ }
   }
   const out = parts.length ? [`The user attached these files:\n${parts.join('\n')}`] : []
-  const cmd = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(msg.content.trim())
-  const skill = cmd && (await loadSkills(chat.root)).find(s => s.user && s.name === cmd[1])
-  if (skill) out.unshift(`The user invoked the /${skill.name} skill. Follow its instructions:\n\n${await skillPrompt(skill, cmd[2]?.trim() ?? '')}`)
   const ide = msg.ide
   if (ide) {
     const file = rel(path.resolve(chat.root, ide.path))

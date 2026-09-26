@@ -688,7 +688,7 @@ const TOOLS: Record<string, Tool> = {
       const skills = ctx.chat.skills?.filter(s => s.model) ?? [];
       const s = skills.find(s => s.name === name);
       if (!s) return err(`Unknown skill "${name}". Available skills: ${skills.map(s => s.name).join(', ') || 'none'}`);
-      return { content: await skillPrompt(s, String(a.arguments ?? '').trim()), meta: { summary: s.name } };
+      return { content: await skillText(s, String(a.arguments ?? '').trim(), ctx), meta: { summary: s.name } };
     },
   },
 
@@ -762,6 +762,20 @@ export function bashKey(command: string): string | null {
   const t = c.split(/\s+/);
   const n = t[1] && !t[1].startsWith('-') ? (['run', 'exec', 'run-script'].includes(t[1]) && t[2] ? 3 : 2) : 1;
   return t.slice(0, n).join(' ');
+}
+
+const SKILL_CMD = /(^|\s)!`([^`\n]+)`/g;
+
+/** Skill metni; !`komut` yer tutucuları bash izniyle çalıştırılıp çıktılarıyla değiştirilir (Claude Code gibi). */
+export async function skillText(s: Skill, args: string, ctx: ToolContext): Promise<string> {
+  const text = await skillPrompt(s, args);
+  const outputs: string[] = [];
+  for (const [, , cmd] of text.matchAll(SKILL_CMD)) {
+    const d = await ctx.permit({ kind: 'bash', key: bashKey(cmd) ?? undefined, request: { tool: 'bash', title: `/${s.name} skill komutu`, command: cmd } });
+    outputs.push(d.allow ? clipMiddle((await runCommand(cmd, ctx.chat.cwd, ctx.shell, ctx.timeoutSec, ctx.signal)).output.trim(), 8000) : '[the user denied this command]');
+  }
+  let i = 0;
+  return text.replace(SKILL_CMD, (_, pre) => pre + outputs[i++]);
 }
 
 export function toolDefs(shell: Shell, mode: PermissionMode, timeoutSec: number, skills = false): ToolDef[] {

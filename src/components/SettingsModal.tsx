@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import type { SagentSettings } from '../types';
+import type { PermissionMode, SagentSettings } from '../types';
+import { MODES } from '../hooks/useChat';
 import { McpSettings } from './McpSettings';
 
 interface SettingsModalProps {
@@ -186,6 +187,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
         </div>
 
         <h4 className="settings-section-title">Ajan</h4>
+
+        <div className="settings-group">
+          <label>İzin modu</label>
+          <select
+            className="settings-input"
+            value={settings.permissionMode ?? 'default'}
+            onChange={(e) => onUpdate('permissionMode', e.target.value as PermissionMode)}
+          >
+            {MODES.map(m => <option key={m.value} value={m.value}>{m.label} — {m.hint}</option>)}
+          </select>
+          <span className="settings-hint">"Tümüne izin ver": dosya düzenleme, komut, web, MCP ve skill komutları onaysız çalışır (plan modunda plan onayı yine sorulur). Sohbette Shift+Tab ile de değişir.</span>
+        </div>
 
         <div className="settings-group">
           <label>Tek görevde en fazla otomatik tur</label>

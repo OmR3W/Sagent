@@ -1,5 +1,6 @@
 // Claude Code uyumlu skill'ler: .claude/skills/<ad>/SKILL.md ve eski .claude/commands/<ad>.md (~/.claude ve proje).
-// ponytail: SKILL.md içindeki !`komut` enjeksiyonu, allowed-tools ön izni, context: fork ve $1 kısaltmaları desteklenmiyor.
+// !`komut` çalıştırma tools.ts skillText'te (izin sistemi üzerinden).
+// ponytail: allowed-tools ön izni, context: fork ve $1 kısaltmaları yok; "Tümüne izin ver" modu ilkini karşılıyor.
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
