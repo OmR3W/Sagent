@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { AgentEvent, Message, PermissionDecision, PermissionMode, PermissionRequest } from '../../src/types.ts';
+import type { AgentEvent, Message, PermissionDecision, PermissionMode, PermissionRequest, ToolCall } from '../../src/types.ts';
 import { chat as llmChat, type LlmConfig, type ToolDef } from './llm.ts';
 import { loadAgents, loadSkills, skillList, type AgentDef } from './skills.ts';
 import { hookToolInput, hookToolName, runHooks, type Hook, type HookEvent } from './hooks.ts';
@@ -256,7 +256,7 @@ export interface RunOptions {
 }
 
 /** agent aracı: aynı model, izinler ve geri alma noktalarıyla ama boş bir konuşmayla çalışır; sadece son raporu döner. */
-// ponytail: alt ajanlar sırayla çalışır; paralel çalıştırma paralel ajanlar (worktree) işinde.
+// ponytail: alt ajanlar aynı klasörde çalışır (worktree izolasyonu yok); paralel olanlar aynı dosyayı düzenlerse çakışabilir.
 async function runSubagent(o: RunOptions, type: string, prompt: string, description: string): Promise<ToolResult> {
   const def = o.chat.agents?.find(a => a.name === type);
   if (!def) return { content: `Error: unknown agent "${type}". Available: ${o.chat.agents?.map(a => a.name).join(', ')}`, meta: { isError: true } };
@@ -435,32 +435,25 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
       }
 
       let stop = false;
-      for (const call of res.toolCalls) {
-        if (stop || signal.aborted) {
-          push({ role: 'tool', toolCallId: call.id, name: call.name, content: 'Skipped: the run was stopped before this call.', meta: { isError: true, summary: 'Atlandı' } });
-          continue;
-        }
+      const handle = async (call: ToolCall): Promise<Message> => {
+        const reply = (content: string, meta?: Message['meta']): Message => ({ role: 'tool', toolCallId: call.id, name: call.name, content, meta });
+        if (stop || signal.aborted) return reply('Skipped: the run was stopped before this call.', { isError: true, summary: 'Atlandı' });
         if (call.args.__invalid !== undefined && res.finish === 'length') {
-          push({ role: 'tool', toolCallId: call.id, name: call.name, content: 'Error: your output hit the max output token limit, so the arguments were cut off. Split the work into smaller steps (e.g. create the file with part of the content, then add the rest with edit_file).', meta: { isError: true, summary: 'Çıktı sınırında kesildi' } });
-          continue;
+          return reply('Error: your output hit the max output token limit, so the arguments were cut off. Split the work into smaller steps (e.g. create the file with part of the content, then add the rest with edit_file).', { isError: true, summary: 'Çıktı sınırında kesildi' });
         }
         const key = call.name + JSON.stringify(call.args);
         const seen = (repeats.get(key) ?? 0) + 1;
         repeats.set(key, seen);
         if (seen >= 5) {
-          push({ role: 'tool', toolCallId: call.id, name: call.name, content: 'Error: this exact call was repeated too many times.', meta: { isError: true, summary: 'Tekrar döngüsü' } });
           emit({ type: 'error', message: `Model aynı çağrıyı (${call.name}) tekrar edip duruyor; döngü durduruldu. Yönlendirip "devam" diyebilirsin.` });
           stop = true;
-          continue;
+          return reply('Error: this exact call was repeated too many times.', { isError: true, summary: 'Tekrar döngüsü' });
         }
         const names = [hookToolName(call.name), call.name];
         const toolInput = { tool_name: names[0], tool_input: hookToolInput(call.name, call.args, chat.root) };
         const pre = await hook('PreToolUse', toolInput, names);
         if (pre.stop) stop = true;
-        if (pre.block || pre.stop) {
-          push({ role: 'tool', toolCallId: call.id, name: call.name, content: `Error: blocked by a PreToolUse hook: ${pre.block ?? pre.stop}`, meta: { isError: true, summary: 'Hook engelledi' } });
-          continue;
-        }
+        if (pre.block || pre.stop) return reply(`Error: blocked by a PreToolUse hook: ${pre.block ?? pre.stop}`, { isError: true, summary: 'Hook engelledi' });
         const r = await runTool(call, pre.allow ? { ...toolCtx, permit: async () => ({ allow: true }) } : toolCtx, tools);
         let content = r.content;
         if (!r.meta?.isError) {
@@ -470,9 +463,18 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
           if (post.stop) stop = true;
         }
         if (seen === 3) content += '\n\n[Note: you have made this exact call 3 times. Its result will not change; try a different approach.]';
-        push({ role: 'tool', toolCallId: call.id, name: call.name, content, meta: r.meta });
         if (r.rejected) stop = true;
+        return reply(content, r.meta);
+      };
+      // Arka arkaya gelen agent çağrıları aynı anda çalışır; sonuçlar çağrı sırasıyla eklenir.
+      const parallel: Promise<Message>[] = [];
+      const flush = async () => { for (const m of await Promise.all(parallel.splice(0))) push(m); };
+      for (const call of res.toolCalls) {
+        if (call.name === 'agent') { parallel.push(handle(call)); continue; }
+        await flush();
+        push(await handle(call));
       }
+      await flush();
       if (stop) break;
     }
   } catch (e) {

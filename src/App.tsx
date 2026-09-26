@@ -98,6 +98,9 @@ function App() {
     try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout)); } catch { /* depolama kapalı */ }
   }, [layout]);
 
+  /** Başka sohbetlerde çalışan ajanların durumu. */
+  const background = Object.entries(chat.busy).filter(([id]) => id !== chat.chatId).map(([, s]) => s);
+
   const resize = (key: keyof Layout, delta: number) =>
     setLayout(l => ({ ...l, [key]: Math.min(LIMITS[key][1], Math.max(LIMITS[key][0], l[key] + delta)) }));
 
@@ -158,16 +161,21 @@ function App() {
             git={project.root && <GitPanel root={project.root} git={git} onOpen={p => openFile(p)} onDiff={setDiff} />}
             sessions={sessions}
             currentSessionId={chat.chatId}
+            busy={chat.busy}
             root={project.root}
             activeFile={activeFile}
             contextFiles={project.contextFiles}
             onSelectSession={async id => {
-              const msgs = await loadSession(id);
-              if (msgs) chat.loadChat(id, msgs);
+              const s = await loadSession(id);
+              if (s) chat.loadChat(id, s.messages, s.worktree);
             }}
             onDeleteSession={async id => {
+              const s = await loadSession(id);
+              chat.discard(id);
+              if (s?.worktree && window.confirm(`Bu sohbetin worktree'si (${s.worktree.branch}) de silinsin mi?
+
+Projeye birleştirilmemiş değişiklikler kaybolur.`)) await window.sagentAPI.worktreeRemove(s.worktree);
               await deleteSession(id);
-              if (id === chat.chatId) chat.loadChat(null, []);
             }}
             onSelectFolder={project.selectFolder}
             onOpenFile={openFile}
@@ -183,7 +191,7 @@ function App() {
               root={project.root}
               onContextChange={c => { setActiveFile(c?.path ?? null); setIde(c); }}
               onError={text => chat.setNotice({ kind: 'error', text })}
-              trackChanges={chat.running}
+              trackChanges={chat.projectRunning}
               autocomplete={settings.autocomplete ?? true}
               formatOnSave={settings.formatOnSave ?? false}
             />
@@ -201,6 +209,20 @@ function App() {
         <div className="chat-panel" style={{ width: layout.chat }}>
           <div className="chat-panel-header">
             <span>Ajan</span>
+            {chat.worktree && <span className="chat-worktree" title={chat.worktree.path}>⎇ {chat.worktree.branch}</span>}
+            {background.length > 0 && (
+              <button className="chat-background" onClick={() => showSide('chat')} title="Başka sohbetlerde çalışan ajanlar (Sohbetler sekmesinden geç)">
+                ● {background.length} arka planda{background.includes('ask') ? ' · onay bekliyor' : ''}
+              </button>
+            )}
+            <span className="statusbar-spacer" />
+            {chat.worktree && !chat.running && (
+              <>
+                <button className="chat-panel-new" onClick={chat.mergeWorktree} title="Worktree'deki değişiklikleri projeye al (hazırlanmış/staged olarak)">Birleştir</button>
+                <button className="chat-panel-new" onClick={chat.removeWorktree} title="Worktree'yi ve dalını sil">Sil</button>
+              </>
+            )}
+            <button className="chat-panel-new" onClick={chat.newWorktreeChat} title="Projenin ayrı bir kopyasında (git worktree) yeni sohbet: aynı anda çalışan ajanlar birbirinin dosyasına dokunmaz">+ Worktree</button>
             <button className="chat-panel-new" onClick={() => chat.loadChat(null, [])} title="Yeni sohbet">+ Yeni sohbet</button>
           </div>
           <ChatArea

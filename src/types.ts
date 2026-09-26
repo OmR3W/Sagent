@@ -175,6 +175,9 @@ export type AgentEvent =
   | { type: 'info'; message: string }
   | { type: 'mode'; mode: PermissionMode };
 
+/** Sohbetin ayrı çalışma kopyası: git worktree, sagent/<ad> dalı. */
+export interface Worktree { path: string; branch: string; project: string }
+
 export interface SessionSummary {
   id: string;
   title: string;

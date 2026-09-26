@@ -727,7 +727,7 @@ const TOOLS: Record<string, Tool> = {
   agent: {
     def: {
       name: 'agent',
-      description: 'Launch a subagent that works on a self-contained task with its own fresh context and returns only its final report: broad codebase searches, research, or multi-step work whose details you do not need to keep. The subagent does not see this conversation, so give it the full task and say exactly what to report back. Available agents:\n{agents}',
+      description: 'Launch a subagent that works on a self-contained task with its own fresh context and returns only its final report: broad codebase searches, research, or multi-step work whose details you do not need to keep. For independent tasks, call agent several times in the same response: they run in parallel. The subagent does not see this conversation, so give it the full task and say exactly what to report back. Available agents:\n{agents}',
       parameters: obj({
         description: str('Short (3-5 word) description of the task'),
         prompt: str('The complete task for the subagent'),

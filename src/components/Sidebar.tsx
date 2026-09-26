@@ -14,6 +14,8 @@ interface SidebarProps {
   gitCount: number;
   sessions: SessionSummary[];
   currentSessionId: string | null;
+  /** Çalışan (run) ya da onay bekleyen (ask) sohbetler. */
+  busy: Record<string, 'run' | 'ask'>;
   root: string | null;
   activeFile: string | null;
   contextFiles: string[];
@@ -25,7 +27,7 @@ interface SidebarProps {
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
-  tab, onTab, search, git, gitCount, sessions, currentSessionId, root, activeFile, contextFiles,
+  tab, onTab, search, git, gitCount, sessions, currentSessionId, busy, root, activeFile, contextFiles,
   onSelectSession, onDeleteSession, onSelectFolder, onOpenFile, onToggleContext,
 }) => {
   const tabs: [SideTab, string, string][] = [['files', 'Gezgin', 'Ctrl+Shift+E'], ['search', 'Ara', 'Ctrl+Shift+F'], ['git', 'Git', 'Ctrl+Shift+G'], ['chat', 'Sohbetler', '']];
@@ -60,6 +62,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {sessions.map(s => (
               <div key={s.id} className={`session-item ${currentSessionId === s.id ? 'session-item--active' : ''}`}>
                 <div className="session-title" onClick={() => onSelectSession(s.id)}>
+                  {busy[s.id] && <span className={`session-busy session-busy--${busy[s.id]}`} title={busy[s.id] === 'ask' ? 'Onay bekliyor' : 'Çalışıyor'} />}
                   {s.title}
                   <span className="session-tokens">{s.totalTokens ? `~${s.totalTokens} t` : ''}</span>
                 </div>

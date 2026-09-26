@@ -4,11 +4,14 @@ let agentListener = null;
 
 contextBridge.exposeInMainWorld('sagentAPI', {
   agentRun: (payload) => ipcRenderer.invoke('agent-run', payload),
-  agentStop: () => ipcRenderer.send('agent-stop'),
+  agentStop: (chatId) => ipcRenderer.send('agent-stop', chatId),
   agentQueue: (chatId, root, msg) => ipcRenderer.invoke('agent-queue', chatId, root, msg),
   agentPermission: (id, decision) => ipcRenderer.send('agent-permission', id, decision),
   agentRewind: (chatId, messageId) => ipcRenderer.invoke('agent-rewind', chatId, messageId),
   agentCompact: (chatId, root, messages, focus) => ipcRenderer.invoke('agent-compact', chatId, root, messages, focus),
+  worktreeAdd: (project, name) => ipcRenderer.invoke('worktree-add', project, name),
+  worktreeMerge: (wt, message) => ipcRenderer.invoke('worktree-merge', wt, message),
+  worktreeRemove: (wt) => ipcRenderer.invoke('worktree-remove', wt),
   onAgentEvent: (callback) => {
     if (agentListener) ipcRenderer.removeListener('agent-event', agentListener);
     agentListener = (_event, chatId, ev) => callback(chatId, ev);

@@ -302,6 +302,8 @@ const sse = (res: http.ServerResponse, delta: object) => {
   res.end(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
 };
 const call = (name: string, args: object) => ({ tool_calls: [{ index: 0, id: 'c' + reqs.length, function: { name, arguments: JSON.stringify(args) } }] });
+let together = false;
+const waiting: (() => void)[] = [];
 const srv = http.createServer((req, res) => {
   let body = '';
   req.on('data', c => (body += c));
@@ -311,10 +313,17 @@ const srv = http.createServer((req, res) => {
     const sys: string = j.messages[0].content;
     const last = j.messages.at(-1);
     if (sys.includes('# You are a subagent')) {
+      if (last.content === 'pa' || last.content === 'pb') { // paralel alt ajanlar: ikisi de yanıt beklerken buluşmalı
+        waiting.push(() => sse(res, { content: `REPORT ${last.content}` }));
+        if (waiting.length === 2) together = true;
+        if (waiting.length === 2) waiting.splice(0).forEach(f => f()); else setTimeout(() => waiting.splice(0).forEach(f => f()), 2000);
+        return;
+      }
       if (last.role === 'user') return sse(res, call('grep', { pattern: 'zzz' }));
       return sse(res, { content: 'REPORT: nothing found' });
     }
     if (last.content === 'go') { queue.push({ id: 'q1', role: 'user', content: 'also this' }); return sse(res, call('agent', { description: 'ara', prompt: 'look', subagent_type: 'Explore' })); }
+    if (last.content === 'par') return sse(res, { tool_calls: ['pa', 'pb'].map((p, i) => ({ index: i, id: p, function: { name: 'agent', arguments: JSON.stringify({ description: p, prompt: p }) } })) });
     if (last.content === 'also this') { queue.push({ id: 'q2', role: 'user', content: 'one more' }); return sse(res, { content: 'done' }); }
     return sse(res, { content: 'ok' });
   });
@@ -327,7 +336,14 @@ const tr = await runAgent({
   signal: sig, emit: () => {}, ask: async () => ({ allow: true }), getMode: () => 'default', setMode: () => {},
   describeError: e => String(e), hooks: [], sessionId: 's', drain: () => queue.splice(0), rules: parseRules({ deny: ['WebSearch'] }, 'user'),
 });
+const par = await runAgent({
+  chat: newChat(ap), llm: { kind: 'openai', url: `http://127.0.0.1:${(srv.address() as any).port}/v1/chat/completions`, model: 'fake', maxTokens: 512 },
+  ctx: 32_000, shell: 'bash', maxTurns: 10, timeoutSec: 10, transcript: [], userMessage: { role: 'user', content: 'par' },
+  signal: sig, emit: () => {}, ask: async () => ({ allow: true }), getMode: () => 'default', setMode: () => {}, describeError: e => String(e), hooks: [], sessionId: 's',
+});
 srv.close();
+assert.ok(together, 'aynı mesajdaki iki agent çağrısı aynı anda çalışır');
+assert.deepEqual(par.filter(m => m.role === 'tool').map(m => [m.toolCallId, m.content]), [['pa', 'REPORT pa'], ['pb', 'REPORT pb']], 'sonuçlar çağrı sırasıyla');
 const names = (r: any) => r.tools.map((x: any) => x.function.name);
 assert.ok(!names(reqs[0]).includes('web_search') && !names(reqs[1]).includes('web_search'), 'deny kuralı aracı ana ve alt ajandan gizler');
 assert.match(reqs[0].tools.find((x: any) => x.function.name === 'agent').function.description, /- reviewer: Reviews code\n- general-purpose: .*\n- Explore: /,'agent aracı türleri listeler');

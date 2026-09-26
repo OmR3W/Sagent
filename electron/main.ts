@@ -15,7 +15,8 @@ import type { Rule } from './agent/rules.ts'
 import { closeLsp, closeLspDocs, lspAccess, lspRequest, lspServers, lspStatus, lspSync, setApplyEditListener, setDiagnosticsListener } from './agent/lsp.ts'
 import { loadSkills } from './agent/skills.ts'
 import { decode, encode, isBinary, isInside, killAllBackground, newChat, resolveShell, rewind, toPosix, type ChatState } from './agent/tools.ts'
-import { git, killTerminals, registerIde } from './ide.ts'
+import { git } from './git.ts'
+import { killTerminals, registerIde } from './ide.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -118,7 +119,15 @@ async function prepareOllama(status: (t: string) => void): Promise<{ model: stri
 
 // ---------- Sağlayıcı seçimi ----------
 
-async function resolveLlm(status: (t: string) => void): Promise<{ llm: LlmConfig; ctx: number }> {
+/** Aynı anda çalışan sohbetler modeli iki kez yüklemesin / birbirinin altından boşaltmasın: hazırlık sırayla. */
+let llmLock: Promise<unknown> = Promise.resolve()
+function resolveLlm(status: (t: string) => void): Promise<{ llm: LlmConfig; ctx: number }> {
+  const p = llmLock.then(() => prepareLlm(status))
+  llmLock = p.catch(() => {})
+  return p
+}
+
+async function prepareLlm(status: (t: string) => void): Promise<{ llm: LlmConfig; ctx: number }> {
   const s = settings
   const temperature = s.temperature ?? 0.3
   const effort = s.reasoningMode && s.reasoningMode !== 'off' ? s.reasoningMode : undefined
@@ -267,7 +276,7 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', () => {
-  current?.controller.abort()
+  for (const r of runs.values()) r.controller.abort()
   killAllBackground()
   killTerminals()
   closeMcp()
@@ -277,8 +286,9 @@ app.on('before-quit', () => {
 // ---------- Ajan ----------
 
 const chats = new Map<string, ChatState>()
-/** queue: sadece ajan çalıştırmasında; çalışırken yazılan mesajlar tur aralarında eklenir. */
-let current: { chatId: string; controller: AbortController; queue?: Message[] } | null = null
+/** Sohbet başına çalışan ajan: farklı sohbetler aynı anda çalışabilir. queue: çalışırken yazılan mesajlar tur aralarında eklenir. */
+type Run = { controller: AbortController; queue?: Message[] }
+const runs = new Map<string, Run>()
 const pendingAsks = new Map<string, (d: PermissionDecision) => void>()
 
 function getChat(chatId: string, root: string): ChatState {
@@ -296,15 +306,15 @@ function setMode(mode: PermissionMode) {
   mainWindow?.webContents.send('agent-event', null, { type: 'mode', mode } satisfies AgentEvent)
 }
 
-function startRun(chatId: string): AbortController {
-  current?.controller.abort()
-  const controller = new AbortController()
-  current = { chatId, controller }
-  return controller
+function startRun(chatId: string): Run {
+  runs.get(chatId)?.controller.abort()
+  const run: Run = { controller: new AbortController() }
+  runs.set(chatId, run)
+  return run
 }
 
-function endRun(controller: AbortController) {
-  if (current?.controller === controller) current = null
+function endRun(chatId: string, run: Run) {
+  if (runs.get(chatId) === run) runs.delete(chatId)
 }
 
 /** @ ile eklenen dosyaları ve editör bağlamını mesaja gömer; eklenen dosyalar "okunmuş" sayılır (düzenlenebilsinler). */
@@ -448,9 +458,11 @@ async function approvedSettings(root: string, ask: (req: PermissionRequest) => P
   return { hooks: hooks.filter(h => h.scope === 'user'), rules: rules.filter(r => r.scope === 'user' || r.kind !== 'allow') }
 }
 
-ipcMain.handle('agent-run', async (e, { chatId, root, messages, userMessage }: { chatId: string; root: string; messages: Message[]; userMessage: Message }) => {
-  const controller = startRun(chatId)
-  const queue: Message[] = current!.queue = []
+/** root: sohbetin çalıştığı klasör (worktree olabilir); project: açık proje (MCP ve hook onayı onun adına). */
+ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, userMessage }: { chatId: string; root: string; project?: string; messages: Message[]; userMessage: Message }) => {
+  const run = startRun(chatId)
+  const { controller } = run
+  const queue: Message[] = run.queue = []
   const sender = e.sender
   const emit = (ev: AgentEvent) => { if (!sender.isDestroyed()) sender.send('agent-event', chatId, ev) }
   const ask = (req: PermissionRequest) => new Promise<PermissionDecision>(resolve => {
@@ -463,14 +475,14 @@ ipcMain.handle('agent-run', async (e, { chatId, root, messages, userMessage }: {
   try {
     const user = await expandAttachments(userMessage, chat)
     emit({ type: 'status', text: 'MCP sunucuları hazırlanıyor…' })
-    const problems = (await mcpSync(root)).filter(st => st.state === 'pending' || st.state === 'failed')
+    const problems = (await mcpSync(project)).filter(st => st.state === 'pending' || st.state === 'failed')
       .map(st => st.state === 'pending' ? `${st.name}: proje MCP sunucusu onay bekliyor (Ayarlar → MCP)` : `${st.name}: MCP sunucusu bağlanamadı (${st.error?.split('\n')[0]})`)
       .filter(p => !mcpReported.has(p))
     problems.forEach(p => mcpReported.add(p))
     if (problems.length) emit({ type: 'info', message: problems.join('\n') })
     emit({ type: 'status', text: 'Model hazırlanıyor…' })
     const { llm, ctx } = await resolveLlm(text => emit({ type: 'status', text }))
-    const { hooks, rules } = await approvedSettings(root, ask, emit)
+    const { hooks, rules } = await approvedSettings(project, ask, emit)
     const result = await runAgent({
       chat, llm, ctx,
       shell: resolveShell(settings.shell),
@@ -495,18 +507,18 @@ ipcMain.handle('agent-run', async (e, { chatId, root, messages, userMessage }: {
     if (!controller.signal.aborted) emit({ type: 'error', message: describeError(err) })
     return { messages: [...messages, userMessage], queued: queue }
   } finally {
-    endRun(controller)
+    endRun(chatId, run)
   }
 })
 
-ipcMain.on('agent-stop', () => current?.controller.abort())
+ipcMain.on('agent-stop', (_e, chatId: string) => runs.get(chatId)?.controller.abort())
 
 /** Çalışırken yazılan mesaj sıraya girer; false = bu sohbette çalışan ajan yok. */
 ipcMain.handle('agent-queue', async (_e, chatId: string, root: string, msg: Message) => {
-  const run = current
-  if (run?.chatId !== chatId || !run.queue) return false
+  const run = runs.get(chatId)
+  if (!run?.queue) return false
   const m = await expandAttachments(msg, getChat(chatId, root))
-  if (current !== run) return false
+  if (runs.get(chatId) !== run) return false
   run.queue.push(m)
   return true
 })
@@ -522,14 +534,15 @@ ipcMain.handle('agent-rewind', async (_e, chatId: string, messageId: string) => 
 })
 
 ipcMain.handle('agent-compact', async (_e, chatId: string, root: string, messages: Message[], focus?: string) => {
-  const controller = startRun(chatId)
+  const run = startRun(chatId)
+  const { signal } = run.controller
   try {
     const { llm, ctx } = await resolveLlm(() => {})
-    return { messages: await compactNow(messages, llm, ctx, getChat(chatId, root).cpt, controller.signal, focus) }
+    return { messages: await compactNow(messages, llm, ctx, getChat(chatId, root).cpt, signal, focus) }
   } catch (err) {
-    return { error: controller.signal.aborted ? 'Durduruldu.' : describeError(err) }
+    return { error: signal.aborted ? 'Durduruldu.' : describeError(err) }
   } finally {
-    endRun(controller)
+    endRun(chatId, run)
   }
 })
 

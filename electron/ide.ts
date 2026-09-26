@@ -1,11 +1,12 @@
 // Editör/terminal tarafı: gerçek terminal (node-pty), proje klasörü izleyici, dosya listesi, proje araması ve git.
 import { ipcMain, type WebContents } from 'electron'
-import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawn, type IPty } from 'node-pty'
 import { decode, findGitBash, isBinary, listProjectFiles, type Shell } from './agent/tools.ts'
+import { addWorktree, git, mergeWorktree, removeWorktree } from './git.ts'
+import type { Worktree } from '../src/types.ts'
 import { searchRegex, type SearchQuery } from '../src/text.ts'
 
 const terms = new Map<number, IPty>()
@@ -33,11 +34,6 @@ const projectFiles = (root: string) => {
   if (fileCache?.root !== root) fileCache = { root, files: listProjectFiles(root).catch(() => []) }
   return fileCache.files
 }
-
-/** git komutu (kabuksuz). Kimlik bilgisi isterse takılmasın: terminal istemi kapalı. */
-export const git = (root: string, args: string[]) => new Promise<{ ok: boolean; out: string; err: string }>(res =>
-  execFile('git', args, { cwd: root, maxBuffer: 64 << 20, timeout: 120_000, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
-    (e, out, err) => res({ ok: !e, out, err: (err || e?.message || '').trim() })))
 
 export interface SearchMatch { line: number; col: number; len: number; preview: string; at: number }
 let searchGen = 0
@@ -128,4 +124,7 @@ export function registerIde(getShell: () => Shell) {
   ipcMain.handle('list-files', (_e, root: string) => projectFiles(root))
   ipcMain.handle('search', (_e, root: string, q: SearchQuery) => search(root, q))
   ipcMain.handle('git', (_e, root: string, args: string[]) => git(root, args))
+  ipcMain.handle('worktree-add', (_e, project: string, name: string) => addWorktree(project, name))
+  ipcMain.handle('worktree-merge', (_e, wt: Worktree, message: string) => mergeWorktree(wt, message))
+  ipcMain.handle('worktree-remove', (_e, wt: Worktree) => removeWorktree(wt))
 }
