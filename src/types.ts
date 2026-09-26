@@ -178,6 +178,29 @@ export type AgentEvent =
 /** Sohbetin ayrı çalışma kopyası: git worktree, sagent/<ad> dalı. */
 export interface Worktree { path: string; branch: string; project: string }
 
+/** .vscode/launch.json'daki node yapılandırmasının desteklenen alanları. */
+export interface DebugConfig {
+  name: string;
+  request: 'launch' | 'attach';
+  program?: string;
+  args?: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  runtimeExecutable?: string;
+  runtimeArgs?: string[];
+  address?: string;
+  port?: number;
+  stopOnEntry?: boolean;
+}
+/** ref: açılabilen nesnenin kimliği (Runtime.getProperties ile çocukları gelir). */
+export interface DebugVar { name: string; value: string; ref?: string }
+export interface DebugFrame { id: string; name: string; file: string | null; line: number; column: number; scopes: DebugVar[] }
+export type DebugEvent =
+  | { type: 'paused'; reason: string; frames: DebugFrame[] }
+  | { type: 'resumed' }
+  | { type: 'output'; text: string; category: 'stdout' | 'stderr' | 'console' }
+  | { type: 'terminated'; code?: number | null };
+
 export interface SessionSummary {
   id: string;
   title: string;

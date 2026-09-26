@@ -12,6 +12,8 @@ import { Editor, type EditorHandle } from './components/Editor';
 import { TerminalPanel, type TerminalHandle } from './components/TerminalPanel';
 import { QuickOpen } from './components/QuickOpen';
 import { ProblemsPanel } from './components/ProblemsPanel';
+import { DebugPanel } from './components/DebugPanel';
+import { useDebug, type DebugCmd } from './hooks/useDebug';
 import { countProblems, useProblems } from './hooks/useProblems';
 import { SearchPanel } from './components/SearchPanel';
 import { GitPanel } from './components/GitPanel';
@@ -25,6 +27,9 @@ import { useProject } from './hooks/useProject';
 import { useChat } from './hooks/useChat';
 import type { IdeContext } from './types';
 import { baseName } from './paths';
+
+type Panel = 'terminal' | 'problems' | 'debug';
+const lineAt = (line: number) => ({ startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 });
 
 type Layout = { sidebar: number; chat: number; terminal: number };
 const LAYOUT_KEY = 'sagent.layout';
@@ -65,8 +70,8 @@ function App() {
   /** Sohbete gidecek editör bağlamı; kullanıcı çipi kapatırsa bağlam değişene kadar null. */
   const [ide, setIde] = useState<IdeContext | null>(null);
   const [layout, setLayout] = useState(loadLayout);
-  /** Alt panel: terminal ya da Sorunlar. */
-  const [panel, setPanel] = useState<'terminal' | 'problems' | null>(null);
+  /** Alt panel: terminal, Sorunlar ya da hata ayıklama. */
+  const [panel, setPanel] = useState<Panel | null>(null);
   const [showPreview, setShowPreview] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
   const [sideTab, setSideTab] = useState<SideTab>('files');
@@ -77,7 +82,11 @@ function App() {
   const git = useGit(project.root);
   const gitChanges = new Set(git.status?.files.map(f => f.path)).size;
 
-  const togglePanel = (p: 'terminal' | 'problems') => setPanel(cur => (cur === p ? null : p));
+  const debug = useDebug(project.root, f => { setPanel('debug'); openFile(f.file!, lineAt(f.line)); });
+  const debugRef = useRef({ debug, activeFile });
+  debugRef.current = { debug, activeFile };
+
+  const togglePanel = (p: Panel) => setPanel(cur => (cur === p ? null : p));
   const showSide = (t: SideTab) => {
     setSideTab(t);
     if (t === 'search') setSearchFocus(n => n + 1);
@@ -109,12 +118,30 @@ function App() {
   rootRef.current = project.root;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Hata ayıklama: F5 başlat/devam, Shift+F5 durdur, Ctrl+Shift+F5 yeniden, F6 duraklat, F10/F11/Shift+F11 adımlar
+      if (/^F(5|6|10|11)$/.test(e.key) && !e.altKey && !e.metaKey) {
+        const { debug: d, activeFile: file } = debugRef.current;
+        const start = () => { setPanel('debug'); void d.start(file); };
+        const on = (cmd: DebugCmd, when: boolean) => (when ? () => d.command(cmd) : null);
+        const idle = d.status === 'idle', paused = d.status === 'paused';
+        const acts: Record<string, (() => void) | null> = {
+          F5: idle ? start : on('continue', paused), 'Shift+F5': on('stop', !idle), 'Ctrl+Shift+F5': idle ? null : start,
+          F6: on('pause', d.status === 'running'), F10: on('stepOver', paused), F11: on('stepInto', paused), 'Shift+F11': on('stepOut', paused),
+        };
+        const act = acts[`${e.ctrlKey ? 'Ctrl+' : ''}${e.shiftKey ? 'Shift+' : ''}${e.key}`];
+        if (!act) return;
+        act();
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       if (!e.ctrlKey || e.altKey || e.metaKey) return;
       if (e.shiftKey) {
         if (e.code === 'KeyF') showSide('search');
         else if (e.code === 'KeyG') showSide('git');
         else if (e.code === 'KeyE') showSide('files');
         else if (e.code === 'KeyM') togglePanel('problems');
+        else if (e.code === 'KeyD') togglePanel('debug');
         else return;
       } else if (e.code === 'KeyP' && rootRef.current) setQuickOpen(true);
       else if (e.code === 'Backquote' || e.code === 'KeyJ') togglePanel('terminal');
@@ -194,6 +221,9 @@ Projeye birleştirilmemiş değişiklikler kaybolur.`)) await window.sagentAPI.w
               trackChanges={chat.projectRunning}
               autocomplete={settings.autocomplete ?? true}
               formatOnSave={settings.formatOnSave ?? false}
+              breakpoints={debug.breakpoints}
+              pausedAt={debug.pausedAt}
+              onBreakpoints={debug.setBreakpoints}
             />
           </div>
           {showPreview && <PreviewCanvas onClose={() => setShowPreview(false)} />}
@@ -202,6 +232,9 @@ Projeye birleştirilmemiş değişiklikler kaybolur.`)) await window.sagentAPI.w
           <TerminalPanel ref={terminalRef} root={project.root} visible={panel === 'terminal'} height={layout.terminal} onHide={() => setPanel(null)} />
           {panel === 'problems' && (
             <ProblemsPanel root={project.root} problems={problems} height={layout.terminal} onOpen={openFile} onHide={() => setPanel(null)} />
+          )}
+          {panel === 'debug' && (
+            <DebugPanel debug={debug} root={project.root} activeFile={activeFile} height={layout.terminal} onOpen={(p, line) => openFile(p, lineAt(line))} onHide={() => setPanel(null)} />
           )}
         </div>
 
@@ -273,6 +306,9 @@ Projeye birleştirilmemiş değişiklikler kaybolur.`)) await window.sagentAPI.w
         <button className={`statusbar-item ${panel === 'problems' ? 'statusbar-item--on' : ''}`} onClick={() => togglePanel('problems')} title="Sorunlar (Ctrl+Shift+M)">
           <span className={counts.errors ? 'statusbar-errors' : ''}>⊗ {counts.errors}</span>
           <span className={counts.warnings ? 'statusbar-warnings' : ''}>⚠ {counts.warnings}</span>
+        </button>
+        <button className={`statusbar-item ${panel === 'debug' ? 'statusbar-item--on' : ''} ${debug.status === 'paused' ? 'statusbar-debug--paused' : ''}`} onClick={() => togglePanel('debug')} title="Hata ayıklama (Ctrl+Shift+D) · F5 başlat, F9 kesme noktası">
+          {debug.status === 'idle' ? '▷ Hata ayıkla' : debug.status === 'paused' ? '⏸ Duraklatıldı' : '● Hata ayıklanıyor'}
         </button>
         <span className="statusbar-spacer" />
         <button className={`statusbar-item ${panel === 'terminal' ? 'statusbar-item--on' : ''}`} onClick={() => togglePanel('terminal')} title="Ctrl+` / Ctrl+J">

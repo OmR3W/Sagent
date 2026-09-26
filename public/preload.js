@@ -12,6 +12,12 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   worktreeAdd: (project, name) => ipcRenderer.invoke('worktree-add', project, name),
   worktreeMerge: (wt, message) => ipcRenderer.invoke('worktree-merge', wt, message),
   worktreeRemove: (wt) => ipcRenderer.invoke('worktree-remove', wt),
+  debugConfigs: (root) => ipcRenderer.invoke('debug-configs', root),
+  debugStart: (root, cfg, breakpoints, file) => ipcRenderer.invoke('debug-start', root, cfg, breakpoints, file),
+  debugCommand: (cmd) => ipcRenderer.invoke('debug-command', cmd),
+  debugBreakpoints: (file, lines) => ipcRenderer.invoke('debug-breakpoints', file, lines),
+  debugVariables: (ref) => ipcRenderer.invoke('debug-variables', ref),
+  debugEvaluate: (expr, frameId) => ipcRenderer.invoke('debug-evaluate', expr, frameId),
   onAgentEvent: (callback) => {
     if (agentListener) ipcRenderer.removeListener('agent-event', agentListener);
     agentListener = (_event, chatId, ev) => callback(chatId, ev);
@@ -41,9 +47,9 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   ptyWrite: (id, data) => ipcRenderer.send('pty-write', id, data),
   ptyResize: (id, cols, rows) => ipcRenderer.send('pty-resize', id, cols, rows),
   ptyKill: (id) => ipcRenderer.send('pty-kill', id),
-  /** pty-data / pty-exit / fs-changed / git-changed / lsp-diagnostics / lsp-apply-edit dinler; dinlemeyi bırakan fonksiyonu döndürür. */
+  /** pty-data / pty-exit / fs-changed / git-changed / lsp-diagnostics / lsp-apply-edit / debug-event dinler; dinlemeyi bırakan fonksiyonu döndürür. */
   on: (channel, callback) => {
-    if (!['pty-data', 'pty-exit', 'fs-changed', 'git-changed', 'lsp-diagnostics', 'lsp-apply-edit'].includes(channel)) throw new Error(`Bilinmeyen kanal: ${channel}`);
+    if (!['pty-data', 'pty-exit', 'fs-changed', 'git-changed', 'lsp-diagnostics', 'lsp-apply-edit', 'debug-event'].includes(channel)) throw new Error(`Bilinmeyen kanal: ${channel}`);
     const listener = (_event, ...args) => callback(...args);
     ipcRenderer.on(channel, listener);
     return () => ipcRenderer.removeListener(channel, listener);

@@ -6,13 +6,15 @@ import path from 'node:path'
 import { spawn, type IPty } from 'node-pty'
 import { decode, findGitBash, isBinary, listProjectFiles, type Shell } from './agent/tools.ts'
 import { addWorktree, git, mergeWorktree, removeWorktree } from './git.ts'
-import type { Worktree } from '../src/types.ts'
+import { debugCommand, debugConfigs, debugEvaluate, debugSetBreakpoints, debugStart, debugStop, debugVariables, setDebugListener, type DebugCommand } from './debug.ts'
+import type { DebugConfig, Worktree } from '../src/types.ts'
 import { searchRegex, type SearchQuery } from '../src/text.ts'
 
 const terms = new Map<number, IPty>()
 let nextTerm = 1
 
 export function killTerminals() {
+  debugStop()
   for (const p of terms.values()) p.kill()
   terms.clear()
 }
@@ -127,4 +129,14 @@ export function registerIde(getShell: () => Shell) {
   ipcMain.handle('worktree-add', (_e, project: string, name: string) => addWorktree(project, name))
   ipcMain.handle('worktree-merge', (_e, wt: Worktree, message: string) => mergeWorktree(wt, message))
   ipcMain.handle('worktree-remove', (_e, wt: Worktree) => removeWorktree(wt))
+
+  ipcMain.handle('debug-configs', (_e, root: string) => debugConfigs(root))
+  ipcMain.handle('debug-start', (e, root: string, cfg: DebugConfig, bps: Record<string, number[]>, file?: string) => {
+    setDebugListener(ev => { if (!e.sender.isDestroyed()) e.sender.send('debug-event', ev) })
+    return debugStart(root, cfg, bps, file)
+  })
+  ipcMain.handle('debug-command', (_e, cmd: DebugCommand) => debugCommand(cmd))
+  ipcMain.handle('debug-breakpoints', (_e, file: string, lines: number[]) => debugSetBreakpoints(file, lines))
+  ipcMain.handle('debug-variables', (_e, ref: string) => debugVariables(ref))
+  ipcMain.handle('debug-evaluate', (_e, expr: string, frameId?: string) => debugEvaluate(expr, frameId))
 }

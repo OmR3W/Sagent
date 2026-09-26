@@ -28,6 +28,10 @@ interface Props {
   trackChanges: boolean;
   autocomplete: boolean;
   formatOnSave: boolean;
+  /** Hata ayıklama: dosya → kesme noktası satırları; duraklanan satır. */
+  breakpoints: Record<string, number[]>;
+  pausedAt: { file: string; line: number } | null;
+  onBreakpoints: (file: string, lines: number[]) => void;
 }
 
 const MAX_SELECTION = 20_000;
@@ -82,7 +86,7 @@ function hunkNode(removed: string[], font: monaco.editor.FontInfo, accept: () =>
   return node;
 }
 
-export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, trackChanges, autocomplete, formatOnSave }) => {
+export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, trackChanges, autocomplete, formatOnSave, breakpoints, pausedAt, onBreakpoints }) => {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const [diffCount, setDiffCount] = useState(0);
@@ -94,8 +98,8 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
   /** Diskteki son bilinen içerik ve kaydedildiği andaki sürüm: kirli mi, dışarıdan mı değişti? */
   const disk = useRef(new Map<string, { text: string; version: number }>());
   const views = useRef(new Map<string, monaco.editor.ICodeEditorViewState | null>());
-  const cb = useRef({ onContextChange, onError, root, trackChanges, autocomplete, formatOnSave });
-  cb.current = { onContextChange, onError, root, trackChanges, autocomplete, formatOnSave };
+  const cb = useRef({ onContextChange, onError, root, trackChanges, autocomplete, formatOnSave, breakpoints, pausedAt, onBreakpoints });
+  cb.current = { onContextChange, onError, root, trackChanges, autocomplete, formatOnSave, breakpoints, pausedAt, onBreakpoints };
   const lastReport = useRef('');
   /** Gözden geçirilmemiş değişikliklerin tabanı (satırlar); fark = taban → şimdiki içerik. */
   const bases = useRef(new Map<string, string[]>());
@@ -107,6 +111,8 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
   /** Git dizinindeki (index) hali, satırlar; null = depoda değil / izlenmiyor. Kenar çubuğu işaretleri buna göre. */
   const gitBase = useRef(new Map<string, string[] | null>());
   const gutter = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
+  const bpDecos = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
+  const pausedDeco = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
 
   useEffect(() => { if (!trackChanges) trackEnded.current = Date.now(); }, [trackChanges]);
 
@@ -170,6 +176,26 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
       range: h.b1 > h.b0 ? new monaco.Range(h.b0 + 1, 1, h.b1, 1) : new monaco.Range(Math.max(1, h.b0), 1, Math.max(1, h.b0), 1),
       options: { description: 'sagent-git', linesDecorationsClassName: h.a1 === h.a0 ? 'git-added' : h.b1 === h.b0 ? 'git-deleted' : 'git-modified' },
     })) : []);
+  };
+
+  const renderDebug = () => {
+    const p = activeRef.current;
+    const { breakpoints: bps, pausedAt: at } = cb.current;
+    bpDecos.current?.set((p ? bps[p] ?? [] : []).map(line => ({
+      range: new monaco.Range(line, 1, line, 1),
+      options: { description: 'sagent-bp', glyphMarginClassName: 'debug-bp', stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges },
+    })));
+    pausedDeco.current?.set(p && at && samePath(at.file, p) ? [{
+      range: new monaco.Range(at.line, 1, at.line, 1),
+      options: { isWholeLine: true, className: 'debug-paused-line', glyphMarginClassName: 'debug-paused' },
+    }] : []);
+  };
+
+  const toggleBreakpoint = (line: number) => {
+    const p = activeRef.current;
+    if (!p) return;
+    const cur = cb.current.breakpoints[p] ?? [];
+    cb.current.onBreakpoints(p, cur.includes(line) ? cur.filter(l => l !== line) : [...cur, line]);
   };
 
   /** Seçilen farkları kabul eder (tabana işler) ya da geri alır (içeriği tabana döndürür; dosya temizse kaydeder). */
@@ -287,6 +313,7 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
     report();
     renderDiff();
     renderGutter();
+    renderDebug();
     if (p) ed.focus();
   };
 
@@ -403,10 +430,14 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
       renderWhitespace: 'selection',
       fixedOverflowWidgets: true,
       inlineSuggest: { enabled: true },
+      glyphMargin: true,
     });
     editor.current = ed;
     decos.current = ed.createDecorationsCollection();
     gutter.current = ed.createDecorationsCollection();
+    bpDecos.current = ed.createDecorationsCollection();
+    pausedDeco.current = ed.createDecorationsCollection();
+    ed.addCommand(monaco.KeyCode.F9, () => toggleBreakpoint(ed.getPosition()?.lineNumber ?? 1));
     const known = disk.current;
     ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, async () => {
       if (cb.current.formatOnSave) await ed.getAction('editor.action.formatDocument')?.run();
@@ -421,6 +452,12 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
         if (bases.current.has(p)) { clearTimeout(redraw); redraw = setTimeout(renderDiff, 150); }
         clearTimeout(regutter);
         regutter = setTimeout(renderGutter, 250);
+        // Satır eklenip silinince kesme noktaları dekorasyonla birlikte kayar
+        const lines = [...new Set(bpDecos.current!.getRanges().map(r => r.startLineNumber))].sort((a, b) => a - b);
+        if (lines.join() !== (cb.current.breakpoints[p] ?? []).join()) cb.current.onBreakpoints(p, lines);
+      }),
+      ed.onMouseDown(e => {
+        if (e.target.type === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN && e.target.position) toggleBreakpoint(e.target.position.lineNumber);
       }),
       // Arka plandaki sekmeler de değişebilir (yeniden adlandırma, projede değiştir): kirli işareti her modelde.
       monaco.editor.onDidCreateModel(m => m.onDidChangeContent(() => {
@@ -456,6 +493,8 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
       editor.current = null;
     };
   }, []);
+
+  useEffect(renderDebug, [breakpoints, pausedAt?.file, pausedAt?.line]);
 
   useEffect(() => window.sagentAPI.on('git-changed', () => { gitBase.current.clear(); renderGutter(); }), []);
 
