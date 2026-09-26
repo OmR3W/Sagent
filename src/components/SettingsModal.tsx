@@ -1,13 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import type { SagentSettings } from '../types';
+import { McpSettings } from './McpSettings';
 
 interface SettingsModalProps {
   settings: SagentSettings;
   onUpdate: <K extends keyof SagentSettings>(key: K, value: SagentSettings[K]) => void;
   onClose: () => void;
+  root: string | null;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate, onClose }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate, onClose, root }) => {
   const [localModels, setLocalModels] = useState<{ id: string }[]>([]);
   const [modelMaxCtx, setModelMaxCtx] = useState(0);
   const isLocal = settings.apiProvider === 'local' || settings.apiProvider === 'ollama';
@@ -250,6 +252,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
             <option value="powershell">PowerShell</option>
           </select>
         </div>
+
+        <h4 className="settings-section-title">MCP sunucuları</h4>
+        <McpSettings root={root} />
 
         <div className="settings-footer">
           <button onClick={onClose} className="settings-save-btn">Kapat</button>

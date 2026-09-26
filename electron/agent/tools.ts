@@ -8,6 +8,7 @@ import ignoreLib from 'ignore';
 import type { PermissionDecision, PermissionMode, PermissionRequest, Todo, ToolCall, ToolMeta } from '../../src/types.ts';
 import type { ToolDef } from './llm.ts';
 import { splitLeadingCd, andToPowerShell } from '../shell.ts';
+import { mcpTool, mcpToolDefs } from './mcp.ts';
 
 export type Shell = 'bash' | 'powershell';
 
@@ -32,7 +33,7 @@ export function newChat(root: string): ChatState {
   return { root, cwd: root, reads: new Map(), checkpoints: [], allow: new Set(), todos: [], cpt: 3.5 };
 }
 
-export type PermKind = 'read' | 'edit' | 'bash' | 'fetch' | 'plan';
+export type PermKind = 'read' | 'edit' | 'bash' | 'fetch' | 'plan' | 'mcp';
 export interface PermAsk {
   kind: PermKind;
   /** "Oturum boyunca" izninin anahtarı; yoksa o seçenek sunulmaz. */
@@ -709,26 +710,43 @@ export function bashKey(command: string): string | null {
 }
 
 export function toolDefs(shell: Shell, mode: PermissionMode, timeoutSec: number): ToolDef[] {
-  return Object.values(TOOLS)
-    .filter(t => (mode === 'plan' ? !t.mutating : t.def.name !== 'exit_plan_mode'))
-    .map(t => t.def.name !== 'bash' ? t.def : {
-      ...t.def,
-      description: t.def.description.replace('{shell}', shellLabel(shell)),
-      parameters: JSON.parse(JSON.stringify(t.def.parameters).replace('{timeout}', String(timeoutSec))),
-    });
+  return [
+    ...Object.values(TOOLS)
+      .filter(t => (mode === 'plan' ? !t.mutating : t.def.name !== 'exit_plan_mode'))
+      .map(t => t.def.name !== 'bash' ? t.def : {
+        ...t.def,
+        description: t.def.description.replace('{shell}', shellLabel(shell)),
+        parameters: JSON.parse(JSON.stringify(t.def.parameters).replace('{timeout}', String(timeoutSec))),
+      }),
+    ...mcpToolDefs(mode),
+  ];
+}
+
+/** MCP aracı: her çağrı onaylanır ("oturum boyunca" izni araç bazında). */
+async function runMcp(call: ToolCall, ctx: ToolContext): Promise<ToolResult> {
+  const t = mcpTool(call.name);
+  if (!t) return err(`MCP server for "${call.name}" is not connected.`);
+  const d = await ctx.permit({
+    kind: 'mcp', key: call.name,
+    request: { tool: call.name, title: `MCP: ${t.server} → ${t.tool}`, command: JSON.stringify(call.args, null, 2) },
+  });
+  if (!d.allow) return denied(d);
+  const r = await t.run(call.args, ctx.signal, ctx.timeoutSec);
+  const first = r.text.trim().split('\n')[0].slice(0, 80);
+  return { content: clipMiddle(r.text, ctx.resultCap), meta: { isError: r.isError || undefined, summary: first } };
 }
 
 export async function runTool(call: ToolCall, ctx: ToolContext, available: ToolDef[]): Promise<ToolResult> {
   const tool = TOOLS[call.name];
-  if (!tool || !available.some(t => t.name === call.name)) {
+  if (!available.some(t => t.name === call.name)) {
     return err(`Tool "${call.name}" is not available${tool ? ' in the current mode' : ''}. Available tools: ${available.map(t => t.name).join(', ')}`);
   }
   if (call.args.__invalid !== undefined) return err(`The arguments were not valid JSON: ${String(call.args.__invalid).slice(0, 300)}`);
-  const required = (tool.def.parameters as { required?: string[] }).required ?? [];
+  const required = tool ? (tool.def.parameters as { required?: string[] }).required ?? [] : [];
   const missing = required.filter(k => call.args[k] === undefined || call.args[k] === null);
   if (missing.length) return err(`Missing required parameter(s): ${missing.join(', ')}`);
   try {
-    return await tool.run(call.args, ctx);
+    return tool ? await tool.run(call.args, ctx) : await runMcp(call, ctx);
   } catch (e) {
     if (ctx.signal.aborted) return err('Interrupted by the user.', 'Durduruldu');
     return err((e as Error)?.message ?? String(e));

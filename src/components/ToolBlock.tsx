@@ -78,7 +78,10 @@ export function toolLabel(call: ToolCall): [string, string] {
     case 'web_fetch': return ['Fetch', clip(a.url)];
     case 'web_search': return ['WebSearch', clip(a.query)];
     case 'exit_plan_mode': return ['Plan', ''];
-    default: return [call.name, clip(JSON.stringify(a))];
+    default: {
+      const m = call.name.match(/^mcp__(.+?)__(.+)$/);
+      return [m ? `${m[1]} · ${m[2]}` : call.name, clip(JSON.stringify(a))];
+    }
   }
 }
 

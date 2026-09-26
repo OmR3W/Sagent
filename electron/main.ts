@@ -5,9 +5,10 @@ import fsSync from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import crypto from 'node:crypto'
 import { LMStudioClient } from '@lmstudio/sdk'
-import { DEFAULT_SETTINGS, type AgentEvent, type Message, type PermissionDecision, type PermissionMode, type SagentSettings } from '../src/types.ts'
+import { DEFAULT_SETTINGS, type AgentEvent, type McpServerStatus, type Message, type PermissionDecision, type PermissionMode, type SagentSettings } from '../src/types.ts'
 import { ollama, type LlmConfig } from './agent/llm.ts'
 import { compactNow, runAgent } from './agent/loop.ts'
+import { closeMcp, syncMcp } from './agent/mcp.ts'
 import { decode, isInside, killAllBackground, newChat, resolveShell, rewind, runCommand, toPosix, type ChatState } from './agent/tools.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -252,6 +253,7 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   current?.controller.abort()
   killAllBackground()
+  closeMcp()
 })
 
 // ---------- Ajan ----------
@@ -311,6 +313,12 @@ ipcMain.handle('agent-run', async (e, { chatId, root, messages, userMessage }: {
   const chat = getChat(chatId, root)
   try {
     const user = await expandAttachments(userMessage, chat)
+    emit({ type: 'status', text: 'MCP sunucuları hazırlanıyor…' })
+    const problems = (await mcpSync(root)).filter(st => st.state === 'pending' || st.state === 'failed')
+      .map(st => st.state === 'pending' ? `${st.name}: proje MCP sunucusu onay bekliyor (Ayarlar → MCP)` : `${st.name}: MCP sunucusu bağlanamadı (${st.error?.split('\n')[0]})`)
+      .filter(p => !mcpReported.has(p))
+    problems.forEach(p => mcpReported.add(p))
+    if (problems.length) emit({ type: 'info', message: problems.join('\n') })
     emit({ type: 'status', text: 'Model hazırlanıyor…' })
     const { llm, ctx } = await resolveLlm(text => emit({ type: 'status', text }))
     const result = await runAgent({
@@ -363,6 +371,46 @@ ipcMain.handle('agent-compact', async (_e, chatId: string, root: string, message
   } finally {
     endRun(controller)
   }
+})
+
+// ---------- MCP ----------
+
+const mcpFile = () => path.join(app.getPath('userData'), 'mcp.json')
+/** Aynı MCP uyarısını her mesajda tekrarlamamak için. */
+const mcpReported = new Set<string>()
+
+function mcpSync(root: string | null): Promise<McpServerStatus[]> {
+  return syncMcp(root || null, mcpFile(), key => (settings.mcpApproved ?? []).includes(key))
+}
+
+ipcMain.handle('mcp-status', (_e, root: string | null) => mcpSync(root))
+
+ipcMain.handle('mcp-get-config', () => fs.readFile(mcpFile(), 'utf-8').catch(() => ''))
+
+ipcMain.handle('mcp-set-config', async (_e, text: string) => {
+  try {
+    if (text.trim()) {
+      const servers = JSON.parse(text)?.mcpServers
+      if (servers !== undefined && (typeof servers !== 'object' || Array.isArray(servers))) throw new Error('"mcpServers" bir nesne olmalı')
+    }
+    await fs.writeFile(mcpFile(), text, 'utf-8')
+    mcpReported.clear()
+    return { ok: true }
+  } catch (err) {
+    return { error: (err as Error).message }
+  }
+})
+
+ipcMain.handle('mcp-approve', (_e, root: string, key: string) => {
+  settings.mcpApproved = [...new Set([...(settings.mcpApproved ?? []), key])]
+  saveSettings()
+  return mcpSync(root)
+})
+
+ipcMain.handle('mcp-reconnect', (_e, root: string | null, name: string) => {
+  closeMcp(name)
+  mcpReported.clear()
+  return mcpSync(root)
 })
 
 // ---------- Bağlantı, ayarlar, modeller ----------

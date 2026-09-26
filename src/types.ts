@@ -22,6 +22,20 @@ export interface SagentSettings {
   permissionMode?: PermissionMode;
   /** Ajanın komut kabuğu. 'auto' = Git Bash varsa o, yoksa PowerShell. */
   shell?: 'auto' | 'bash' | 'powershell';
+  /** Onaylanan proje MCP sunucuları: "ad:yapılandırma-hash". */
+  mcpApproved?: string[];
+}
+
+export interface McpServerStatus {
+  name: string;
+  scope: 'user' | 'project';
+  state: 'connected' | 'failed' | 'pending' | 'disabled';
+  error?: string;
+  tools: string[];
+  /** Komut satırı ya da URL. */
+  target: string;
+  /** Sadece onay bekleyen proje sunucularında. */
+  approvalKey?: string;
 }
 
 export type ReasoningMode = 'off' | 'low' | 'medium' | 'high';
@@ -44,6 +58,7 @@ export const DEFAULT_SETTINGS: SagentSettings = {
   commandTimeoutSec: 120,
   permissionMode: 'default',
   shell: 'auto',
+  mcpApproved: [],
 };
 
 export interface ToolCall {
@@ -131,6 +146,7 @@ export type AgentEvent =
   | { type: 'permission'; request: PermissionRequest }
   | { type: 'usage'; promptTokens: number; contextTokens: number }
   | { type: 'error'; message: string }
+  | { type: 'info'; message: string }
   | { type: 'mode'; mode: PermissionMode };
 
 export interface SessionSummary {

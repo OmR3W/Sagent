@@ -84,6 +84,7 @@ function alwaysLabel(ask: PermAsk, chat: ChatState): string | undefined {
   if (ask.kind === 'bash') return `Evet, "${ask.key}" komutlarına bu oturumda izin ver`;
   if (ask.kind === 'fetch') return `Evet, ${ask.key.slice(6)} için bu oturumda izin ver`;
   if (ask.kind === 'read') return 'Evet, proje dışını okumaya bu oturumda izin ver';
+  if (ask.kind === 'mcp') return `Evet, ${ask.request.title.slice(5)} aracına bu oturumda izin ver`;
   return undefined;
 }
 

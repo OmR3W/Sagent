@@ -57,6 +57,7 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
         case 'permission': setPermission(ev.request); notify(`Onay bekleniyor: ${ev.request.title}`); break;
         case 'usage': setUsage({ promptTokens: ev.promptTokens, contextTokens: ev.contextTokens }); break;
         case 'error': setNotice({ kind: 'error', text: ev.message }); break;
+        case 'info': setNotice({ kind: 'info', text: ev.message }); break;
       }
     });
     return () => window.sagentAPI.offAgentEvent();

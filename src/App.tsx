@@ -154,6 +154,7 @@ function App() {
           settings={settings} 
           onUpdate={updateSetting} 
           onClose={() => setShowSettings(false)} 
+          root={currentPath}
         />
       )}
     </div>
