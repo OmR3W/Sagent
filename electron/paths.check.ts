@@ -1,6 +1,7 @@
 // Çalıştır: node electron/paths.check.ts
-import { ideLabel, joinPath, rankFiles, relPath } from '../src/paths.ts';
+import { dirName, ideLabel, joinPath, rankFiles, relPath } from '../src/paths.ts';
 import { diffLines } from '../src/diff.ts';
+import { applyTextEdits, parseGitStatus, replaceText, searchRegex } from '../src/text.ts';
 
 function eq(actual: unknown, expected: unknown, name: string) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
@@ -34,5 +35,36 @@ eq(diffLines(L('ac'), L('abbc')), [{ a0: 1, a1: 1, b0: 1, b1: 3 }], 'ekleme');
 eq(diffLines(L('abxcd'), L('abcd')), [{ a0: 2, a1: 3, b0: 2, b1: 2 }], 'silme');
 eq(diffLines(L('axbycz'), L('abc')), [{ a0: 1, a1: 2, b0: 1, b1: 1 }, { a0: 3, a1: 4, b0: 2, b1: 2 }, { a0: 5, a1: 6, b0: 3, b1: 3 }], 'LCS hizalama');
 eq(diffLines(L('abcd'), L('wxyz'), 1), [{ a0: 0, a1: 4, b0: 0, b1: 4 }], 'sınır aşılınca tek parça');
+
+// LSP metin düzenlemeleri (src/text.ts): sondan başa, CRLF satır sonu aşılmaz, aynı yere eklemeler sırayla
+const R = (l1: number, c1: number, l2: number, c2: number) => ({ start: { line: l1, character: c1 }, end: { line: l2, character: c2 } });
+eq(applyTextEdits('let a = 1;\r\nlet b = a;\r\n', [
+  { range: R(0, 4, 0, 5), newText: 'x' }, { range: R(1, 8, 1, 9), newText: 'x' },
+]), 'let x = 1;\r\nlet b = x;\r\n', 'yeniden adlandırma');
+eq(applyTextEdits('ab', [{ range: R(0, 1, 0, 1), newText: '1' }, { range: R(0, 1, 0, 1), newText: '2' }]), 'a12b', 'aynı noktaya eklemeler');
+eq(applyTextEdits('a\r\nb', [{ range: R(0, 0, 0, 50), newText: 'z' }]), 'z\r\nb', 'satır sonu aşılmaz');
+eq(applyTextEdits('a', [{ range: R(5, 0, 5, 0), newText: '\nb' }]), 'a\nb', 'dosya sonundan ötesi');
+
+eq([dirName('notes.txt'), dirName('src/a.ts'), dirName('C:\\x\\y.ts')], ['', 'src', 'C:\\x'],'dirName');
+
+// Proje araması / değiştir
+const re = (q: Parameters<typeof searchRegex>[0]) => searchRegex(q) as RegExp;
+eq('a.b axb A.B'.match(re({ pattern: 'a.b' })), ['a.b', 'A.B'], 'düz metin, harf duyarsız');
+eq('a.b A.B'.match(re({ pattern: 'a.b', caseSensitive: true })), ['a.b'], 'harf duyarlı');
+eq('ağaç ağaçlar çağaç'.match(re({ pattern: 'ağaç', word: true })), ['ağaç'], 'Türkçe tam kelime');
+eq(typeof searchRegex({ pattern: '(', regex: true }), 'string', 'geçersiz regex hata metni');
+eq(replaceText('x1 x2\r\nx3', re({ pattern: 'x(\\d)', regex: true }), 'y$1', true), 'y1 y2\r\ny3', 'regex grubu, CRLF korunur');
+eq(replaceText('a b', re({ pattern: 'a' }), '$&$1'), '$&$1 b','düz değiştirmede $ düz karakter');
+eq(replaceText('a\nb', re({ pattern: '\\s+', regex: true }), '_', true), 'a\nb', 'eşleşme satır sonunu aşmaz');
+
+// git status --porcelain=v1 -z --branch
+const st = parseGitStatus('## main...origin/main [ahead 2, behind 1]\0M  src/a.ts\0 M b.ts\0R  new.ts\0old.ts\0?? yeni dosya.txt\0UU c.ts\0');
+eq([st.branch, st.upstream, st.ahead, st.behind, st.unborn], ['main', 'origin/main', 2, 1, false], 'dal satırı');
+eq(st.files, [
+  { x: 'M', y: ' ', path: 'src/a.ts' }, { x: ' ', y: 'M', path: 'b.ts' }, { x: 'R', y: ' ', path: 'new.ts', from: 'old.ts' },
+  { x: '?', y: '?', path: 'yeni dosya.txt' }, { x: 'U', y: 'U', path: 'c.ts' },
+], 'dosyalar, taşıma');
+eq(parseGitStatus('## No commits yet on master\0A  x\0').unborn, true, 'ilk commit öncesi');
+eq(parseGitStatus('## HEAD (no branch)\0').branch, 'HEAD (no branch)', 'ayrık HEAD');
 
 console.log('paths: tamam');

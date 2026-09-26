@@ -7,14 +7,14 @@ import crypto from 'node:crypto'
 import { LMStudioClient } from '@lmstudio/sdk'
 import { DEFAULT_SETTINGS, type AgentEvent, type McpServerStatus, type Message, type PermissionDecision, type PermissionMode, type PermissionRequest, type SagentSettings } from '../src/types.ts'
 import { chat as llmChat, ollama, type LlmConfig } from './agent/llm.ts'
-import { cleanCompletion, COMPLETE_SYSTEM, EDIT_SYSTEM, editPrompt, FIM_STOP, fimPrompt, stripFence, type InlineEditRequest } from './agent/assist.ts'
+import { cleanCompletion, COMMIT_SYSTEM, commitPrompt, COMPLETE_SYSTEM, EDIT_SYSTEM, editPrompt, FIM_STOP, fimPrompt, stripFence, type InlineEditRequest } from './agent/assist.ts'
 import { compactNow, runAgent } from './agent/loop.ts'
 import { closeMcp, syncMcp } from './agent/mcp.ts'
 import { loadHooks, type Hook } from './agent/hooks.ts'
-import { closeLsp, lspAccess, lspServers, lspStatus, lspSync, setDiagnosticsListener } from './agent/lsp.ts'
+import { closeLsp, closeLspDocs, lspAccess, lspRequest, lspServers, lspStatus, lspSync, setApplyEditListener, setDiagnosticsListener } from './agent/lsp.ts'
 import { loadSkills } from './agent/skills.ts'
 import { decode, encode, isBinary, isInside, killAllBackground, newChat, resolveShell, rewind, toPosix, type ChatState } from './agent/tools.ts'
-import { killTerminals, registerIde } from './ide.ts'
+import { git, killTerminals, registerIde } from './ide.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -398,6 +398,24 @@ ipcMain.handle('inline-edit', async (_e, req: InlineEditRequest) => {
 })
 ipcMain.on('inline-edit-stop', () => inlineEditing?.abort())
 
+/** Git paneli: hazırlanan değişikliklerden (yoksa tümünden) commit mesajı. */
+ipcMain.handle('git-commit-message', async (_e, root: string) => {
+  const staged = (await git(root, ['diff', '--cached'])).out
+  const diff = staged.trim() ? staged : (await git(root, ['diff'])).out
+  const status = (await git(root, staged.trim() ? ['diff', '--cached', '--name-status'] : ['status', '--short'])).out
+  if (!status.trim()) return { error: 'Commit edilecek değişiklik yok.' }
+  try {
+    const { llm } = await resolveLlm(() => {})
+    const r = await llmChat(llm, {
+      system: COMMIT_SYSTEM, messages: [{ role: 'user', content: commitPrompt(status, diff, (await git(root, ['log', '--format=%s', '-10'])).out) }],
+      tools: [], signal: AbortSignal.timeout(180_000), onDelta() {},
+    })
+    return { text: stripFence(r.text).trim() }
+  } catch (err) {
+    return { error: describeError(err) }
+  }
+})
+
 ipcMain.handle('list-skills', async (_e, root: string | null) =>
   (await loadSkills(root)).filter(s => s.user).map(({ name, description, hint }) => ({ name, description, hint })))
 
@@ -643,11 +661,16 @@ registerIde(() => resolveShell(settings.shell))
 
 // ---------- Dil sunucuları (LSP) ----------
 
-setDiagnosticsListener((file, diags) => { if (mainWindow && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.send('lsp-diagnostics', file, diags) })
+const toRenderer = (channel: string, ...args: unknown[]) => { if (mainWindow && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.send(channel, ...args) }
+setDiagnosticsListener((file, diags) => toRenderer('lsp-diagnostics', file, diags))
+setApplyEditListener(edit => toRenderer('lsp-apply-edit', edit))
+ipcMain.on('lsp-reset', () => closeLspDocs())
 ipcMain.on('lsp-sync', (_e, root: string | null, file: string, text: string | null) => {
   if (root && settings.lsp !== false) lspSync(root, file, text, lspServers(settings.lspServers).servers).catch(() => {})
 })
 ipcMain.handle('lsp-status', () => lspStatus(lspServers(settings.lspServers)))
+ipcMain.handle('lsp-request', (_e, root: string | null, file: string, method: string, params: unknown, text: string | null) =>
+  root && settings.lsp !== false ? lspRequest(root, file, method, params, text, lspServers(settings.lspServers).servers) : null)
 
 // ---------- Oturumlar ----------
 

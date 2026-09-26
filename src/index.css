@@ -213,10 +213,14 @@ kbd { font-family: var(--font-mono); font-size: 11px; padding: 2px 6px; border-r
   background: transparent;
   color: var(--text-secondary);
   border: none;
-  padding: 9px 12px;
+  padding: 9px 4px;
   cursor: pointer;
   font-weight: 600;
-  font-size: 13px;
+  font-size: 12.5px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
   position: relative;
 }
@@ -831,3 +835,82 @@ kbd { font-family: var(--font-mono); font-size: 11px; padding: 2px 6px; border-r
 .mcp-config { min-height: 140px; font-family: var(--font-mono); font-size: 12px; resize: vertical; }
 .lsp-row { padding: 4px 0; }
 .file-chip--ide { color: var(--accent); border-color: var(--accent-border); }
+
+/* --- Kenar çubuğu: Ara / Git --- */
+.sidebar-badge { margin-left: 5px; padding: 0 5px; border-radius: 8px; background: var(--accent-bg); color: var(--accent); font-size: 10.5px; }
+.sidebar-pane:not([hidden]) { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+.search-panel, .git-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+.search-box { display: flex; align-items: center; gap: 2px; background: var(--bg-input); border: 1px solid var(--border-color); border-radius: 6px; padding-right: 3px; }
+.search-box:focus-within, .search-filter:focus { border-color: var(--accent-border); }
+.search-input { flex: 1; min-width: 0; background: transparent; border: none; outline: none; color: var(--text-primary); font: 12.5px var(--font-body); padding: 6px 8px; }
+.search-filter { flex: 0 0 auto; background: var(--bg-input); border: 1px solid var(--border-color); border-radius: 6px; }
+.search-toggle { flex: 0 0 auto; background: none; border: 1px solid transparent; color: var(--text-secondary); cursor: pointer; font: 11.5px var(--font-mono); padding: 1px 5px; border-radius: 4px; }
+.search-toggle:hover:not(:disabled) { color: var(--text-primary); background: rgba(255, 255, 255, 0.06); }
+.search-toggle--on { color: var(--accent); border-color: var(--accent-border); background: var(--accent-bg); }
+.search-toggle:disabled { opacity: 0.35; cursor: default; }
+.search-summary { font-size: 11.5px; color: var(--text-secondary); min-height: 16px; padding: 0 2px; }
+.search-error { color: var(--danger); }
+.search-results, .git-files { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -12px; }
+.search-file { display: flex; align-items: center; gap: 6px; height: 22px; padding: 0 12px 0 8px; font-size: 12.5px; cursor: pointer; user-select: none; white-space: nowrap; }
+.search-file:hover, .search-match:hover, .git-file:hover { background: var(--bg-input); }
+.search-caret { flex: 0 0 10px; font-size: 10px; color: var(--text-secondary); }
+.search-file-name, .git-file-name { color: var(--text-primary); }
+.search-file-dir, .git-file-dir { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-secondary); font-size: 11.5px; }
+.search-count, .git-count, .problems-count { font-size: 10.5px; padding: 0 6px; border-radius: 8px; background: rgba(255, 255, 255, 0.08); color: var(--text-secondary); font-weight: 600; }
+.search-match { padding: 2px 12px 2px 26px; font: 12px var(--font-mono); color: var(--text-secondary); white-space: pre; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.search-match mark { background: rgba(224, 164, 88, 0.3); color: var(--text-primary); border-radius: 2px; }
+.search-match .search-mark--del { background: rgba(229, 72, 77, 0.25); text-decoration: line-through; }
+.search-match .search-mark--ins { background: rgba(76, 175, 125, 0.25); }
+
+.git-empty, .git-clean { font-size: 12.5px; color: var(--text-secondary); display: flex; flex-direction: column; gap: 10px; }
+.git-clean { padding: 4px 12px; }
+.git-bar { display: flex; align-items: center; gap: 4px; }
+.git-branch-icon { color: var(--text-secondary); font-size: 13px; }
+.git-select { flex: 1; min-width: 0; background: var(--bg-input); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: 6px; padding: 4px 6px; font: 12.5px var(--font-body); outline: none; }
+.git-select:focus, .git-message:focus { border-color: var(--accent-border); }
+.git-icon-btn { background: none; border: 1px solid transparent; color: var(--text-secondary); cursor: pointer; font-size: 12.5px; padding: 2px 6px; border-radius: 4px; white-space: nowrap; }
+.git-icon-btn:hover:not(:disabled) { color: var(--text-primary); background: var(--bg-input); }
+.git-icon-btn:disabled, .git-commit-btn:disabled { opacity: 0.4; cursor: default; }
+.git-commit { display: flex; flex-direction: column; gap: 6px; }
+.git-message { resize: vertical; min-height: 54px; background: var(--bg-input); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: 6px; padding: 6px 8px; font: 12.5px var(--font-body); outline: none; }
+.git-commit-row { display: flex; gap: 4px; }
+.git-commit-btn { flex: 1; background: var(--accent); color: #1a1208; border: none; border-radius: 6px; padding: 6px; font: 600 12.5px var(--font-body); cursor: pointer; }
+.git-commit-btn:hover:not(:disabled) { background: var(--accent-hover); }
+.git-busy { font-size: 11.5px; color: var(--text-secondary); }
+.git-error { font: 11.5px var(--font-mono); color: var(--danger); white-space: pre-wrap; word-break: break-word; max-height: 120px; overflow-y: auto; cursor: pointer; background: rgba(229, 72, 77, 0.08); border-radius: 6px; padding: 6px 8px; }
+.git-group-head { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 12px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-secondary); }
+.git-file { display: flex; align-items: center; gap: 6px; height: 22px; padding: 0 12px 0 20px; font-size: 12.5px; cursor: pointer; white-space: nowrap; }
+.git-file-actions { display: none; gap: 1px; }
+.git-file:hover .git-file-actions, .git-group-head:hover .git-file-actions { display: flex; }
+.git-file-actions--head { margin-left: auto; }
+.git-file-actions button { background: none; border: none; color: var(--text-secondary); cursor: pointer; font-size: 12.5px; width: 20px; height: 20px; border-radius: 4px; }
+.git-file-actions button:hover { color: var(--text-primary); background: rgba(255, 255, 255, 0.08); }
+.git-letter { flex: 0 0 12px; text-align: center; font: 600 11px var(--font-mono); }
+.git-letter--M, .git-letter--T { color: var(--warning); }
+.git-letter--A, .git-letter--U { color: var(--success); }
+.git-letter--D, .git-letter--C { color: var(--danger); }
+.git-letter--R { color: #6cb6ff; }
+.git-more { padding: 2px 20px; font-size: 11.5px; color: var(--text-secondary); }
+
+/* Editör kenar çubuğu: git index'ine göre eklenen / değişen / silinen satırlar */
+.git-added, .git-modified { border-left: 3px solid; margin-left: 3px; }
+.git-added { border-color: rgba(76, 175, 125, 0.8); }
+.git-modified { border-color: rgba(108, 182, 255, 0.8); }
+.git-deleted::after { content: ''; position: absolute; left: 3px; bottom: -4px; border-left: 5px solid rgba(229, 72, 77, 0.9); border-top: 4px solid transparent; border-bottom: 4px solid transparent; }
+
+.diff-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+/* --- Sorunlar paneli --- */
+.problems { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 0; font-size: 12.5px; }
+.problems-empty { padding: 8px 14px; color: var(--text-secondary); }
+.problems-file { display: flex; align-items: center; gap: 8px; padding: 3px 14px; color: var(--text-primary); }
+.problems-dir { color: var(--text-secondary); font-size: 11.5px; }
+.problems-row { display: flex; align-items: baseline; gap: 8px; padding: 2px 14px 2px 30px; cursor: pointer; white-space: nowrap; }
+.problems-row:hover { background: var(--bg-input); }
+.problems-sev { flex: 0 0 14px; }
+.problems-sev--1, .statusbar-errors { color: var(--danger); }
+.problems-sev--2, .statusbar-warnings { color: var(--warning); }
+.problems-sev--3 { color: #6cb6ff; }
+.problems-msg { overflow: hidden; text-overflow: ellipsis; color: var(--text-primary); min-width: 0; }
+.problems-src { flex: 0 0 auto; color: var(--text-secondary); font-size: 11.5px; }

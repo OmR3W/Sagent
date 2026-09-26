@@ -27,14 +27,19 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   inlineEditStop: () => ipcRenderer.send('inline-edit-stop'),
   watchRoot: (root) => ipcRenderer.invoke('watch-root', root),
   lspSync: (root, path, text) => ipcRenderer.send('lsp-sync', root, path, text),
+  lspReset: () => ipcRenderer.send('lsp-reset'),
   lspStatus: () => ipcRenderer.invoke('lsp-status'),
+  lspRequest: (root, path, method, params, text) => ipcRenderer.invoke('lsp-request', root, path, method, params, text),
+  search: (root, query) => ipcRenderer.invoke('search', root, query),
+  git: (root, args) => ipcRenderer.invoke('git', root, args),
+  gitCommitMessage: (root) => ipcRenderer.invoke('git-commit-message', root),
   ptyCreate: (cwd, cols, rows) => ipcRenderer.invoke('pty-create', cwd, cols, rows),
   ptyWrite: (id, data) => ipcRenderer.send('pty-write', id, data),
   ptyResize: (id, cols, rows) => ipcRenderer.send('pty-resize', id, cols, rows),
   ptyKill: (id) => ipcRenderer.send('pty-kill', id),
-  /** pty-data / pty-exit / fs-changed / lsp-diagnostics dinler; dinlemeyi bırakan fonksiyonu döndürür. */
+  /** pty-data / pty-exit / fs-changed / git-changed / lsp-diagnostics / lsp-apply-edit dinler; dinlemeyi bırakan fonksiyonu döndürür. */
   on: (channel, callback) => {
-    if (!['pty-data', 'pty-exit', 'fs-changed', 'lsp-diagnostics'].includes(channel)) throw new Error(`Bilinmeyen kanal: ${channel}`);
+    if (!['pty-data', 'pty-exit', 'fs-changed', 'git-changed', 'lsp-diagnostics', 'lsp-apply-edit'].includes(channel)) throw new Error(`Bilinmeyen kanal: ${channel}`);
     const listener = (_event, ...args) => callback(...args);
     ipcRenderer.on(channel, listener);
     return () => ipcRenderer.removeListener(channel, listener);

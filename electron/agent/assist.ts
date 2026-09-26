@@ -51,6 +51,19 @@ ${r.after}
 
 Instruction: ${r.instruction}`;
 
+export const COMMIT_SYSTEM = `You write git commit messages. Reply with ONLY the commit message: a short subject line (imperative, at most 72 characters),
+then optionally a blank line and a few "- " bullet lines for the important changes. No markdown fences, no quotes, no preamble.
+Write in the same language and style as the recent commit subjects you are shown.`;
+
+export const commitPrompt = (status: string, diff: string, log: string) => `Recent commit subjects (match their language and style):
+${log.trim() || '(none yet)'}
+
+Changed files (git status --short):
+${status.trim()}
+
+Diff:
+${diff.length > 12_000 ? `${diff.slice(0, 12_000)}\n… (diff truncated)` : diff}`;
+
 /** Modelin sardığı ``` bloğunu ve <selection> etiketini soyar; ilk satırın girintisi korunur. */
 export function stripFence(s: string): string {
   let t = s.replace(/^\s*\n/, '').replace(/\s+$/, '');

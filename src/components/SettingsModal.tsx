@@ -328,6 +328,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
           </label>
         </div>
 
+        <div className="settings-checkbox-group">
+          <label>
+            <input
+              type="checkbox"
+              checked={settings.formatOnSave ?? false}
+              onChange={(e) => onUpdate('formatOnSave', e.target.checked)}
+            />
+            Kaydederken biçimlendir
+          </label>
+        </div>
+
         <div className="settings-group">
           <label>Tamamlama modeli</label>
           <input

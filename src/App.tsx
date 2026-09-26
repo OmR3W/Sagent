@@ -3,7 +3,7 @@ import '@fontsource/inter/400.css';
 import '@fontsource/inter/500.css';
 import '@fontsource/inter/600.css';
 import '@fontsource/inter/700.css';
-import { Sidebar } from './components/Sidebar';
+import { Sidebar, type SideTab } from './components/Sidebar';
 import { ChatArea } from './components/ChatArea';
 import { ChatInput } from './components/ChatInput';
 import { SettingsModal } from './components/SettingsModal';
@@ -11,6 +11,13 @@ import { PreviewCanvas } from './components/PreviewCanvas';
 import { Editor, type EditorHandle } from './components/Editor';
 import { TerminalPanel, type TerminalHandle } from './components/TerminalPanel';
 import { QuickOpen } from './components/QuickOpen';
+import { ProblemsPanel } from './components/ProblemsPanel';
+import { countProblems, useProblems } from './hooks/useProblems';
+import { SearchPanel } from './components/SearchPanel';
+import { GitPanel } from './components/GitPanel';
+import { DiffView, type DiffSpec } from './components/DiffView';
+import { useGit } from './hooks/useGit';
+import type { monaco } from './monaco';
 
 import { useSettings } from './hooks/useSettings';
 import { useSession } from './hooks/useSession';
@@ -58,9 +65,23 @@ function App() {
   /** Sohbete gidecek editör bağlamı; kullanıcı çipi kapatırsa bağlam değişene kadar null. */
   const [ide, setIde] = useState<IdeContext | null>(null);
   const [layout, setLayout] = useState(loadLayout);
-  const [terminalOpen, setTerminalOpen] = useState(false);
+  /** Alt panel: terminal ya da Sorunlar. */
+  const [panel, setPanel] = useState<'terminal' | 'problems' | null>(null);
   const [showPreview, setShowPreview] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
+  const [sideTab, setSideTab] = useState<SideTab>('files');
+  const [searchFocus, setSearchFocus] = useState(0);
+  const [diff, setDiff] = useState<DiffSpec | null>(null);
+  const problems = useProblems(project.root);
+  const counts = countProblems(problems);
+  const git = useGit(project.root);
+  const gitChanges = new Set(git.status?.files.map(f => f.path)).size;
+
+  const togglePanel = (p: 'terminal' | 'problems') => setPanel(cur => (cur === p ? null : p));
+  const showSide = (t: SideTab) => {
+    setSideTab(t);
+    if (t === 'search') setSearchFocus(n => n + 1);
+  };
 
   const mode = settings.permissionMode ?? 'default';
   const chat = useChat({
@@ -85,9 +106,15 @@ function App() {
   rootRef.current = project.root;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
-      if (e.code === 'KeyP' && rootRef.current) setQuickOpen(true);
-      else if (e.code === 'Backquote' || e.code === 'KeyJ') setTerminalOpen(o => !o);
+      if (!e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.shiftKey) {
+        if (e.code === 'KeyF') showSide('search');
+        else if (e.code === 'KeyG') showSide('git');
+        else if (e.code === 'KeyE') showSide('files');
+        else if (e.code === 'KeyM') togglePanel('problems');
+        else return;
+      } else if (e.code === 'KeyP' && rootRef.current) setQuickOpen(true);
+      else if (e.code === 'Backquote' || e.code === 'KeyJ') togglePanel('terminal');
       else return;
       e.preventDefault();
       e.stopPropagation();
@@ -96,9 +123,10 @@ function App() {
     return () => window.removeEventListener('keydown', onKey, true);
   }, []);
 
-  const openFile = (p: string) => {
+  const openFile = (p: string, at?: monaco.IRange) => {
     setShowPreview(false);
-    editorRef.current?.open(p);
+    setDiff(null);
+    editorRef.current?.open(p, at);
   };
 
   const handleApplyCode = (code: string) => {
@@ -107,7 +135,7 @@ function App() {
   };
 
   const runInTerminal = (cmd: string) => {
-    setTerminalOpen(true);
+    setPanel('terminal');
     terminalRef.current?.run(cmd);
   };
 
@@ -116,6 +144,18 @@ function App() {
       <div className="app-main">
         <div className="sidebar-wrap" style={{ width: layout.sidebar }}>
           <Sidebar
+            tab={sideTab}
+            onTab={showSide}
+            gitCount={gitChanges}
+            search={project.root && (
+              <SearchPanel
+                root={project.root}
+                focusKey={searchFocus}
+                onOpen={openFile}
+                transform={(p, fn) => editorRef.current?.transform(p, fn) ?? Promise.resolve('Editör hazır değil.')}
+              />
+            )}
+            git={project.root && <GitPanel root={project.root} git={git} onOpen={p => openFile(p)} onDiff={setDiff} />}
             sessions={sessions}
             currentSessionId={chat.chatId}
             root={project.root}
@@ -137,7 +177,7 @@ function App() {
         <Splitter axis="x" onDrag={d => resize('sidebar', d)} />
 
         <div className="workbench">
-          <div className="workbench-editor" style={{ display: showPreview ? 'none' : 'flex' }}>
+          <div className="workbench-editor" style={{ display: showPreview || diff ? 'none' : 'flex' }}>
             <Editor
               ref={editorRef}
               root={project.root}
@@ -145,11 +185,16 @@ function App() {
               onError={text => chat.setNotice({ kind: 'error', text })}
               trackChanges={chat.running}
               autocomplete={settings.autocomplete ?? true}
+              formatOnSave={settings.formatOnSave ?? false}
             />
           </div>
           {showPreview && <PreviewCanvas onClose={() => setShowPreview(false)} />}
-          {terminalOpen && <Splitter axis="y" onDrag={d => resize('terminal', -d)} />}
-          <TerminalPanel ref={terminalRef} root={project.root} visible={terminalOpen} height={layout.terminal} onHide={() => setTerminalOpen(false)} />
+          {diff && !showPreview && <DiffView spec={diff} onOpen={() => openFile(diff.path)} onClose={() => setDiff(null)} />}
+          {panel && <Splitter axis="y" onDrag={d => resize('terminal', -d)} />}
+          <TerminalPanel ref={terminalRef} root={project.root} visible={panel === 'terminal'} height={layout.terminal} onHide={() => setPanel(null)} />
+          {panel === 'problems' && (
+            <ProblemsPanel root={project.root} problems={problems} height={layout.terminal} onOpen={openFile} onHide={() => setPanel(null)} />
+          )}
         </div>
 
         <Splitter axis="x" onDrag={d => resize('chat', -d)} />
@@ -197,8 +242,17 @@ function App() {
         <button className="statusbar-item" onClick={project.selectFolder} title={project.root ?? 'Proje klasörü aç'}>
           ▣ {project.root ? baseName(project.root) : 'Klasör aç'}
         </button>
+        {git.status && (
+          <button className="statusbar-item" onClick={() => showSide('git')} title={`Git: ${git.status.branch}${git.status.upstream ? ` ↔ ${git.status.upstream}` : ''} (Ctrl+Shift+G)`}>
+            ⎇ {git.status.branch}{git.status.ahead ? ` ↑${git.status.ahead}` : ''}{git.status.behind ? ` ↓${git.status.behind}` : ''}
+          </button>
+        )}
+        <button className={`statusbar-item ${panel === 'problems' ? 'statusbar-item--on' : ''}`} onClick={() => togglePanel('problems')} title="Sorunlar (Ctrl+Shift+M)">
+          <span className={counts.errors ? 'statusbar-errors' : ''}>⊗ {counts.errors}</span>
+          <span className={counts.warnings ? 'statusbar-warnings' : ''}>⚠ {counts.warnings}</span>
+        </button>
         <span className="statusbar-spacer" />
-        <button className={`statusbar-item ${terminalOpen ? 'statusbar-item--on' : ''}`} onClick={() => setTerminalOpen(o => !o)} title="Ctrl+` / Ctrl+J">
+        <button className={`statusbar-item ${panel === 'terminal' ? 'statusbar-item--on' : ''}`} onClick={() => togglePanel('terminal')} title="Ctrl+` / Ctrl+J">
           Terminal
         </button>
         <button className={`statusbar-item ${showPreview ? 'statusbar-item--on' : ''}`} onClick={() => setShowPreview(p => !p)}>

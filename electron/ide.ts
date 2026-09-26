@@ -1,10 +1,12 @@
-// Editör/terminal tarafı: gerçek terminal (node-pty), proje klasörü izleyici ve dosya listesi.
+// Editör/terminal tarafı: gerçek terminal (node-pty), proje klasörü izleyici, dosya listesi, proje araması ve git.
 import { ipcMain, type WebContents } from 'electron'
+import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawn, type IPty } from 'node-pty'
-import { findGitBash, listProjectFiles, type Shell } from './agent/tools.ts'
+import { decode, findGitBash, isBinary, listProjectFiles, type Shell } from './agent/tools.ts'
+import { searchRegex, type SearchQuery } from '../src/text.ts'
 
 const terms = new Map<number, IPty>()
 let nextTerm = 1
@@ -24,6 +26,55 @@ function shellCommand(shell: Shell): [string, string[]] {
 let watcher: fs.FSWatcher | null = null
 let fileCache: { root: string; files: Promise<string[]> } | null = null
 const NOISE = /(^|[\\/])(node_modules|\.git)([\\/]|$)/
+/** Commit, stage, dal değişimi: terminalden ya da ajandan yapılsa da Git paneli tazelensin. */
+const GIT_STATE = /^\.git[\\/](index|HEAD)$|^\.git[\\/]refs[\\/]/
+
+const projectFiles = (root: string) => {
+  if (fileCache?.root !== root) fileCache = { root, files: listProjectFiles(root).catch(() => []) }
+  return fileCache.files
+}
+
+/** git komutu (kabuksuz). Kimlik bilgisi isterse takılmasın: terminal istemi kapalı. */
+export const git = (root: string, args: string[]) => new Promise<{ ok: boolean; out: string; err: string }>(res =>
+  execFile('git', args, { cwd: root, maxBuffer: 64 << 20, timeout: 120_000, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
+    (e, out, err) => res({ ok: !e, out, err: (err || e?.message || '').trim() })))
+
+export interface SearchMatch { line: number; col: number; len: number; preview: string; at: number }
+let searchGen = 0
+
+/** Proje araması (.gitignore'a uyar, ikili ve 2 MB üstü dosyaları atlar). Yenisi başlarsa eskisi null döner. */
+async function search(root: string, q: SearchQuery) {
+  const gen = ++searchGen
+  const re = searchRegex(q)
+  if (typeof re === 'string') return { error: re, results: [] }
+  const globs = (g?: string) => (g ?? '').split(',').map(x => x.trim().replace(/\\/g, '/')).filter(Boolean)
+    .map(x => (x.includes('/') || x.startsWith('**') ? x : `**/${x}`))
+  const inc = globs(q.include), exc = globs(q.exclude)
+  const hit = (rel: string, gs: string[]) => gs.some(g => path.matchesGlob(rel, g) || path.matchesGlob(rel, `${g}/**`))
+  const results: { path: string; rel: string; matches: SearchMatch[] }[] = []
+  let total = 0
+  for (const rel of await projectFiles(root)) {
+    if (gen !== searchGen) return null
+    if ((inc.length && !hit(rel, inc)) || hit(rel, exc)) continue
+    const abs = path.join(root, rel)
+    const st = await fs.promises.stat(abs).catch(() => null)
+    const buf = st && st.size <= 2_000_000 ? await fs.promises.readFile(abs).catch(() => null) : null
+    if (!buf || isBinary(buf)) continue
+    const matches: SearchMatch[] = []
+    decode(buf).text.split(/\r?\n/).forEach((text, i) => {
+      for (const m of text.matchAll(re)) {
+        if (!m[0]) continue
+        let s = Math.max(0, text.search(/\S/))
+        if (m.index - s > 60) s = m.index - 40
+        matches.push({ line: i + 1, col: m.index + 1, len: m[0].length, preview: text.slice(s, s + 250), at: m.index - s })
+      }
+    })
+    if (!matches.length) continue
+    results.push({ path: abs, rel, matches })
+    if ((total += matches.length) >= 10_000) return { results, truncated: true }
+  }
+  return { results }
+}
 
 function watch(root: string | null, wc: WebContents) {
   watcher?.close()
@@ -31,10 +82,11 @@ function watch(root: string | null, wc: WebContents) {
   fileCache = null
   if (!root) return
   const pending = new Set<string>()
-  let timer: NodeJS.Timeout | undefined
+  let timer: NodeJS.Timeout | undefined, gitTimer: NodeJS.Timeout | undefined
   try {
     // ponytail: Linux'ta recursive izleme her klasöre inotify ekler; çok büyük depolarda chokidar'a geç
     watcher = fs.watch(root, { recursive: true }, (_ev, file) => {
+      if (file && GIT_STATE.test(file)) gitTimer ??= setTimeout(() => { gitTimer = undefined; if (!wc.isDestroyed()) wc.send('git-changed') }, 300)
       if (!file || NOISE.test(file)) return
       fileCache = null
       pending.add(path.join(root, file))
@@ -73,8 +125,7 @@ export function registerIde(getShell: () => Shell) {
   ipcMain.on('pty-kill', (_e, id: number) => { terms.get(id)?.kill(); terms.delete(id) })
 
   ipcMain.handle('watch-root', (e, root: string | null) => watch(root, e.sender))
-  ipcMain.handle('list-files', (_e, root: string) => {
-    if (fileCache?.root !== root) fileCache = { root, files: listProjectFiles(root).catch(() => []) }
-    return fileCache.files
-  })
+  ipcMain.handle('list-files', (_e, root: string) => projectFiles(root))
+  ipcMain.handle('search', (_e, root: string, q: SearchQuery) => search(root, q))
+  ipcMain.handle('git', (_e, root: string, args: string[]) => git(root, args))
 }

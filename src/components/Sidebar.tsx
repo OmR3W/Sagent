@@ -3,7 +3,15 @@ import type { SessionSummary } from '../types';
 import { baseName } from '../paths';
 import { FileTree } from './FileTree';
 
+export type SideTab = 'files' | 'search' | 'git' | 'chat';
+
 interface SidebarProps {
+  tab: SideTab;
+  onTab: (tab: SideTab) => void;
+  /** Ara ve Git panelleri: gizliyken de bağlı kalır (sonuçlar, commit mesajı kaybolmasın). */
+  search: React.ReactNode;
+  git: React.ReactNode;
+  gitCount: number;
   sessions: SessionSummary[];
   currentSessionId: string | null;
   root: string | null;
@@ -17,32 +25,37 @@ interface SidebarProps {
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
-  sessions, currentSessionId, root, activeFile, contextFiles,
+  tab, onTab, search, git, gitCount, sessions, currentSessionId, root, activeFile, contextFiles,
   onSelectSession, onDeleteSession, onSelectFolder, onOpenFile, onToggleContext,
 }) => {
-  const [activeTab, setActiveTab] = React.useState<'files' | 'chat'>('files');
+  const tabs: [SideTab, string, string][] = [['files', 'Gezgin', 'Ctrl+Shift+E'], ['search', 'Ara', 'Ctrl+Shift+F'], ['git', 'Git', 'Ctrl+Shift+G'], ['chat', 'Sohbetler', '']];
 
   return (
     <div className="sidebar">
       <div className="sidebar-tabs">
-        <button className={`sidebar-tab ${activeTab === 'files' ? 'sidebar-tab--active' : ''}`} onClick={() => setActiveTab('files')}>Gezgin</button>
-        <button className={`sidebar-tab ${activeTab === 'chat' ? 'sidebar-tab--active' : ''}`} onClick={() => setActiveTab('chat')}>Sohbetler</button>
+        {tabs.map(([k, label, key]) => (
+          <button key={k} className={`sidebar-tab ${tab === k ? 'sidebar-tab--active' : ''}`} onClick={() => onTab(k)} title={key}>
+            {label}{k === 'git' && gitCount > 0 && <span className="sidebar-badge">{gitCount}</span>}
+          </button>
+        ))}
       </div>
 
       <div className="sidebar-content">
-        {activeTab === 'files' && (root ? (
-          <>
+        {root ? (
+          // Gizlenince de bağlı: ağacın açık klasörleri sekme değişince kaybolmasın.
+          <div style={{ display: tab === 'files' ? 'contents' : 'none' }}>
             <div className="sidebar-project">
               <span className="sidebar-project-name" title={root}>{baseName(root)}</span>
               <button className="sidebar-icon-btn" onClick={onSelectFolder} title="Başka klasör aç">⇄</button>
             </div>
             <FileTree root={root} activeFile={activeFile} contextFiles={contextFiles} onOpen={onOpenFile} onToggleContext={onToggleContext} />
-          </>
-        ) : (
-          <button className="sidebar-btn-primary" onClick={onSelectFolder}>Proje klasörü aç</button>
-        ))}
+          </div>
+        ) : tab !== 'chat' && <button className="sidebar-btn-primary" onClick={onSelectFolder}>Proje klasörü aç</button>}
 
-        {activeTab === 'chat' && (
+        {root && <div className="sidebar-pane" hidden={tab !== 'search'}>{search}</div>}
+        {root && <div className="sidebar-pane" hidden={tab !== 'git'}>{git}</div>}
+
+        {tab === 'chat' && (
           <div className="session-list">
             {sessions.map(s => (
               <div key={s.id} className={`session-item ${currentSessionId === s.id ? 'session-item--active' : ''}`}>

@@ -30,6 +30,8 @@ export interface SagentSettings {
   autocomplete?: boolean;
   /** Tamamlama modeli; boş = sohbet modeli. */
   autocompleteModel?: string;
+  /** Ctrl+S önce belgeyi biçimlendirir (dil sunucusu ya da Monaco'nun biçimlendiricisi). */
+  formatOnSave?: boolean;
   /** Dil sunucuları: editörde hatalar, ajana düzenleme sonrası tanılar ve `lsp` aracı. */
   lsp?: boolean;
   /** Ek/değiştirilen sunucular, Claude Code .lsp.json biçiminde JSON metni. */
@@ -74,6 +76,7 @@ export const DEFAULT_SETTINGS: SagentSettings = {
   hooksApproved: [],
   autocomplete: true,
   autocompleteModel: '',
+  formatOnSave: false,
   lsp: true,
   lspServers: '',
   lspWaitSec: 10,

@@ -1,0 +1,256 @@
+// Editör ↔ dil sunucusu köprüsü. Monaco sağlayıcıları (hover, tanıma git, başvurular, yeniden adlandırma, hızlı düzeltme,
+// biçimlendirme, tamamlama, anahat) isteği ana sürece iletir; tanılar işaret olarak gelir. Bir dilde ilk LSP tanısı
+// gelince o dilin sağlayıcıları kaydolur (TS/JS'de Monaco'nun proje görmeyen kendi özellikleri aynı anda kapanır).
+import { monaco } from './monaco';
+import { applyTextEdits, type LspRange, type LspTextEdit } from './text';
+
+type Model = monaco.editor.ITextModel;
+export interface LspDiag { range: LspRange; severity?: number; message: string; source?: string; code?: string | number }
+
+/** Monaco'nun fsPath'i sürücü harfini küçültür; ağaçtaki yollarla eşleşsin. */
+export const fsPath = (uri: monaco.Uri | string) =>
+  (typeof uri === 'string' ? monaco.Uri.parse(uri) : uri).fsPath.replace(/^[a-z]:/, c => c.toUpperCase());
+const toPos = (lineNumber: number, column: number) => ({ line: lineNumber - 1, character: column - 1 });
+const toRange = (r: monaco.IRange): LspRange => ({ start: toPos(r.startLineNumber, r.startColumn), end: toPos(r.endLineNumber, r.endColumn) });
+const fromRange = (r: LspRange) => new monaco.Range(r.start.line + 1, r.start.character + 1, r.end.line + 1, r.end.character + 1);
+const edits = (es: LspTextEdit[] | undefined) => es?.map(e => ({ range: fromRange(e.range), text: e.newText }));
+/** LSP önem derecesi (1 hata … 4 ipucu) → Monaco MarkerSeverity. */
+const SEVERITY = [8, 8, 4, 2, 1];
+/** LSP CompletionItemKind (1…25) → Monaco CompletionItemKind. */
+const KIND = [18, 18, 0, 1, 2, 3, 4, 5, 7, 8, 9, 12, 13, 15, 17, 27, 19, 20, 21, 23, 16, 14, 6, 10, 11, 24];
+const TRIGGERS = ['.', '"', "'", '/', '@', '<'];
+
+type Json = any;
+
+const md = (c: Json): monaco.IMarkdownString[] => (Array.isArray(c) ? c : [c]).flatMap((x: Json) =>
+  typeof x === 'string' ? (x ? [{ value: x }] : [])
+  : x?.language !== undefined ? [{ value: `\`\`\`${x.language}\n${x.value}\n\`\`\`` }]
+  : x?.value ? [{ value: x.value }] : []);
+const docs = (d: Json) => (typeof d === 'string' ? d : d?.value ? { value: d.value } : undefined);
+
+let root: () => string | null = () => null;
+let open: (path: string, at?: monaco.IRange) => void = () => {};
+let onError: (message: string) => void = () => {};
+const enabled = new Set<string>();
+/** Sunucuya en son gönderilen model sürümü: istek öncesi metin yalnız değiştiyse gider. */
+const sent = new WeakMap<Model, number>();
+/** Gözat/başvuru penceresi için diskten açılan salt önizleme modelleri (sekme değil, sunucuya eşitlenmez). */
+const previews = new Set<string>();
+/** İşaretlerin özgün LSP tanıları: hızlı düzeltme isteği bunları geri gönderir. */
+const diagsOf = new Map<string, LspDiag[]>();
+
+export const isPreview = (path: string) => previews.has(monaco.Uri.file(path).toString());
+export const disposePreviews = () => monaco.editor.getModels().forEach(m => { if (previews.has(m.uri.toString())) m.dispose(); });
+
+function track(m: Model) {
+  if (m.uri.scheme !== 'file' || previews.has(m.uri.toString())) return;
+  const push = (text: string | null) => {
+    if (text !== null) sent.set(m, m.getVersionId());
+    window.sagentAPI.lspSync(root(), fsPath(m.uri), text);
+  };
+  let t: ReturnType<typeof setTimeout> | undefined;
+  push(m.getValue());
+  const sub = m.onDidChangeContent(() => { clearTimeout(t); t = setTimeout(() => push(m.getValue()), 300); });
+  m.onWillDispose(() => { clearTimeout(t); sub.dispose(); push(null); });
+}
+
+function req(m: Model, method: string, params: Json): Promise<Json> {
+  if (m.uri.scheme !== 'file' || previews.has(m.uri.toString())) return Promise.resolve(null);
+  const v = m.getVersionId();
+  const text = sent.get(m) === v ? null : m.getValue();
+  sent.set(m, v);
+  return window.sagentAPI.lspRequest(root(), fsPath(m.uri), method, params, text);
+}
+const doc = (p?: monaco.IPosition) => ({ textDocument: { uri: '' }, ...(p && { position: toPos(p.lineNumber, p.column) }) });
+const call = (file: string, method: string, params: Json): Promise<Json> => window.sagentAPI.lspRequest(root(), file, method, params, null);
+
+async function preview(path: string) {
+  const uri = monaco.Uri.file(path), key = uri.toString();
+  if (monaco.editor.getModel(uri) && !previews.has(key)) return; // sekmede açık
+  const res = await window.sagentAPI.readFile(path);
+  if (res.error) return;
+  const cur = monaco.editor.getModel(uri);
+  if (cur) { if (previews.has(key) && cur.getValue() !== res.content) cur.setValue(res.content); return; }
+  previews.add(key);
+  monaco.editor.createModel(res.content, undefined, uri).onWillDispose(() => previews.delete(key));
+}
+
+async function locations(r: Json): Promise<monaco.languages.Location[]> {
+  const list = (Array.isArray(r) ? r : r ? [r] : []).map((l: Json) => ({
+    uri: monaco.Uri.file(fsPath(l.targetUri ?? l.uri)),
+    range: fromRange(l.targetSelectionRange ?? l.range),
+  }));
+  await Promise.all([...new Set(list.map(l => fsPath(l.uri)))].map(preview));
+  return list;
+}
+
+/** WorkspaceEdit: açık sekmelerdeki düzenlemeler modele (Ctrl+Z ile geri alınır, kaydedilmez), diğer dosyalarınki diske.
+ * collect: sekme düzenlemeleri uygulanmaz, Monaco'ya döndürülür (yeniden adlandırma tek geri alma adımı olsun). */
+async function applyWorkspaceEdit(edit: Json, collect = false): Promise<monaco.languages.IWorkspaceTextEdit[]> {
+  const files = new Map<string, LspTextEdit[]>();
+  const add = (uri: string, es: LspTextEdit[]) => files.set(fsPath(uri), [...(files.get(fsPath(uri)) ?? []), ...es]);
+  for (const [uri, es] of Object.entries(edit?.changes ?? {})) add(uri, es as LspTextEdit[]);
+  for (const c of edit?.documentChanges ?? []) if (c.edits) add(c.textDocument.uri, c.edits); // ponytail: dosya oluştur/taşı/sil işlemleri atlanır
+  const out: monaco.languages.IWorkspaceTextEdit[] = [];
+  for (const [p, es] of files) {
+    const m = monaco.editor.getModel(monaco.Uri.file(p));
+    if (m && !previews.has(m.uri.toString())) {
+      const ops = edits(es)!;
+      if (collect) out.push(...ops.map(textEdit => ({ resource: m.uri, textEdit, versionId: undefined })));
+      else { m.pushStackElement(); m.pushEditOperations([], ops, () => null); m.pushStackElement(); }
+      continue;
+    }
+    const res = await window.sagentAPI.readFile(p);
+    const w = res.error ? res : await window.sagentAPI.writeFile(p, applyTextEdits(res.content, es));
+    if (w.error) onError(`${p} düzenlenemedi: ${w.error}`);
+  }
+  return out;
+}
+
+/** Tamamlama öğesinin kaynağı (dosya, LSP öğesi): completionItem/resolve belgeyi ve otomatik importu getirir. */
+const origin = new WeakMap<monaco.languages.CompletionItem, [string, Json]>();
+
+function completion(i: Json, file: string, word: monaco.IRange, defaults: Json): monaco.languages.CompletionItem {
+  const range = (r: Json) => (r.insert ? { insert: fromRange(r.insert), replace: fromRange(r.replace) } : fromRange(r));
+  const te = i.textEdit;
+  const item: monaco.languages.CompletionItem = {
+    label: i.labelDetails ? { label: i.label, detail: i.labelDetails.detail, description: i.labelDetails.description } : i.label,
+    kind: KIND[i.kind] ?? 18,
+    tags: i.deprecated || i.tags?.includes(1) ? [1] : undefined,
+    detail: i.detail,
+    documentation: docs(i.documentation),
+    sortText: i.sortText,
+    filterText: i.filterText,
+    preselect: i.preselect,
+    insertText: te?.newText ?? i.insertText ?? i.label,
+    insertTextRules: (i.insertTextFormat ?? defaults?.insertTextFormat) === 2 ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet : undefined,
+    range: te ? range(te.range ?? te) : defaults?.editRange ? range(defaults.editRange) : word,
+    commitCharacters: i.commitCharacters ?? defaults?.commitCharacters,
+    additionalTextEdits: edits(i.additionalTextEdits),
+  };
+  origin.set(item, [file, i]);
+  return item;
+}
+
+function register(lang: string): monaco.IDisposable[] {
+  const L = monaco.languages;
+  // exclusive: bu dilde aynı özelliğin diğer sağlayıcıları (Monaco'nun yerleşik TS'i) susar, sonuçlar çift gelmez.
+  const sel = { language: lang, exclusive: true };
+  return [
+    L.registerHoverProvider(sel, {
+      async provideHover(m, pos) {
+        const r = await req(m, 'textDocument/hover', doc(pos));
+        const contents = r?.contents ? md(r.contents) : [];
+        return contents.length ? { contents, range: r.range && fromRange(r.range) } : null;
+      },
+    }),
+    L.registerDefinitionProvider(sel, { provideDefinition: async (m, pos) => locations(await req(m, 'textDocument/definition', doc(pos))) }),
+    L.registerReferenceProvider(sel, {
+      provideReferences: async (m, pos, ctx) => locations(await req(m, 'textDocument/references', { ...doc(pos), context: { includeDeclaration: ctx.includeDeclaration } })),
+    }),
+    L.registerRenameProvider(sel, {
+      async provideRenameEdits(m, pos, newName) {
+        const r = await req(m, 'textDocument/rename', { ...doc(pos), newName });
+        return r ? { edits: await applyWorkspaceEdit(r, true) } : { edits: [], rejectReason: 'Bu sembol yeniden adlandırılamıyor.' };
+      },
+    }),
+    L.registerCodeActionProvider(sel, {
+      async provideCodeActions(m, range, ctx) {
+        const known = diagsOf.get(m.uri.toString()) ?? [];
+        const diagnostics = ctx.markers.flatMap(k => known.filter(d => d.message === k.message
+          && d.range.start.line === k.startLineNumber - 1 && d.range.start.character === k.startColumn - 1));
+        const r: Json[] | null = await req(m, 'textDocument/codeAction', {
+          ...doc(), range: toRange(range), context: { diagnostics, only: ctx.only ? [ctx.only] : undefined, triggerKind: ctx.trigger },
+        });
+        const file = fsPath(m.uri);
+        return {
+          actions: (r ?? []).map(a => ({
+            title: a.title, kind: a.kind, isPreferred: a.isPreferred, disabled: a.disabled?.reason,
+            command: { id: 'sagent.lspAction', title: a.title, arguments: [file, a] },
+          })),
+          dispose() {},
+        };
+      },
+    }),
+    L.registerDocumentFormattingEditProvider(sel, {
+      provideDocumentFormattingEdits: async (m, o) =>
+        edits(await req(m, 'textDocument/formatting', { ...doc(), options: { tabSize: o.tabSize, insertSpaces: o.insertSpaces } })) ?? [],
+    }),
+    L.registerCompletionItemProvider(sel, {
+      triggerCharacters: TRIGGERS,
+      async provideCompletionItems(m, pos, ctx) {
+        const r = await req(m, 'textDocument/completion', { ...doc(pos), context: { triggerKind: ctx.triggerKind + 1, triggerCharacter: ctx.triggerCharacter } });
+        const w = m.getWordUntilPosition(pos);
+        const word = new monaco.Range(pos.lineNumber, w.startColumn, pos.lineNumber, w.endColumn);
+        const file = fsPath(m.uri);
+        return { incomplete: !!r?.isIncomplete, suggestions: (Array.isArray(r) ? r : r?.items ?? []).map((i: Json) => completion(i, file, word, r?.itemDefaults)) };
+      },
+      async resolveCompletionItem(item) {
+        const o = origin.get(item);
+        const r = o && await call(o[0], 'completionItem/resolve', o[1]);
+        if (!r) return item;
+        return { ...item, detail: r.detail ?? item.detail, documentation: docs(r.documentation) ?? item.documentation, additionalTextEdits: edits(r.additionalTextEdits) ?? item.additionalTextEdits };
+      },
+    }),
+    L.registerDocumentSymbolProvider(sel, {
+      async provideDocumentSymbols(m) {
+        const sym = (s: Json): monaco.languages.DocumentSymbol => {
+          const range = fromRange(s.range ?? s.location.range);
+          return {
+            name: s.name, detail: s.detail ?? '', kind: (s.kind ?? 13) - 1, tags: [], containerName: s.containerName,
+            range, selectionRange: s.selectionRange ? fromRange(s.selectionRange) : range, children: s.children?.map(sym),
+          };
+        };
+        return ((await req(m, 'textDocument/documentSymbol', doc())) ?? []).map(sym);
+      },
+    }),
+  ];
+}
+
+function enable(lang: string, subs: monaco.IDisposable[]) {
+  if (enabled.has(lang)) return;
+  enabled.add(lang);
+  subs.push(...register(lang));
+  const d = lang === 'typescript' ? monaco.typescript.typescriptDefaults : lang === 'javascript' ? monaco.typescript.javascriptDefaults : null;
+  d?.setDiagnosticsOptions({ ...d.getDiagnosticsOptions(), noSyntaxValidation: true }); // tanılar artık sunucudan
+}
+
+/** Editör açılınca bir kez: model eşitleme, tanılar, sağlayıcılar, dosyalar arası gezinme. */
+export function installLsp(o: { root: () => string | null; open: typeof open; onError: typeof onError }): monaco.IDisposable {
+  ({ root, open, onError } = o);
+  window.sagentAPI.lspReset(); // yeniden yüklemeden kalan bayat belgeler; IPC sırası sonraki eşitlemelerden önce işlenmesini sağlar
+  const subs: monaco.IDisposable[] = [
+    monaco.editor.onDidCreateModel(track),
+    monaco.editor.registerEditorOpener({
+      openCodeEditor(source, resource, at) {
+        if (resource.scheme !== 'file' || source.getModel()?.uri.toString() === resource.toString()) return false;
+        open(fsPath(resource), at && ('lineNumber' in at ? monaco.Range.fromPositions(at) : at));
+        return true;
+      },
+    }),
+    monaco.editor.registerCommand('sagent.lspAction', async (_acc, file: string, a: Json) => {
+      if (typeof a.command === 'string') { await call(file, 'workspace/executeCommand', { command: a.command, arguments: a.arguments }); return; }
+      if (!a.edit && a.data !== undefined) a = (await call(file, 'codeAction/resolve', a)) ?? a;
+      if (a.edit) await applyWorkspaceEdit(a.edit);
+      if (a.command) await call(file, 'workspace/executeCommand', { command: a.command.command, arguments: a.command.arguments });
+    }),
+  ];
+  const offs = [
+    window.sagentAPI.on('lsp-apply-edit', (edit: Json) => { applyWorkspaceEdit(edit); }),
+    window.sagentAPI.on('lsp-diagnostics', (file: string, list: LspDiag[]) => {
+      const m = monaco.editor.getModel(monaco.Uri.file(file));
+      if (!m) return;
+      enable(m.getLanguageId(), subs);
+      diagsOf.set(m.uri.toString(), list);
+      monaco.editor.setModelMarkers(m, 'lsp', list.map(d => ({
+        severity: SEVERITY[d.severity ?? 1] ?? 8,
+        message: d.message,
+        source: d.source,
+        code: d.code === undefined ? undefined : String(d.code),
+        startLineNumber: d.range.start.line + 1, startColumn: d.range.start.character + 1,
+        endLineNumber: d.range.end.line + 1, endColumn: d.range.end.character + 1,
+      })));
+    }),
+  ];
+  return { dispose() { subs.forEach(s => s.dispose()); offs.forEach(f => f()); enabled.clear(); } };
+}

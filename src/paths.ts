@@ -2,7 +2,7 @@
 
 export const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p;
 
-export const dirName = (p: string) => p.slice(0, Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/')));
+export const dirName = (p: string) => p.slice(0, Math.max(0, p.lastIndexOf('\\'), p.lastIndexOf('/')));
 
 export function joinPath(dir: string, rel: string): string {
   const sep = dir.includes('\\') ? '\\' : '/';

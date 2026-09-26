@@ -2,10 +2,14 @@ import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { monaco } from '../monaco';
 import { baseName, relPath, samePath } from '../paths';
 import { diffLines, type LineHunk } from '../diff';
+import { disposePreviews, installLsp, isPreview } from '../lsp';
 import type { IdeContext } from '../types';
 
 export interface EditorHandle {
-  open(path: string): Promise<void>;
+  /** at: açılınca seçilecek aralık (arama sonucu, sorun, tanım). */
+  open(path: string, at?: monaco.IRange): Promise<void>;
+  /** Dosya metnini dönüştürür: sekmede açıksa modelde (geri alınabilir; temizse kaydedilir), değilse diskte. Hata metni ya da null. */
+  transform(path: string, fn: (text: string) => string): Promise<string | null>;
   /** Açık dosyanın içeriğini değiştirir (geri alınabilir, kaydedilmez). Açık dosya yoksa false. */
   applyCode(code: string): boolean;
   context(): IdeContext | null;
@@ -23,6 +27,7 @@ interface Props {
   /** Ajan çalışıyor: açık dosyalardaki dış değişiklikler satır içi fark olarak gösterilir. */
   trackChanges: boolean;
   autocomplete: boolean;
+  formatOnSave: boolean;
 }
 
 const MAX_SELECTION = 20_000;
@@ -31,10 +36,6 @@ const TRACK_GRACE_MS = 3000;
 const modelOf = (p: string) => monaco.editor.getModel(monaco.Uri.file(p));
 const lineRange = (m: monaco.editor.ITextModel, start: number, end: number) => new monaco.Range(start, 1, end, m.getLineMaxColumn(end));
 const TRACK = { description: 'sagent-inline-edit', stickiness: monaco.editor.TrackedRangeStickiness.AlwaysGrowsWhenTypingAtEdges };
-/** LSP önem derecesi (1 hata … 4 ipucu) → Monaco MarkerSeverity. */
-const SEVERITY = [8, 8, 4, 2, 1];
-interface LspDiag { range: { start: { line: number; character: number }; end: { line: number; character: number } }; severity?: number; message: string; source?: string; code?: string | number }
-let tsSyntaxOff = false;
 
 /** Diskteki yeni içeriği sadece değişen aralığı değiştirerek uygular: imleç ve kaydırma yerinde kalır, Ctrl+Z çalışır. */
 function applyDiskText(m: monaco.editor.ITextModel, text: string) {
@@ -81,7 +82,7 @@ function hunkNode(removed: string[], font: monaco.editor.FontInfo, accept: () =>
   return node;
 }
 
-export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, trackChanges, autocomplete }) => {
+export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, trackChanges, autocomplete, formatOnSave }) => {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const [diffCount, setDiffCount] = useState(0);
@@ -93,8 +94,8 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
   /** Diskteki son bilinen içerik ve kaydedildiği andaki sürüm: kirli mi, dışarıdan mı değişti? */
   const disk = useRef(new Map<string, { text: string; version: number }>());
   const views = useRef(new Map<string, monaco.editor.ICodeEditorViewState | null>());
-  const cb = useRef({ onContextChange, onError, root, trackChanges, autocomplete });
-  cb.current = { onContextChange, onError, root, trackChanges, autocomplete };
+  const cb = useRef({ onContextChange, onError, root, trackChanges, autocomplete, formatOnSave });
+  cb.current = { onContextChange, onError, root, trackChanges, autocomplete, formatOnSave };
   const lastReport = useRef('');
   /** Gözden geçirilmemiş değişikliklerin tabanı (satırlar); fark = taban → şimdiki içerik. */
   const bases = useRef(new Map<string, string[]>());
@@ -103,6 +104,9 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
   const closePrompt = useRef<(() => void) | null>(null);
   const trackEnded = useRef(0);
   const warned = useRef('');
+  /** Git dizinindeki (index) hali, satırlar; null = depoda değil / izlenmiyor. Kenar çubuğu işaretleri buna göre. */
+  const gitBase = useRef(new Map<string, string[] | null>());
+  const gutter = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
 
   useEffect(() => { if (!trackChanges) trackEnded.current = Date.now(); }, [trackChanges]);
 
@@ -151,6 +155,21 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
       }));
     });
     setDiffCount(hunks.length);
+  };
+
+  const renderGutter = async () => {
+    const p = activeRef.current;
+    const r = cb.current.root;
+    if (p && r && !gitBase.current.has(p)) {
+      const res = await window.sagentAPI.git(r, ['show', `:./${relPath(r, p)}`]);
+      gitBase.current.set(p, res.ok ? res.out.split(/\r?\n/) : null);
+    }
+    const m = activeRef.current ? modelOf(activeRef.current) : null;
+    const base = activeRef.current ? gitBase.current.get(activeRef.current) : null;
+    gutter.current?.set(m && base ? diffLines(base, m.getLinesContent()).map(h => ({
+      range: h.b1 > h.b0 ? new monaco.Range(h.b0 + 1, 1, h.b1, 1) : new monaco.Range(Math.max(1, h.b0), 1, Math.max(1, h.b0), 1),
+      options: { description: 'sagent-git', linesDecorationsClassName: h.a1 === h.a0 ? 'git-added' : h.b1 === h.b0 ? 'git-deleted' : 'git-modified' },
+    })) : []);
   };
 
   /** Seçilen farkları kabul eder (tabana işler) ya da geri alır (içeriği tabana döndürür; dosya temizse kaydeder). */
@@ -267,20 +286,27 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
     setActive(p);
     report();
     renderDiff();
+    renderGutter();
     if (p) ed.focus();
   };
 
-  const open = async (p: string) => {
-    if (!modelOf(p)) {
+  const open = async (path: string, at?: monaco.IRange) => {
+    const p = tabsRef.current.find(t => samePath(t.path, path))?.path ?? path;
+    if (!modelOf(p) || isPreview(p)) {
       const res = await window.sagentAPI.readFile(p);
       if (res.error) { cb.current.onError(`${baseName(p)} açılamadı: ${res.error}`); return; }
-      if (!modelOf(p)) { // okurken ikinci kez açılmış olabilir
+      if (!modelOf(p) || isPreview(p)) { // okurken ikinci kez açılmış olabilir
+        modelOf(p)?.dispose(); // gözat penceresinin önizlemesi yerine gerçek sekme
         const m = monaco.editor.createModel(res.content, undefined, monaco.Uri.file(p));
         disk.current.set(p, { text: res.content, version: m.getAlternativeVersionId() });
         setTabs(ts => [...ts, { path: p, dirty: false, conflict: false }]);
       }
     }
     activate(p);
+    if (at) {
+      editor.current?.setSelection(at);
+      editor.current?.revealRangeInCenterIfOutsideViewport(at);
+    }
   };
 
   const dispose = (p: string) => {
@@ -309,12 +335,13 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
     activeRef.current = null;
     activate(null);
     tabsRef.current.forEach(t => dispose(t.path));
+    disposePreviews();
+    gitBase.current.clear();
     setTabs([]);
     return true;
   };
 
-  const save = async () => {
-    const p = activeRef.current;
+  const save = async (p = activeRef.current) => {
     const m = p && modelOf(p);
     if (!p || !m) return;
     if (tabsRef.current.find(t => t.path === p)?.conflict
@@ -336,6 +363,18 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
     open,
     closeAll,
     context,
+    async transform(path, fn) {
+      const t = tabsRef.current.find(x => samePath(x.path, path));
+      const m = t && modelOf(t.path);
+      if (t && m) {
+        const clean = !isDirty(t.path);
+        applyDiskText(m, fn(m.getValue()));
+        if (clean) await save(t.path);
+        return null;
+      }
+      const res = await window.sagentAPI.readFile(path);
+      return res.error ?? (await window.sagentAPI.writeFile(path, fn(res.content))).error ?? null;
+    },
     applyCode(code) {
       const ed = editor.current;
       const m = ed?.getModel();
@@ -367,17 +406,27 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
     });
     editor.current = ed;
     decos.current = ed.createDecorationsCollection();
+    gutter.current = ed.createDecorationsCollection();
     const known = disk.current;
-    ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => { save(); });
+    ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, async () => {
+      if (cb.current.formatOnSave) await ed.getAction('editor.action.formatDocument')?.run();
+      save();
+    });
     ed.addAction({ id: 'sagent.inlineEdit', label: 'Sagent: Satır içi düzenle', keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK], run: inlineEdit });
-    let redraw: ReturnType<typeof setTimeout> | undefined;
+    let redraw: ReturnType<typeof setTimeout> | undefined, regutter: ReturnType<typeof setTimeout> | undefined;
     const subs = [
       ed.onDidChangeModelContent(() => {
         const p = activeRef.current;
         if (!p) return;
-        patchTab(p, { dirty: isDirty(p) });
         if (bases.current.has(p)) { clearTimeout(redraw); redraw = setTimeout(renderDiff, 150); }
+        clearTimeout(regutter);
+        regutter = setTimeout(renderGutter, 250);
       }),
+      // Arka plandaki sekmeler de değişebilir (yeniden adlandırma, projede değiştir): kirli işareti her modelde.
+      monaco.editor.onDidCreateModel(m => m.onDidChangeContent(() => {
+        const t = tabsRef.current.find(x => modelOf(x.path) === m);
+        if (t) patchTab(t.path, { dirty: isDirty(t.path) });
+      })),
       ed.onDidChangeCursorSelection(report),
       // Tab önerisi: satır sonunda (ya da sadece kapanış karakterlerinden önce) yazmaya ara verince istenir.
       monaco.languages.registerInlineCompletionsProvider('*', {
@@ -395,17 +444,11 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
         },
         disposeInlineCompletions() {},
       }),
-      // LSP: açık dosyaların metni (kaydedilmemiş hali de) dil sunucusuna gider; tanılar 'lsp-diagnostics' ile döner.
-      monaco.editor.onDidCreateModel(m => {
-        const sync = (text: string | null) => window.sagentAPI.lspSync(cb.current.root, m.uri.fsPath, text);
-        let t: ReturnType<typeof setTimeout> | undefined;
-        sync(m.getValue());
-        const sub = m.onDidChangeContent(() => { clearTimeout(t); t = setTimeout(() => sync(m.getValue()), 300); });
-        m.onWillDispose(() => { clearTimeout(t); sub.dispose(); sync(null); });
-      }),
+      installLsp({ root: () => cb.current.root, open, onError: m => cb.current.onError(m) }),
     ];
     return () => {
       clearTimeout(redraw);
+      clearTimeout(regutter);
       subs.forEach(s => s.dispose());
       ed.dispose();
       monaco.editor.getModels().forEach(m => m.dispose());
@@ -414,23 +457,7 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
     };
   }, []);
 
-  useEffect(() => window.sagentAPI.on('lsp-diagnostics', (file: string, diags: LspDiag[]) => {
-    const m = modelOf(file);
-    if (!m) return;
-    // Proje farkındalıklı sunucu geldi: Monaco'nun kendi sözdizimi uyarıları aynı hatayı ikinci kez göstermesin.
-    if (!tsSyntaxOff && /^(typescript|javascript)$/.test(m.getLanguageId())) {
-      tsSyntaxOff = true;
-      for (const d of [monaco.typescript.typescriptDefaults, monaco.typescript.javascriptDefaults]) d.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: true });
-    }
-    monaco.editor.setModelMarkers(m, 'lsp', diags.map(d => ({
-      severity: SEVERITY[d.severity ?? 1] ?? 8,
-      message: d.message,
-      source: d.source,
-      code: d.code === undefined ? undefined : String(d.code),
-      startLineNumber: d.range.start.line + 1, startColumn: d.range.start.character + 1,
-      endLineNumber: d.range.end.line + 1, endColumn: d.range.end.character + 1,
-    })));
-  }), []);
+  useEffect(() => window.sagentAPI.on('git-changed', () => { gitBase.current.clear(); renderGutter(); }), []);
 
   // Ajan ya da başka bir program açık dosyayı değiştirdi: kaydedilmemiş değişiklik yoksa yeniden yükle.
   useEffect(() => window.sagentAPI.on('fs-changed', async (paths: string[]) => {
@@ -496,6 +523,8 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
             <span>Terminal</span><kbd>Ctrl</kbd><kbd>`</kbd>
             <span>Kaydet</span><kbd>Ctrl</kbd><kbd>S</kbd>
             <span>Satır içi düzenle</span><kbd>Ctrl</kbd><kbd>K</kbd>
+            <span>Projede ara</span><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>F</kbd>
+            <span>Git</span><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>G</kbd>
             <span>Ajan modu</span><kbd>Shift</kbd><kbd>Tab</kbd>
           </div>
         </div>

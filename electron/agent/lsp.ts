@@ -89,6 +89,9 @@ const uriPath = (uri: string) => { try { return fileURLToPath(uri); } catch { re
 
 let onDiagnostics: (file: string, diags: Diag[]) => void = () => {};
 export const setDiagnosticsListener = (f: typeof onDiagnostics) => { onDiagnostics = f; };
+/** Sunucunun istediği çok dosyalı düzenleme (ör. kod aksiyonu komutu sonrası); editör uygular. */
+let onApplyEdit: (edit: unknown) => void = () => {};
+export const setApplyEditListener = (f: typeof onApplyEdit) => { onApplyEdit = f; };
 
 class Client {
   private proc: ChildProcess;
@@ -139,8 +142,15 @@ class Client {
           definition: { linkSupport: true },
           references: {},
           documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+          rename: {},
+          formatting: {},
+          completion: { contextSupport: true, completionItem: { snippetSupport: true, documentationFormat: ['markdown', 'plaintext'], labelDetailsSupport: true } },
+          codeAction: {
+            dataSupport: true, resolveSupport: { properties: ['edit'] },
+            codeActionLiteralSupport: { codeActionKind: { valueSet: ['', 'quickfix', 'refactor', 'refactor.extract', 'refactor.inline', 'refactor.rewrite', 'source', 'source.organizeImports', 'source.fixAll'] } },
+          },
         },
-        workspace: { configuration: true, workspaceFolders: true, symbol: {} },
+        workspace: { configuration: true, workspaceFolders: true, symbol: {}, applyEdit: true, workspaceEdit: { documentChanges: true }, executeCommand: {} },
       },
     }, 60_000).then(r => {
       this.pulls = !!r?.capabilities?.diagnosticProvider;
@@ -210,6 +220,7 @@ class Client {
       const section = (s?: string) => (s ? s.split('.').reduce<any>((o, k) => o?.[k], this.cfg.settings) : this.cfg.settings) ?? null;
       const result = msg.method === 'workspace/configuration' ? (msg.params?.items ?? []).map((i: { section?: string }) => section(i.section))
         : msg.method === 'workspace/workspaceFolders' ? [{ uri: pathToFileURL(this.root).href, name: path.basename(this.root) }]
+        : msg.method === 'workspace/applyEdit' ? (onApplyEdit(msg.params?.edit), { applied: true })
         : null;
       this.send({ id: msg.id, result });
     } else if (msg.method === 'textDocument/publishDiagnostics') {
@@ -239,7 +250,10 @@ class Client {
     if (!d) return;
     this.docs.delete(norm(file));
     this.notify('textDocument/didClose', { textDocument: { uri: d.uri } });
+    if (this.pulls) this.store(file, []); // kapanan dosyanın tanıları Sorunlar'da kalmasın (push sunucusu kendisi temizler)
   }
+
+  closeAll() { for (const d of [...this.docs.values()]) this.close(fileURLToPath(d.uri)); }
 
   isOpen = (file: string) => this.docs.has(norm(file));
   uri = (file: string) => this.docs.get(norm(file))?.uri ?? pathToFileURL(file).href;
@@ -293,6 +307,12 @@ export function closeLsp() {
   clients.clear();
 }
 
+/** Editör yeniden yüklendi: sunucudaki açık belgeler kaydedilmeden atılmış metinler olabilir. Hepsi kapanır;
+ * editör ve ajan gerektiğinde güncel metinle yeniden açar. */
+export function closeLspDocs() {
+  for (const c of clients.values()) c.closeAll();
+}
+
 /** Editördeki metin (kaydedilmemiş de olabilir); null = sekme kapandı. */
 export async function lspSync(root: string, file: string, text: string | null, servers: Record<string, LspServerConfig>) {
   if (!isInside(root, file)) return;
@@ -304,6 +324,17 @@ export async function lspSync(root: string, file: string, text: string | null, s
   if (!(c instanceof Client)) return;
   c.sync(file, text, false);
   if (c.pulls) await c.pull(file).catch(() => {});
+}
+
+/** Editörden istek (hover, tanım, yeniden adlandırma…). text: son eşitlemeden beri değişen metin. params.textDocument
+ * verilirse dosyanın sunucudaki URI'siyle doldurulur. Sunucu yoksa ya da hata verirse null. */
+export async function lspRequest(root: string, file: string, method: string, params: any, text: string | null, servers: Record<string, LspServerConfig>) {
+  if (!isInside(root, file)) return null;
+  const c = await clientFor(root, file, servers).catch(() => null);
+  if (!(c instanceof Client)) return null;
+  if (text !== null) c.sync(file, text, false);
+  if (params?.textDocument) params = { ...params, textDocument: { uri: c.uri(file) } };
+  return c.request(method, params, 10_000).catch(() => null);
 }
 
 export function lspStatus(cfg: { servers: Record<string, LspServerConfig>; error?: string }) {
