@@ -8,6 +8,7 @@ import { chat as llmChat, type LlmConfig, type ToolDef } from './llm.ts';
 import { loadAgents, loadSkills, skillList, type AgentDef } from './skills.ts';
 import { hookToolInput, hookToolName, runHooks, type Hook, type HookEvent } from './hooks.ts';
 import type { LspAccess } from './lsp.ts';
+import { decide, toolDenied, type Check, type Rule } from './rules.ts';
 import { isInside, runTool, shellLabel, skillText, toolDefs, type ChatState, type PermAsk, type Shell, type ToolContext, type ToolResult } from './tools.ts';
 
 const execFileAsync = promisify(execFile);
@@ -78,10 +79,24 @@ const SAFE_COMMAND = /^(ls|dir|pwd|git (status|log|diff|show)|where|which|node -
 /** Sormadan izin verilir mi? */
 export function autoAllowed(mode: PermissionMode, ask: PermAsk, chat: ChatState): boolean {
   if (ask.kind === 'plan') return false;
+  if (ask.kind === 'read' && ask.path && isInside(chat.root, ask.path)) return true;
   if (mode === 'bypass') return true;
   if (ask.kind === 'edit' && mode === 'acceptEdits' && ask.path && isInside(chat.root, ask.path)) return true;
   if (ask.kind === 'bash' && ask.key && SAFE_COMMAND.test(ask.key) && !/--output/.test(ask.request.command ?? '')) return true;
   return !!ask.key && chat.allow.has(ask.key);
+}
+
+/** İzin isteğinin kurallarla karşılaştırılan hali (Claude Code araç adlarıyla). */
+function ruleCheck(ask: PermAsk): Check | null {
+  const t = ask.request.tool;
+  switch (ask.kind) {
+    case 'bash': return { tools: ['Bash', t], command: ask.request.command ?? '' };
+    case 'edit': return { tools: ['Edit', hookToolName(t), t], path: ask.path };
+    case 'read': return { tools: ['Read', t], path: ask.path };
+    case 'fetch': return { tools: ['WebFetch', t], domain: ask.key?.slice(6) };
+    case 'mcp': return { tools: [t] };
+    default: return null;
+  }
 }
 
 function alwaysLabel(ask: PermAsk, chat: ChatState): string | undefined {
@@ -234,6 +249,8 @@ export interface RunOptions {
   lsp?: LspAccess;
   /** Alt ajan olarak çalış: kendi talimatı ve araç kısıtı; UserPromptSubmit/Stop yerine SubagentStop. */
   agent?: AgentDef;
+  /** settings.json izin kuralları (onaysız proje allow'ları çıkarılmış). */
+  rules?: Rule[];
   /** Çalışırken yazılan kullanıcı mesajlarını alır; tur aralarında konuşmaya eklenir. */
   drain?: () => Message[];
 }
@@ -293,7 +310,11 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
   publish();
 
   const permit = async (ask: PermAsk): Promise<PermissionDecision> => {
-    if (autoAllowed(o.getMode(), ask, chat)) return { allow: true };
+    const check = ruleCheck(ask);
+    const rule = check && decide(o.rules ?? [], check, chat.root);
+    if (rule?.kind === 'deny') return { allow: false, feedback: `blocked by the permission rule ${rule.rule} in the settings. Do not try to get around it.` };
+    if (rule?.kind === 'allow') return { allow: true };
+    if (rule?.kind !== 'ask' && autoAllowed(o.getMode(), ask, chat)) return { allow: true };
     const label = alwaysLabel(ask, chat);
     const d = await o.ask({ ...ask.request, id: crypto.randomUUID(), alwaysLabel: label });
     if (d.allow && d.always && label) {
@@ -360,6 +381,7 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
       const a = o.agent;
       let tools: ToolDef[] = toolDefs(o.shell, a?.readOnly ? 'plan' : mode, o.timeoutSec, !!chat.skills?.some(s => s.model), !!o.lsp, a ? undefined : chat.agents);
       if (a) tools = tools.filter(t => t.name !== 'exit_plan_mode' && (!a.tools || a.tools.some(n => n === t.name || n === hookToolName(t.name))));
+      if (o.rules?.length) tools = tools.filter(t => !toolDenied(o.rules!, [t.name, hookToolName(t.name), ...(t.name === 'write_file' ? ['Edit'] : [])]));
       const system = a
         ? `${BASE_PROMPT}\n\n${SUBAGENT_PROMPT}${a.prompt ? `\n\n${a.prompt}` : ''}\n\n${chat.env}`
         : `${BASE_PROMPT}\n\n${chat.env}${mode === 'plan' ? `\n\n${PLAN_PROMPT}` : ''}`;

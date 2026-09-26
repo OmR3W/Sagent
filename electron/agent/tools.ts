@@ -95,9 +95,10 @@ function resolvePath(ctx: ToolContext, p: string): string {
   return path.resolve(ctx.chat.root, s);
 }
 
+/** Proje içi okumalar da buradan geçer: izin kuralları (deny/ask) uygulanabilsin. */
 async function allowRead(ctx: ToolContext, abs: string): Promise<ToolResult | null> {
-  if (isInside(ctx.chat.root, abs)) return null;
-  const d = await ctx.permit({ kind: 'read', key: 'read-outside', path: abs, request: { tool: 'read', title: `Proje dışını oku: ${abs}` } });
+  const inside = isInside(ctx.chat.root, abs);
+  const d = await ctx.permit({ kind: 'read', key: inside ? undefined : 'read-outside', path: abs, request: { tool: 'read', title: `${inside ? 'Oku' : 'Proje dışını oku'}: ${abs}` } });
   return d.allow ? null : denied(d);
 }
 

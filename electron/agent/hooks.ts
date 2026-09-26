@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { findGitBash, killTree, spawnShell, type Shell } from './tools.ts';
+import { parseRules, type Rule } from './rules.ts';
 
 export type HookEvent = 'PreToolUse' | 'PostToolUse' | 'UserPromptSubmit' | 'Stop' | 'SubagentStop' | 'SessionStart';
 const EVENTS: HookEvent[] = ['PreToolUse', 'PostToolUse', 'UserPromptSubmit', 'Stop', 'SubagentStop', 'SessionStart'];
@@ -13,7 +14,9 @@ const EVENTS: HookEvent[] = ['PreToolUse', 'PostToolUse', 'UserPromptSubmit', 'S
 export interface Hook { event: HookEvent; matcher: string; command: string; timeout: number; scope: 'user' | 'project' }
 export interface HookSet {
   hooks: Hook[];
-  /** Proje hook'ları varsa onay anahtarı (içerik değişince değişir). */
+  /** Aynı dosyalardaki "permissions" kuralları. */
+  rules: Rule[];
+  /** Proje hook'ları ya da proje allow kuralları varsa onay anahtarı (içerik değişince değişir). */
   projectKey: string | null;
   errors: string[];
 }
@@ -21,7 +24,7 @@ export interface HookSet {
 export async function loadHooks(root: string | null, home = os.homedir()): Promise<HookSet> {
   const files: [string, Hook['scope']][] = [[path.join(home, '.claude', 'settings.json'), 'user']];
   if (root) files.push([path.join(root, '.claude', 'settings.json'), 'project'], [path.join(root, '.claude', 'settings.local.json'), 'project']);
-  const hooks: Hook[] = [], errors: string[] = [];
+  const hooks: Hook[] = [], rules: Rule[] = [], errors: string[] = [];
   let disabled = false;
   for (const [file, scope] of files) {
     const text = await fs.readFile(file, 'utf8').catch(() => null);
@@ -29,6 +32,7 @@ export async function loadHooks(root: string | null, home = os.homedir()): Promi
     let j;
     try { j = JSON.parse(text); } catch (e) { errors.push(`${file}: ${(e as Error).message}`); continue; }
     if (j?.disableAllHooks === true) disabled = true;
+    rules.push(...parseRules(j?.permissions, scope));
     for (const [event, groups] of Object.entries(j?.hooks ?? {})) {
       if (!EVENTS.includes(event as HookEvent) || !Array.isArray(groups)) continue;
       for (const g of groups) {
@@ -40,10 +44,13 @@ export async function loadHooks(root: string | null, home = os.homedir()): Promi
       }
     }
   }
-  if (disabled) return { hooks: [], projectKey: null, errors };
+  if (disabled) hooks.length = 0;
   const project = hooks.filter(h => h.scope === 'project');
-  const projectKey = project.length ? crypto.createHash('sha256').update(JSON.stringify([root, project])).digest('hex').slice(0, 16) : null;
-  return { hooks, projectKey, errors };
+  // Proje allow kuralları da onaya tabi: klonlanan bir depo kendine komut izni veremesin. deny/ask sadece kısıtlar.
+  const allow = rules.filter(r => r.scope === 'project' && r.kind === 'allow').map(r => r.text);
+  const projectKey = project.length || allow.length
+    ? crypto.createHash('sha256').update(JSON.stringify(allow.length ? [root, project, allow] : [root, project])).digest('hex').slice(0, 16) : null;
+  return { hooks, rules, projectKey, errors };
 }
 
 /** Claude Code'daki araç adları: kullanıcıların mevcut matcher'ları (Edit|Write, Bash…) çalışsın. */
