@@ -9,6 +9,7 @@ import os from 'node:os';
 import { autoAllowed, cutIndex, modelView } from './loop.ts';
 import { loadSkills, parseFrontmatter, skillList, skillPrompt } from './skills.ts';
 import { cleanCompletion, fimPrompt, stripFence } from './assist.ts';
+import { hookToolName, interpret, loadHooks, matches, runHooks, type HookOutcome } from './hooks.ts';
 
 // applyEdit
 const ok = (r: ReturnType<typeof applyEdit>) => { assert.ok(!('error' in r), JSON.stringify(r)); return r as Exclude<typeof r, { error: string }>; };
@@ -139,5 +140,50 @@ assert.equal(cleanCompletion('abc<|endoftext|>zzz  ', ''), 'abc');
 assert.equal(stripFence('```ts\n  const a = 1;\n```'), '  const a = 1;', 'çit soyulur, girinti kalır');
 assert.equal(stripFence('\n  x()\n\n'), '  x()');
 assert.equal(stripFence('<selection>\nx\n</selection>'), 'x');
+
+// Hook'lar
+const hk = (event: Parameters<typeof interpret>[0], code: number | null, stdout: string, stderr = '') => {
+  const out = { context: [] as string[], notices: [] as string[] } as HookOutcome;
+  interpret(event, code, stdout, stderr, out, 'cmd');
+  return out;
+};
+assert.equal(hk('PreToolUse', 2, '', 'rm yasak\n').block, 'rm yasak', 'çıkış 2 = engel, stderr gerekçe');
+assert.match(hk('PreToolUse', 1, '', 'boom').notices[0], /boom/, 'diğer kodlar sadece uyarı');
+assert.deepEqual(hk('PreToolUse', 1, '').block, undefined);
+assert.equal(hk('PreToolUse', 0, '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"hayır"}}').block, 'hayır');
+assert.equal(hk('PreToolUse', 0, '{"hookSpecificOutput":{"permissionDecision":"allow"}}').allow, true);
+assert.equal(hk('Stop', 0, '{"decision":"block","reason":"testleri çalıştır"}').block, 'testleri çalıştır');
+assert.equal(hk('Stop', 0, '{"continue":false,"stopReason":"yeter"}').stop, 'yeter');
+assert.deepEqual(hk('UserPromptSubmit', 0, 'bugün cuma\n').context, ['bugün cuma'], 'düz stdout bağlama');
+assert.deepEqual(hk('PostToolUse', 0, 'gürültü').context, [], 'PostToolUse düz stdout modele gitmez');
+assert.ok(matches('Edit|Write', ['Write', 'write_file']) && matches('', ['x']) && matches('mcp__gh__.*', ['mcp__gh__issue']));
+assert.ok(!matches('Edit', ['NotebookEdit']) && matches('edit_file', ['Edit', 'edit_file']), 'tam eşleşme, Sagent adı da olur');
+assert.equal(hookToolName('bash'), 'Bash');
+
+const hp = fs.mkdtempSync(path.join(os.tmpdir(), 'sagent-hooks-'));
+const hookJs = path.join(hp, 'hook.js').replaceAll('\\', '/');
+fs.writeFileSync(hookJs, `let s = ''; process.stdin.on('data', d => s += d).on('end', () => {
+  const j = JSON.parse(s);
+  if (String(j.tool_input?.command).includes('rm ')) { console.error('rm yasak'); process.exit(2); }
+  console.log(JSON.stringify({ hookSpecificOutput: { additionalContext: j.hook_event_name + ':' + j.tool_name + ':' + (process.env.CLAUDE_PROJECT_DIR === j.cwd) } }));
+});`);
+fs.mkdirSync(path.join(hp, '.claude'));
+fs.writeFileSync(path.join(hp, '.claude', 'settings.json'), JSON.stringify({ hooks: {
+  PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `node "${hookJs}"` }] }],
+  Stop: [{ hooks: [{ type: 'command', command: 'x', timeout: 5 }, { type: 'prompt', prompt: 'desteklenmiyor' }] }],
+} }));
+const set = await loadHooks(hp, path.join(hp, 'nohome'));
+assert.deepEqual(set.hooks.map(h => [h.event, h.matcher, h.scope, h.timeout]), [['PreToolUse', 'Bash', 'project', 60], ['Stop', '', 'project', 5]]);
+assert.ok(set.projectKey && set.errors.length === 0);
+const sig = new AbortController().signal;
+const pre = (command: string) => runHooks(set.hooks, 'PreToolUse', { tool_name: 'Bash', tool_input: { command } }, { root: hp, signal: sig, names: ['Bash', 'bash'] });
+assert.equal((await pre('rm -rf x')).block, 'rm yasak', 'gerçek komut: çıkış 2 engeller');
+assert.deepEqual((await pre('ls')).context, ['PreToolUse:Bash:true'], 'stdin JSON + CLAUDE_PROJECT_DIR');
+assert.deepEqual(await runHooks(set.hooks, 'PreToolUse', {}, { root: hp, signal: sig, names: ['Read'] }), { context: [], notices: [] }, 'uymayan matcher çalışmaz');
+fs.writeFileSync(path.join(hp, '.claude', 'settings.local.json'), '{"disableAllHooks": true}');
+assert.equal((await loadHooks(hp, path.join(hp, 'nohome'))).hooks.length, 0, 'disableAllHooks');
+fs.writeFileSync(path.join(hp, '.claude', 'settings.local.json'), '{bozuk');
+assert.equal((await loadHooks(hp, path.join(hp, 'nohome'))).errors.length, 1, 'bozuk JSON bildirilir');
+fs.rmSync(hp, { recursive: true });
 
 console.log('agent.check: tamam');

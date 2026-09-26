@@ -5,11 +5,12 @@ import fsSync from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import crypto from 'node:crypto'
 import { LMStudioClient } from '@lmstudio/sdk'
-import { DEFAULT_SETTINGS, type AgentEvent, type McpServerStatus, type Message, type PermissionDecision, type PermissionMode, type SagentSettings } from '../src/types.ts'
+import { DEFAULT_SETTINGS, type AgentEvent, type McpServerStatus, type Message, type PermissionDecision, type PermissionMode, type PermissionRequest, type SagentSettings } from '../src/types.ts'
 import { chat as llmChat, ollama, type LlmConfig } from './agent/llm.ts'
 import { cleanCompletion, COMPLETE_SYSTEM, EDIT_SYSTEM, editPrompt, FIM_STOP, fimPrompt, stripFence, type InlineEditRequest } from './agent/assist.ts'
 import { compactNow, runAgent } from './agent/loop.ts'
 import { closeMcp, syncMcp } from './agent/mcp.ts'
+import { loadHooks, type Hook } from './agent/hooks.ts'
 import { loadSkills } from './agent/skills.ts'
 import { decode, encode, isBinary, isInside, killAllBackground, newChat, resolveShell, rewind, toPosix, type ChatState } from './agent/tools.ts'
 import { killTerminals, registerIde } from './ide.ts'
@@ -398,10 +399,37 @@ ipcMain.on('inline-edit-stop', () => inlineEditing?.abort())
 ipcMain.handle('list-skills', async (_e, root: string | null) =>
   (await loadSkills(root)).filter(s => s.user).map(({ name, description, hint }) => ({ name, description, hint })))
 
+/** Reddedilen proje hook yapılandırmaları: bu oturumda tekrar sorulmaz. */
+const hooksDenied = new Set<string>()
+
+/** Kullanıcı hook'ları hep çalışır; projeninkiler (klonlanan depo komut çalıştırabilir) içerik başına bir kez onaylanır. */
+async function approvedHooks(root: string, ask: (req: PermissionRequest) => Promise<PermissionDecision>, emit: (ev: AgentEvent) => void): Promise<Hook[]> {
+  const { hooks, projectKey, errors } = await loadHooks(root)
+  if (errors.length) emit({ type: 'info', message: `Hook ayarları okunamadı:\n${errors.join('\n')}` })
+  if (!projectKey || settings.permissionMode === 'bypass' || (settings.hooksApproved ?? []).includes(projectKey)) return hooks
+  if (!hooksDenied.has(projectKey)) {
+    const list = hooks.filter(h => h.scope === 'project').map(h => `${h.event}${h.matcher ? ` [${h.matcher}]` : ''}: ${h.command}`)
+    const d = await ask({ id: crypto.randomUUID(), tool: 'hooks', title: 'Bu projenin hook\'ları çalıştırılsın mı? (.claude/settings.json)', command: list.join('\n') })
+    if (d.allow) {
+      settings.hooksApproved = [...(settings.hooksApproved ?? []), projectKey]
+      saveSettings()
+      return hooks
+    }
+    hooksDenied.add(projectKey)
+  }
+  return hooks.filter(h => h.scope === 'user')
+}
+
 ipcMain.handle('agent-run', async (e, { chatId, root, messages, userMessage }: { chatId: string; root: string; messages: Message[]; userMessage: Message }) => {
   const controller = startRun(chatId)
   const sender = e.sender
   const emit = (ev: AgentEvent) => { if (!sender.isDestroyed()) sender.send('agent-event', chatId, ev) }
+  const ask = (req: PermissionRequest) => new Promise<PermissionDecision>(resolve => {
+    if (controller.signal.aborted) return resolve({ allow: false })
+    pendingAsks.set(req.id, resolve)
+    controller.signal.addEventListener('abort', () => { pendingAsks.delete(req.id); resolve({ allow: false }) }, { once: true })
+    emit({ type: 'permission', request: req })
+  })
   const chat = getChat(chatId, root)
   try {
     const user = await expandAttachments(userMessage, chat)
@@ -413,6 +441,7 @@ ipcMain.handle('agent-run', async (e, { chatId, root, messages, userMessage }: {
     if (problems.length) emit({ type: 'info', message: problems.join('\n') })
     emit({ type: 'status', text: 'Model hazırlanıyor…' })
     const { llm, ctx } = await resolveLlm(text => emit({ type: 'status', text }))
+    const hooks = await approvedHooks(root, ask, emit)
     const result = await runAgent({
       chat, llm, ctx,
       shell: resolveShell(settings.shell),
@@ -422,15 +451,12 @@ ipcMain.handle('agent-run', async (e, { chatId, root, messages, userMessage }: {
       userMessage: user,
       signal: controller.signal,
       emit,
-      ask: req => new Promise(resolve => {
-        if (controller.signal.aborted) return resolve({ allow: false })
-        pendingAsks.set(req.id, resolve)
-        controller.signal.addEventListener('abort', () => { pendingAsks.delete(req.id); resolve({ allow: false }) }, { once: true })
-        emit({ type: 'permission', request: req })
-      }),
+      ask,
       getMode: () => settings.permissionMode ?? 'default',
       setMode,
       describeError,
+      hooks,
+      sessionId: chatId,
     })
     return { messages: result }
   } catch (err) {

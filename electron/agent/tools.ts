@@ -204,8 +204,8 @@ export function resolveShell(setting?: string): Shell {
 export const shellLabel = (s: Shell) =>
   s === 'powershell' ? 'Windows PowerShell 5.1 (PowerShell syntax; `&&` works)' : process.platform === 'win32' ? 'Git Bash (POSIX syntax, forward slashes)' : 'bash';
 
-function spawnShell(command: string, cwd: string, shell: Shell, stdin: 'ignore' | 'pipe'): ChildProcess {
-  const env = { ...process.env, CI: 'true', GIT_TERMINAL_PROMPT: '0', PAGER: 'cat', GIT_PAGER: 'cat', NO_COLOR: '1' };
+export function spawnShell(command: string, cwd: string, shell: Shell, stdin: 'ignore' | 'pipe', extraEnv: Record<string, string> = {}): ChildProcess {
+  const env = { ...process.env, CI: 'true', GIT_TERMINAL_PROMPT: '0', PAGER: 'cat', GIT_PAGER: 'cat', NO_COLOR: '1', ...extraEnv };
   const opts: SpawnOptions = { cwd, env, stdio: [stdin, 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' };
   if (shell === 'powershell') {
     const script = `[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; ${andToPowerShell(command)}`;
@@ -214,7 +214,7 @@ function spawnShell(command: string, cwd: string, shell: Shell, stdin: 'ignore' 
   return spawn(findGitBash() ?? 'bash', ['-c', command], opts);
 }
 
-function killTree(proc: ChildProcess) {
+export function killTree(proc: ChildProcess) {
   if (proc.exitCode !== null || proc.signalCode !== null || !proc.pid) return;
   if (process.platform === 'win32') spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true }).on('error', () => {});
   else try { process.kill(-proc.pid, 'SIGKILL'); } catch { proc.kill('SIGKILL'); }

@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import type { AgentEvent, Message, PermissionDecision, PermissionMode, PermissionRequest } from '../../src/types.ts';
 import { chat as llmChat, type LlmConfig, type ToolDef } from './llm.ts';
 import { loadSkills, skillList } from './skills.ts';
+import { hookToolInput, hookToolName, runHooks, type Hook, type HookEvent } from './hooks.ts';
 import { isInside, runTool, shellLabel, skillText, toolDefs, type ChatState, type PermAsk, type Shell, type ToolContext } from './tools.ts';
 
 const execFileAsync = promisify(execFile);
@@ -223,6 +224,9 @@ export interface RunOptions {
   getMode: () => PermissionMode;
   setMode: (m: PermissionMode) => void;
   describeError: (e: unknown) => string;
+  /** Onaylanmış hook'lar (proje hook'ları onaysızsa çıkarılmış). */
+  hooks: Hook[];
+  sessionId: string;
 }
 
 export const resultCapFor = (ctx: number) => Math.round(Math.min(30_000, Math.max(4_000, ctx * 0.25 * 3.5)));
@@ -233,9 +237,17 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
   const publish = () => emit({ type: 'messages', messages: [...transcript] });
   const push = (m: Message) => { transcript.push(m); publish(); };
   if (o.userMessage.id) chat.checkpoints.push({ messageId: o.userMessage.id, files: new Map() });
+  const hook = async (event: HookEvent, input: Record<string, unknown>, names?: string[]) => {
+    const r = await runHooks(o.hooks, event, { session_id: o.sessionId, cwd: chat.cwd, permission_mode: o.getMode(), ...input }, { root: chat.root, signal, names });
+    r.notices.forEach(message => emit({ type: 'info', message }));
+    if (r.stop) emit({ type: 'info', message: `Hook ajanı durdurdu: ${r.stop}` });
+    return r;
+  };
   if (!chat.env) {
     chat.skills = await loadSkills(chat.root);
-    chat.env = [await environment(chat.root, o.shell), skillList(chat.skills)].filter(Boolean).join('\n\n');
+    const start = await hook('SessionStart', { source: 'startup' }, ['startup']);
+    const startContext = start.context.length ? `# Session start context\n${start.context.join('\n\n')}` : '';
+    chat.env = [await environment(chat.root, o.shell), skillList(chat.skills), startContext].filter(Boolean).join('\n\n');
   }
   publish();
 
@@ -260,8 +272,20 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
     publish();
   }
 
+  const submit = await hook('UserPromptSubmit', { prompt: o.userMessage.content });
+  if (submit.block || submit.stop) {
+    emit({ type: 'error', message: `Mesaj bir hook tarafından engellendi: ${submit.block ?? submit.stop}` });
+    return [...o.transcript];
+  }
+  if (submit.context.length) {
+    const last = transcript[transcript.length - 1];
+    transcript[transcript.length - 1] = { ...last, attached: [last.attached, ...submit.context].filter(Boolean).join('\n\n') };
+    publish();
+  }
+
   const repeats = new Map<string, number>();
   let emptyRetried = false;
+  let stopHookActive = false;
   let streamed = { text: '', reasoning: '' };
 
   try {
@@ -311,6 +335,14 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
       streamed = { text: '', reasoning: '' };
       if (!res.toolCalls.length) {
         if (res.finish === 'length') emit({ type: 'error', message: 'Yanıt maks çıktı token sınırında kesildi. Ayarlar\'dan artırabilir ya da "devam" yazabilirsin.' });
+        else {
+          const st = await hook('Stop', { stop_hook_active: stopHookActive });
+          if (st.block && !st.stop) { // hook bitirmeye izin vermedi: gerekçesiyle devam
+            stopHookActive = true;
+            push({ role: 'user', content: `Stop hook feedback:\n${st.block}` });
+            continue;
+          }
+        }
         break;
       }
 
@@ -333,8 +365,22 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
           stop = true;
           continue;
         }
-        const r = await runTool(call, toolCtx, tools);
+        const names = [hookToolName(call.name), call.name];
+        const toolInput = { tool_name: names[0], tool_input: hookToolInput(call.name, call.args, chat.root) };
+        const pre = await hook('PreToolUse', toolInput, names);
+        if (pre.stop) stop = true;
+        if (pre.block || pre.stop) {
+          push({ role: 'tool', toolCallId: call.id, name: call.name, content: `Error: blocked by a PreToolUse hook: ${pre.block ?? pre.stop}`, meta: { isError: true, summary: 'Hook engelledi' } });
+          continue;
+        }
+        const r = await runTool(call, pre.allow ? { ...toolCtx, permit: async () => ({ allow: true }) } : toolCtx, tools);
         let content = r.content;
+        if (!r.meta?.isError) {
+          const post = await hook('PostToolUse', { ...toolInput, tool_response: { content: r.content, success: true } }, names);
+          if (post.block) content += `\n\n[PostToolUse hook] ${post.block}`;
+          if (post.context.length) content += `\n\n[PostToolUse hook context] ${post.context.join('\n')}`;
+          if (post.stop) stop = true;
+        }
         if (seen === 3) content += '\n\n[Note: you have made this exact call 3 times. Its result will not change; try a different approach.]';
         push({ role: 'tool', toolCallId: call.id, name: call.name, content, meta: r.meta });
         if (r.rejected) stop = true;
