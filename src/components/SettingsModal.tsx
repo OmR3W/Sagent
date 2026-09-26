@@ -266,6 +266,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
           </select>
         </div>
 
+        <h4 className="settings-section-title">Editör</h4>
+
+        <div className="settings-checkbox-group">
+          <label>
+            <input
+              type="checkbox"
+              checked={settings.autocomplete ?? true}
+              onChange={(e) => onUpdate('autocomplete', e.target.checked)}
+            />
+            Yazarken Tab ile kod tamamlama önerisi
+          </label>
+        </div>
+
+        <div className="settings-group">
+          <label>Tamamlama modeli</label>
+          <input
+            list="modelList"
+            className="settings-input"
+            value={settings.autocompleteModel ?? ''}
+            onChange={(e) => onUpdate('autocompleteModel', e.target.value)}
+            placeholder="Boş: ajan modeli kullanılır"
+          />
+          <span className="settings-hint">
+            Küçük bir kod modeli (ör. qwen2.5-coder 1.5B/7B) öneriyi çok hızlandırır; ajan modeliyle birlikte VRAM'e sığacak boyutta seç.
+            Yerel sağlayıcıda FIM (fill-in-the-middle) destekleyen bir model gerekir. Ctrl+K satır içi düzenleme ajan modelini kullanır.
+          </span>
+        </div>
+
         <h4 className="settings-section-title">MCP sunucuları</h4>
         <McpSettings root={root} />
 

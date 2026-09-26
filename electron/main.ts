@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url'
 import crypto from 'node:crypto'
 import { LMStudioClient } from '@lmstudio/sdk'
 import { DEFAULT_SETTINGS, type AgentEvent, type McpServerStatus, type Message, type PermissionDecision, type PermissionMode, type SagentSettings } from '../src/types.ts'
-import { ollama, type LlmConfig } from './agent/llm.ts'
+import { chat as llmChat, ollama, type LlmConfig } from './agent/llm.ts'
+import { cleanCompletion, COMPLETE_SYSTEM, EDIT_SYSTEM, editPrompt, FIM_STOP, fimPrompt, stripFence, type InlineEditRequest } from './agent/assist.ts'
 import { compactNow, runAgent } from './agent/loop.ts'
 import { closeMcp, syncMcp } from './agent/mcp.ts'
 import { loadSkills } from './agent/skills.ts'
@@ -17,6 +18,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 let settings: SagentSettings = { ...DEFAULT_SETTINGS }
 let mainWindow: BrowserWindow | null = null
+
+/** Ajanın son kullandığı model (LM Studio'da yüklü örneğin kimliği) ve Ollama seçenekleri: tamamlama aynı modeli yeniden yükletmesin. */
+let agentModel = ''
+let agentOllamaOptions: Record<string, unknown> = {}
+/** "Diğer modelleri boşalt" tamamlama modelini boşaltmasın. */
+const isAutocompleteModel = (name: string) => !!settings.autocompleteModel && (name === settings.autocompleteModel || name === `${settings.autocompleteModel}:latest`)
 
 const isLocalProvider = () => !settings.apiProvider || settings.apiProvider === 'local'
 
@@ -57,7 +64,7 @@ async function prepareLocalModel(status: (t: string) => void): Promise<{ id: str
   }
   if (settings.unloadOtherModels) {
     for (const m of loaded) {
-      if (m.identifier !== want && m.modelKey !== want) await m.unload().catch(() => {})
+      if (m.identifier !== want && m.modelKey !== want && !isAutocompleteModel(m.modelKey) && !isAutocompleteModel(m.identifier)) await m.unload().catch(() => {})
     }
   }
   if (!current) {
@@ -70,6 +77,7 @@ async function prepareLocalModel(status: (t: string) => void): Promise<{ id: str
     requestedCtx.set(current.identifier, wantCtx)
   }
   localModelDirty = false
+  agentModel = current.identifier
   return { id: current.identifier, ctx: await current.getContextLength() }
 }
 
@@ -93,12 +101,14 @@ async function prepareOllama(status: (t: string) => void): Promise<{ model: stri
 
   const loaded = await ollama.loaded(base)
   if (settings.unloadOtherModels) {
-    for (const m of loaded) if (!same(m.name)) await ollama.load(base, m.name, {}, 0).catch(() => {})
+    for (const m of loaded) if (!same(m.name) && !isAutocompleteModel(m.name)) await ollama.load(base, m.name, {}, 0).catch(() => {})
   }
   // Aynı ayarlarla yüklüyse Ollama dokunmaz; ayar farklıysa yeniden yükler.
   if (!loaded.some(m => same(m.name)) || localModelDirty) status(`Model yükleniyor: ${model}…`)
   await ollama.load(base, model, options)
   localModelDirty = false
+  agentModel = model
+  agentOllamaOptions = options
   const ctx = (await ollama.loaded(base)).find(m => same(m.name))?.context_length || settings.contextLength || 4096
   return { model, ctx, options }
 }
@@ -317,6 +327,73 @@ async function expandAttachments(msg: Message, chat: ChatState): Promise<Message
   }
   return out.length ? { ...msg, attached: out.join('\n\n') } : msg
 }
+
+// ---------- Editör: Tab tamamlama ve Ctrl+K ----------
+
+async function postJson(url: string, body: unknown, signal: AbortSignal, headers: Record<string, string> = {}): Promise<any> {
+  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), signal })
+  if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}`)
+  return res.json()
+}
+
+/** Yerelde FIM (Ollama suffix, LM Studio/özel sunucuda ham şablon), bulutta sohbet modeliyle tamamlama. */
+async function fillInMiddle(prefix: string, suffix: string, signal: AbortSignal): Promise<string> {
+  const s = settings
+  const model = s.autocompleteModel || agentModel || s.apiModel
+  const sample = { temperature: 0.1, max: 128 }
+  if (s.apiProvider === 'ollama') {
+    if (!model) return ''
+    const j = await postJson(`${localBaseUrl()}/api/generate`, {
+      model, prompt: prefix, suffix, stream: false,
+      options: { ...(model === agentModel ? agentOllamaOptions : {}), temperature: sample.temperature, num_predict: sample.max, stop: FIM_STOP },
+    }, signal)
+    return j.response ?? ''
+  }
+  if (isLocalProvider() || s.apiProvider === 'custom_openai') {
+    const base = isLocalProvider() ? localBaseUrl() : (s.apiBaseUrl || '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '').replace(/\/v1$/, '')
+    const j = await postJson(`${base}/v1/completions`, {
+      ...(model ? { model } : {}), prompt: fimPrompt(model, prefix, suffix), max_tokens: sample.max, temperature: sample.temperature, stop: FIM_STOP, stream: false,
+    }, signal, s.apiKey && !isLocalProvider() ? { Authorization: `Bearer ${s.apiKey}` } : {})
+    return j.choices?.[0]?.text ?? ''
+  }
+  const { llm } = await resolveLlm(() => {})
+  const r = await llmChat({ ...llm, model: s.autocompleteModel || llm.model, temperature: sample.temperature, reasoningEffort: undefined }, {
+    system: COMPLETE_SYSTEM, messages: [{ role: 'user', content: `${prefix}<CURSOR>${suffix}` }], tools: [], signal, onDelta() {}, maxTokens: sample.max,
+  })
+  return stripFence(r.text)
+}
+
+let completing: AbortController | null = null
+ipcMain.handle('complete', async (_e, prefix: string, suffix: string) => {
+  completing?.abort()
+  if (settings.autocomplete === false) return { text: '' }
+  const ctl = completing = new AbortController()
+  try {
+    return { text: cleanCompletion(await fillInMiddle(prefix, suffix, ctl.signal), suffix) }
+  } catch (err) {
+    if (ctl.signal.aborted) return { text: '' }
+    const msg = describeError(err)
+    return { text: '', error: /does not support insert/i.test(msg) ? `Tamamlama: bu model FIM (insert) desteklemiyor. Ayarlar → Editör'den bir kod modeli seç.` : `Tamamlama: ${msg}` }
+  } finally {
+    if (completing === ctl) completing = null
+  }
+})
+
+let inlineEditing: AbortController | null = null
+ipcMain.handle('inline-edit', async (_e, req: InlineEditRequest) => {
+  inlineEditing?.abort()
+  const ctl = inlineEditing = new AbortController()
+  try {
+    const { llm } = await resolveLlm(() => {})
+    const r = await llmChat(llm, { system: EDIT_SYSTEM, messages: [{ role: 'user', content: editPrompt(req) }], tools: [], signal: ctl.signal, onDelta() {} })
+    return { text: stripFence(r.text) }
+  } catch (err) {
+    return ctl.signal.aborted ? { text: null } : { error: describeError(err) }
+  } finally {
+    if (inlineEditing === ctl) inlineEditing = null
+  }
+})
+ipcMain.on('inline-edit-stop', () => inlineEditing?.abort())
 
 ipcMain.handle('list-skills', async (_e, root: string | null) =>
   (await loadSkills(root)).filter(s => s.user).map(({ name, description, hint }) => ({ name, description, hint })))

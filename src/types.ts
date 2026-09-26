@@ -24,6 +24,10 @@ export interface SagentSettings {
   shell?: 'auto' | 'bash' | 'powershell';
   /** Onaylanan proje MCP sunucuları: "ad:yapılandırma-hash". */
   mcpApproved?: string[];
+  /** Editörde Tab ile kabul edilen satır içi kod önerisi. */
+  autocomplete?: boolean;
+  /** Tamamlama modeli; boş = sohbet modeli. */
+  autocompleteModel?: string;
 }
 
 export interface McpServerStatus {
@@ -59,6 +63,8 @@ export const DEFAULT_SETTINGS: SagentSettings = {
   permissionMode: 'default',
   shell: 'auto',
   mcpApproved: [],
+  autocomplete: true,
+  autocompleteModel: '',
 };
 
 export interface ToolCall {

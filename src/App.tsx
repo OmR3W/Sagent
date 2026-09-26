@@ -143,6 +143,8 @@ function App() {
               root={project.root}
               onContextChange={c => { setActiveFile(c?.path ?? null); setIde(c); }}
               onError={text => chat.setNotice({ kind: 'error', text })}
+              trackChanges={chat.running}
+              autocomplete={settings.autocomplete ?? true}
             />
           </div>
           {showPreview && <PreviewCanvas onClose={() => setShowPreview(false)} />}

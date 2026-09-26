@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { autoAllowed, cutIndex, modelView } from './loop.ts';
 import { loadSkills, parseFrontmatter, skillList, skillPrompt } from './skills.ts';
+import { cleanCompletion, fimPrompt, stripFence } from './assist.ts';
 
 // applyEdit
 const ok = (r: ReturnType<typeof applyEdit>) => { assert.ok(!('error' in r), JSON.stringify(r)); return r as Exclude<typeof r, { error: string }>; };
@@ -128,5 +129,15 @@ fs.writeFileSync(rev.file, 'Durum: !`echo sagent-ok` ve !`echo hayir` · a!`b`')
 const skCtx = (allow: (c?: string) => boolean) => ({ chat: newChat(sp), shell: 'powershell' as const, timeoutSec: 20, signal: new AbortController().signal, resultCap: 4000, setMode() {}, permit: async (a: any) => ({ allow: allow(a.request.command) }) });
 assert.match(await skillText(rev, '', skCtx(c => c !== 'echo hayir')), /Durum: sagent-ok ve \[the user denied this command\] · a!`b`$/, '!`komut` izinle çalışır, kelime içindeki dokunulmaz');
 fs.rmSync(sp, { recursive: true });
+
+// Editör yardımları
+assert.equal(fimPrompt('qwen2.5-coder:7b', 'a', 'b'), '<|fim_prefix|>a<|fim_suffix|>b<|fim_middle|>');
+assert.equal(fimPrompt('deepseek-coder', 'a', 'b'), '<｜fim▁begin｜>a<｜fim▁hole｜>b<｜fim▁end｜>');
+assert.equal(cleanCompletion('x = 1;\n  return x;\nexport default f;', '\n\nexport default f;\n'), 'x = 1;\n  return x;', 'sonek tekrarı kesilir');
+assert.equal(cleanCompletion('if (a) {\n  b();\n}', '\n}\n'), 'if (a) {\n  b();\n}', 'tek } satırı kesme sebebi değil');
+assert.equal(cleanCompletion('abc<|endoftext|>zzz  ', ''), 'abc');
+assert.equal(stripFence('```ts\n  const a = 1;\n```'), '  const a = 1;', 'çit soyulur, girinti kalır');
+assert.equal(stripFence('\n  x()\n\n'), '  x()');
+assert.equal(stripFence('<selection>\nx\n</selection>'), 'x');
 
 console.log('agent.check: tamam');

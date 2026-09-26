@@ -1,6 +1,7 @@
 import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { monaco } from '../monaco';
 import { baseName, relPath, samePath } from '../paths';
+import { diffLines, type LineHunk } from '../diff';
 import type { IdeContext } from '../types';
 
 export interface EditorHandle {
@@ -19,10 +20,17 @@ interface Props {
   root: string | null;
   onContextChange: (ctx: IdeContext | null) => void;
   onError: (message: string) => void;
+  /** Ajan çalışıyor: açık dosyalardaki dış değişiklikler satır içi fark olarak gösterilir. */
+  trackChanges: boolean;
+  autocomplete: boolean;
 }
 
 const MAX_SELECTION = 20_000;
+/** Ajan durduktan sonra izleyiciden geç gelen değişiklikler de farka girsin. */
+const TRACK_GRACE_MS = 3000;
 const modelOf = (p: string) => monaco.editor.getModel(monaco.Uri.file(p));
+const lineRange = (m: monaco.editor.ITextModel, start: number, end: number) => new monaco.Range(start, 1, end, m.getLineMaxColumn(end));
+const TRACK = { description: 'sagent-inline-edit', stickiness: monaco.editor.TrackedRangeStickiness.AlwaysGrowsWhenTypingAtEdges };
 
 /** Diskteki yeni içeriği sadece değişen aralığı değiştirerek uygular: imleç ve kaydırma yerinde kalır, Ctrl+Z çalışır. */
 function applyDiskText(m: monaco.editor.ITextModel, text: string) {
@@ -35,9 +43,44 @@ function applyDiskText(m: monaco.editor.ITextModel, text: string) {
   m.pushEditOperations([], [{ range, text: text.slice(s, text.length - e) }], () => null);
 }
 
-export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError }) => {
+/** Görünüm bölgesine tıklamayı editör yakalamasın (imleci taşıyıp odağı çalmasın). */
+function zoneNode(className: string) {
+  const node = document.createElement('div');
+  node.className = className;
+  for (const ev of ['pointerdown', 'mousedown']) node.addEventListener(ev, e => e.stopPropagation());
+  return node;
+}
+
+function button(text: string, onClick: () => void, title = '') {
+  const b = document.createElement('button');
+  b.textContent = text;
+  b.title = title;
+  b.onmousedown = e => e.preventDefault(); // editör odağı kalsın
+  b.onclick = onClick;
+  return b;
+}
+
+/** Silinen satırlar (kırmızı) ve parça düğmeleri; eklenen satırlar dekorasyonla yeşil. */
+function hunkNode(removed: string[], font: monaco.editor.FontInfo, accept: () => void, reject: () => void) {
+  const node = zoneNode('diff-zone');
+  Object.assign(node.style, { fontFamily: font.fontFamily, fontSize: `${font.fontSize}px`, lineHeight: `${font.lineHeight}px` });
+  for (const l of removed) {
+    const row = document.createElement('div');
+    row.className = 'diff-removed';
+    row.textContent = l || ' ';
+    node.append(row);
+  }
+  const bar = document.createElement('div');
+  bar.className = 'diff-actions';
+  bar.append(button('✓ Kabul', accept), button('↶ Geri al', reject));
+  node.append(bar);
+  return node;
+}
+
+export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, trackChanges, autocomplete }) => {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [active, setActive] = useState<string | null>(null);
+  const [diffCount, setDiffCount] = useState(0);
   const box = useRef<HTMLDivElement>(null);
   const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const activeRef = useRef<string | null>(null);
@@ -46,9 +89,18 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError })
   /** Diskteki son bilinen içerik ve kaydedildiği andaki sürüm: kirli mi, dışarıdan mı değişti? */
   const disk = useRef(new Map<string, { text: string; version: number }>());
   const views = useRef(new Map<string, monaco.editor.ICodeEditorViewState | null>());
-  const cb = useRef({ onContextChange, onError });
-  cb.current = { onContextChange, onError };
+  const cb = useRef({ onContextChange, onError, root, trackChanges, autocomplete });
+  cb.current = { onContextChange, onError, root, trackChanges, autocomplete };
   const lastReport = useRef('');
+  /** Gözden geçirilmemiş değişikliklerin tabanı (satırlar); fark = taban → şimdiki içerik. */
+  const bases = useRef(new Map<string, string[]>());
+  const zones = useRef<string[]>([]);
+  const decos = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
+  const closePrompt = useRef<(() => void) | null>(null);
+  const trackEnded = useRef(0);
+  const warned = useRef('');
+
+  useEffect(() => { if (!trackChanges) trackEnded.current = Date.now(); }, [trackChanges]);
 
   const isDirty = (p: string) => {
     const m = modelOf(p);
@@ -73,15 +125,144 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError })
     cb.current.onContextChange(c && { path: c.path, startLine: c.startLine, endLine: c.endLine });
   };
 
+  const renderDiff = () => {
+    const ed = editor.current;
+    const p = activeRef.current;
+    const m = p ? modelOf(p) : null;
+    const base = p ? bases.current.get(p) : undefined;
+    if (!ed) return;
+    const hunks = m && base ? diffLines(base, m.getLinesContent()) : [];
+    if (p && base && !hunks.length) bases.current.delete(p);
+    decos.current?.set(hunks.filter(h => h.b1 > h.b0).map(h => ({
+      range: new monaco.Range(h.b0 + 1, 1, h.b1, 1),
+      options: { description: 'sagent-diff', isWholeLine: true, className: 'diff-added', linesDecorationsClassName: 'diff-added-gutter' },
+    })));
+    const font = ed.getOption(monaco.editor.EditorOption.fontInfo);
+    ed.changeViewZones(acc => {
+      zones.current.forEach(z => acc.removeZone(z));
+      zones.current = hunks.map((h, i) => acc.addZone({
+        afterLineNumber: h.b0,
+        heightInLines: Math.max(1, h.a1 - h.a0),
+        domNode: hunkNode(base!.slice(h.a0, h.a1), font, () => settle((_, k) => k === i, true), () => settle((_, k) => k === i, false)),
+      }));
+    });
+    setDiffCount(hunks.length);
+  };
+
+  /** Seçilen farkları kabul eder (tabana işler) ya da geri alır (içeriği tabana döndürür; dosya temizse kaydeder). */
+  const settle = (pick: (h: LineHunk, i: number) => boolean, accept: boolean) => {
+    const p = activeRef.current;
+    const m = p ? modelOf(p) : null;
+    const base = p ? bases.current.get(p) : undefined;
+    if (!p || !m || !base) return;
+    const cur = m.getLinesContent();
+    const hs = diffLines(base, cur).filter(pick).reverse(); // sondan başa: önceki indeksler kaymaz
+    if (accept) {
+      bases.current.set(p, hs.reduce((b, h) => [...b.slice(0, h.a0), ...cur.slice(h.b0, h.b1), ...b.slice(h.a1)], base));
+    } else {
+      const wasClean = !isDirty(p);
+      applyDiskText(m, hs.reduce((c, h) => [...c.slice(0, h.b0), ...base.slice(h.a0, h.a1), ...c.slice(h.b1)], cur).join(m.getEOL()));
+      if (wasClean) save();
+    }
+    renderDiff();
+  };
+
+  /** Ctrl+K: seçili satırların (ya da imleç satırının) üstünde talimat kutusu; sonuç satır içi fark olarak gelir. */
+  const inlineEdit = () => {
+    const ed = editor.current;
+    const p = activeRef.current;
+    const m = p ? modelOf(p) : null;
+    if (!ed || !p || !m) return;
+    if (closePrompt.current) { closePrompt.current(); return; }
+    const sel = ed.getSelection()!;
+    const start = sel.startLineNumber;
+    const end = Math.max(start, sel.endLineNumber - (sel.endColumn === 1 && sel.endLineNumber > start ? 1 : 0));
+    const track = ed.createDecorationsCollection([{ range: lineRange(m, start, end), options: TRACK }]);
+    let original: string | null = null; // son sonuçtan önceki metin (yeniden deneme / Esc için)
+    let busy = false;
+
+    const node = zoneNode('inline-edit');
+    const input = document.createElement('input');
+    input.className = 'inline-edit-input';
+    input.placeholder = 'Ne değişsin? (Enter gönder · Esc kapat)';
+    const hint = document.createElement('div');
+    hint.className = 'inline-edit-hint';
+    let zone = '';
+
+    const replace = (text: string) => {
+      const r = track.getRange(0)!;
+      ed.pushUndoStop();
+      ed.executeEdits('sagent-inline', [{ range: r, text }]);
+      ed.pushUndoStop();
+      track.set([{ range: lineRange(m, r.startLineNumber, r.startLineNumber + text.split('\n').length - 1), options: TRACK }]);
+    };
+    const revert = () => { if (original !== null) { replace(original); original = null; } };
+    const close = () => {
+      closePrompt.current = null;
+      if (busy) window.sagentAPI.inlineEditStop();
+      ed.changeViewZones(acc => acc.removeZone(zone));
+      track.clear();
+      renderDiff();
+      ed.focus();
+    };
+    closePrompt.current = close;
+    node.append(input, button('✕', close, 'Kapat (değişiklik farkta kalır)'), hint);
+    ed.changeViewZones(acc => { zone = acc.addZone({ afterLineNumber: start - 1, heightInPx: 56, domNode: node }); });
+
+    input.addEventListener('keydown', async e => {
+      e.stopPropagation(); // editörün kısayolları yazılanı yakalamasın
+      if (e.key === 'Escape') { e.preventDefault(); revert(); close(); return; }
+      if (e.key !== 'Enter' || busy) return;
+      e.preventDefault();
+      const instruction = input.value.trim();
+      if (!instruction) { // boş Enter: sonucu kabul et
+        if (original === null) return;
+        const r = track.getRange(0)!;
+        settle(h => h.b0 < r.endLineNumber && Math.max(h.b1, h.b0 + 1) >= r.startLineNumber, true);
+        close();
+        return;
+      }
+      revert();
+      const r = track.getRange(0)!;
+      const last = m.getLineCount();
+      busy = true;
+      input.readOnly = true;
+      hint.textContent = 'Düzenleniyor… (Esc iptal)';
+      const res = await window.sagentAPI.inlineEdit({
+        path: relPath(cb.current.root, p),
+        language: m.getLanguageId(),
+        before: m.getValueInRange(new monaco.Range(Math.max(1, r.startLineNumber - 60), 1, r.startLineNumber, 1)).slice(-6000),
+        selection: m.getValueInRange(r),
+        after: r.endLineNumber < last ? m.getValueInRange(lineRange(m, r.endLineNumber + 1, Math.min(last, r.endLineNumber + 30))).slice(0, 3000) : '',
+        instruction,
+      });
+      busy = false;
+      input.readOnly = false;
+      if (closePrompt.current !== close) return; // bu arada kapatıldı
+      if (res.error) { hint.textContent = res.error; return; }
+      if (typeof res.text !== 'string') return;
+      if (!bases.current.has(p)) bases.current.set(p, m.getLinesContent());
+      original = m.getValueInRange(track.getRange(0)!);
+      replace(res.text);
+      input.value = '';
+      hint.textContent = 'Enter: kabul · Esc: geri al · yeni talimat + Enter: yeniden dene';
+      renderDiff();
+    });
+    requestAnimationFrame(() => input.focus());
+  };
+
   const activate = (p: string | null) => {
     const ed = editor.current!;
+    closePrompt.current?.();
     if (activeRef.current) views.current.set(activeRef.current, ed.saveViewState());
     ed.setModel(p ? modelOf(p) : null);
+    zones.current = []; // görünüm bölgeleri model değişince silinir
     const vs = p && views.current.get(p);
     if (vs) ed.restoreViewState(vs);
     activeRef.current = p;
     setActive(p);
     report();
+    renderDiff();
     if (p) ed.focus();
   };
 
@@ -102,6 +283,7 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError })
     modelOf(p)?.dispose();
     disk.current.delete(p);
     views.current.delete(p);
+    bases.current.delete(p);
   };
 
   const close = (p: string) => {
@@ -153,10 +335,13 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError })
     applyCode(code) {
       const ed = editor.current;
       const m = ed?.getModel();
-      if (!ed || !m) return false;
+      const p = activeRef.current;
+      if (!ed || !m || !p) return false;
+      if (!bases.current.has(p)) bases.current.set(p, m.getLinesContent());
       ed.pushUndoStop();
       ed.executeEdits('sagent', [{ range: m.getFullModelRange(), text: code }]);
       ed.pushUndoStop();
+      renderDiff();
       ed.focus();
       return true;
     },
@@ -174,15 +359,41 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError })
       smoothScrolling: true,
       renderWhitespace: 'selection',
       fixedOverflowWidgets: true,
+      inlineSuggest: { enabled: true },
     });
     editor.current = ed;
+    decos.current = ed.createDecorationsCollection();
     const known = disk.current;
     ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => { save(); });
+    ed.addAction({ id: 'sagent.inlineEdit', label: 'Sagent: Satır içi düzenle', keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK], run: inlineEdit });
+    let redraw: ReturnType<typeof setTimeout> | undefined;
     const subs = [
-      ed.onDidChangeModelContent(() => { if (activeRef.current) patchTab(activeRef.current, { dirty: isDirty(activeRef.current) }); }),
+      ed.onDidChangeModelContent(() => {
+        const p = activeRef.current;
+        if (!p) return;
+        patchTab(p, { dirty: isDirty(p) });
+        if (bases.current.has(p)) { clearTimeout(redraw); redraw = setTimeout(renderDiff, 150); }
+      }),
       ed.onDidChangeCursorSelection(report),
+      // Tab önerisi: satır sonunda (ya da sadece kapanış karakterlerinden önce) yazmaya ara verince istenir.
+      monaco.languages.registerInlineCompletionsProvider('*', {
+        async provideInlineCompletions(m, pos, _ctx, token) {
+          if (!cb.current.autocomplete || closePrompt.current || /\w/.test(m.getLineContent(pos.lineNumber).slice(pos.column - 1))) return { items: [] };
+          await new Promise(r => setTimeout(r, 300));
+          if (token.isCancellationRequested) return { items: [] };
+          const last = Math.min(m.getLineCount(), pos.lineNumber + 40);
+          const prefix = m.getValueInRange(new monaco.Range(Math.max(1, pos.lineNumber - 100), 1, pos.lineNumber, pos.column)).slice(-6000);
+          const suffix = m.getValueInRange(new monaco.Range(pos.lineNumber, pos.column, last, m.getLineMaxColumn(last))).slice(0, 2000);
+          const res: { text: string; error?: string } = await window.sagentAPI.complete(prefix, suffix);
+          if (res.error && res.error !== warned.current) { warned.current = res.error; cb.current.onError(res.error); }
+          if (token.isCancellationRequested || !res.text) return { items: [] };
+          return { items: [{ insertText: res.text, range: monaco.Range.fromPositions(pos) }] };
+        },
+        disposeInlineCompletions() {},
+      }),
     ];
     return () => {
+      clearTimeout(redraw);
       subs.forEach(s => s.dispose());
       ed.dispose();
       monaco.editor.getModels().forEach(m => m.dispose());
@@ -203,9 +414,12 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError })
         disk.current.set(p, { ...known, text: res.content });
         patchTab(p, { conflict: true });
       } else {
+        const tracking = cb.current.trackChanges || Date.now() - trackEnded.current < TRACK_GRACE_MS;
+        if (tracking && !bases.current.has(p)) bases.current.set(p, m.getLinesContent());
         applyDiskText(m, res.content);
         disk.current.set(p, { text: res.content, version: m.getAlternativeVersionId() });
         patchTab(p, { dirty: false, conflict: false });
+        if (p === activeRef.current) renderDiff();
       }
     }
   }), []);
@@ -231,7 +445,18 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError })
           ))}
         </div>
       )}
-      {active && <div className="editor-breadcrumb">{relPath(root, active)}</div>}
+      {active && (
+        <div className="editor-breadcrumb">
+          <span className="editor-breadcrumb-path">{relPath(root, active)}</span>
+          {diffCount > 0 && (
+            <span className="editor-diffbar">
+              {diffCount} değişiklik
+              <button onClick={() => settle(() => true, true)}>✓ Tümünü kabul et</button>
+              <button onClick={() => settle(() => true, false)}>↶ Tümünü geri al</button>
+            </span>
+          )}
+        </div>
+      )}
       <div className="editor-body" ref={box} style={{ display: active ? 'block' : 'none' }} />
       {!active && (
         <div className="editor-empty">
@@ -240,6 +465,7 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError })
             <span>Dosya aç</span><kbd>Ctrl</kbd><kbd>P</kbd>
             <span>Terminal</span><kbd>Ctrl</kbd><kbd>`</kbd>
             <span>Kaydet</span><kbd>Ctrl</kbd><kbd>S</kbd>
+            <span>Satır içi düzenle</span><kbd>Ctrl</kbd><kbd>K</kbd>
             <span>Ajan modu</span><kbd>Shift</kbd><kbd>Tab</kbd>
           </div>
         </div>
