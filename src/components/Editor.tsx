@@ -519,13 +519,10 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
         <div className="editor-empty">
           <div className="editor-empty-logo">Sagent</div>
           <div className="editor-empty-keys">
-            <span>Dosya aç</span><kbd>Ctrl</kbd><kbd>P</kbd>
-            <span>Terminal</span><kbd>Ctrl</kbd><kbd>`</kbd>
-            <span>Kaydet</span><kbd>Ctrl</kbd><kbd>S</kbd>
-            <span>Satır içi düzenle</span><kbd>Ctrl</kbd><kbd>K</kbd>
-            <span>Projede ara</span><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>F</kbd>
-            <span>Git</span><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>G</kbd>
-            <span>Ajan modu</span><kbd>Shift</kbd><kbd>Tab</kbd>
+            {([['Dosya aç', 'Ctrl P'], ['Terminal', 'Ctrl `'], ['Kaydet', 'Ctrl S'], ['Satır içi düzenle', 'Ctrl K'],
+              ['Projede ara', 'Ctrl Shift F'], ['Git', 'Ctrl Shift G'], ['Ajan modu', 'Shift Tab']] as const).map(([label, keys]) => (
+              <React.Fragment key={label}><span>{label}</span><div>{keys.split(' ').map(k => <kbd key={k}>{k}</kbd>)}</div></React.Fragment>
+            ))}
           </div>
         </div>
       )}

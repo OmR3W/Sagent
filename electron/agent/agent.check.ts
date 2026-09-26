@@ -6,8 +6,9 @@ import { extractTextToolCalls, splitThink, toAnthropic, toOllama, toOpenAI } fro
 import { applyEdit, bashKey, htmlToText, listProjectFiles, newChat, parseDuckDuckGo, skillText } from './tools.ts';
 import fs from 'node:fs';
 import os from 'node:os';
-import { autoAllowed, cutIndex, modelView } from './loop.ts';
-import { loadSkills, parseFrontmatter, skillList, skillPrompt } from './skills.ts';
+import http from 'node:http';
+import { autoAllowed, cutIndex, modelView, runAgent } from './loop.ts';
+import { loadAgents, loadSkills, parseFrontmatter, skillList, skillPrompt } from './skills.ts';
 import { cleanCompletion, fimPrompt, stripFence } from './assist.ts';
 import { hookToolName, interpret, loadHooks, matches, runHooks, type HookOutcome } from './hooks.ts';
 import { closeLsp, lspAccess, lspServers, lspStatus } from './lsp.ts';
@@ -245,5 +246,61 @@ assert.equal(await lsp.diagnose(src, 'function foo() {}\n', sig), '', 'temiz dos
 closeLsp();
 await new Promise(res => setTimeout(res, 500)); // Windows: sunucu kapanmadan klasör silinemez
 fs.rmSync(lp, { recursive: true, force: true, maxRetries: 5 });
+
+// Alt ajan + çalışırken yazılan mesajlar: sahte OpenAI sunucusuyla uçtan uca döngü
+const ap = fs.mkdtempSync(path.join(os.tmpdir(), 'sagent-agents-'));
+fs.mkdirSync(path.join(ap, '.claude', 'agents'), { recursive: true });
+fs.writeFileSync(path.join(ap, '.claude', 'agents', 'reviewer.md'), '---\nname: reviewer\ndescription: Reviews code\ntools: Read, Grep\n---\nBe strict.\n');
+fs.writeFileSync(path.join(ap, '.claude', 'agents', 'nodesc.md'), 'no frontmatter');
+const agents = await loadAgents(ap);
+assert.deepEqual(agents.map(a => a.name).filter(n => n !== 'nodesc'), ['reviewer', 'general-purpose', 'Explore'], 'açıklamasız dosya atlanır, yerleşikler sonda');
+assert.deepEqual(agents[0].tools, ['Read', 'Grep']);
+
+const queue: Message[] = [];
+const reqs: any[] = [];
+const sse = (res: http.ServerResponse, delta: object) => {
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  res.write(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`);
+  res.end(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
+};
+const call = (name: string, args: object) => ({ tool_calls: [{ index: 0, id: 'c' + reqs.length, function: { name, arguments: JSON.stringify(args) } }] });
+const srv = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', c => (body += c));
+  req.on('end', () => {
+    const j = JSON.parse(body);
+    reqs.push(j);
+    const sys: string = j.messages[0].content;
+    const last = j.messages.at(-1);
+    if (sys.includes('# You are a subagent')) {
+      if (last.role === 'user') return sse(res, call('grep', { pattern: 'zzz' }));
+      return sse(res, { content: 'REPORT: nothing found' });
+    }
+    if (last.content === 'go') { queue.push({ id: 'q1', role: 'user', content: 'also this' }); return sse(res, call('agent', { description: 'ara', prompt: 'look', subagent_type: 'Explore' })); }
+    if (last.content === 'also this') { queue.push({ id: 'q2', role: 'user', content: 'one more' }); return sse(res, { content: 'done' }); }
+    return sse(res, { content: 'ok' });
+  });
+}).listen(0);
+await new Promise(r => srv.once('listening', r));
+const aChat = newChat(ap);
+const tr = await runAgent({
+  chat: aChat, llm: { kind: 'openai', url: `http://127.0.0.1:${(srv.address() as any).port}/v1/chat/completions`, model: 'fake', maxTokens: 512 },
+  ctx: 32_000, shell: 'bash', maxTurns: 10, timeoutSec: 10, transcript: [], userMessage: { id: 'u1', role: 'user', content: 'go' },
+  signal: sig, emit: () => {}, ask: async () => ({ allow: true }), getMode: () => 'default', setMode: () => {},
+  describeError: e => String(e), hooks: [], sessionId: 's', drain: () => queue.splice(0),
+});
+srv.close();
+const names = (r: any) => r.tools.map((x: any) => x.function.name);
+assert.match(reqs[0].tools.find((x: any) => x.function.name === 'agent').function.description, /- reviewer: Reviews code\n- general-purpose: .*\n- Explore: /,'agent aracı türleri listeler');
+const sub = reqs[1];
+assert.ok(sub.messages[0].content.includes('You are read-only'), 'Explore talimatı sistem promptunda');
+assert.deepEqual(sub.messages.slice(1), [{ role: 'user', content: 'look' }], 'alt ajan konuşmayı görmez');
+assert.ok(!names(sub).some((n: string) => ['agent', 'edit_file', 'write_file', 'exit_plan_mode'].includes(n)) && names(sub).includes('grep'), 'Explore: salt okunur, iç içe ajan yok');
+assert.deepEqual(tr.map(m => `${m.role}:${m.content.slice(0, 30)}`), [
+  'user:go', 'assistant:', 'tool:REPORT: nothing found', 'user:also this', 'assistant:done', 'user:one more', 'assistant:ok',
+], 'rapor araç sonucu; sıradaki mesajlar araç sonucundan sonra ve bitişte eklenir');
+assert.equal(tr[2].meta?.summary, 'Explore · 1 araç çağrısı');
+assert.deepEqual(aChat.checkpoints.map(c => c.messageId), ['u1', 'q1', 'q2'], 'sıradaki mesajlara da geri dönülebilir');
+fs.rmSync(ap, { recursive: true });
 
 console.log('agent.check: tamam');

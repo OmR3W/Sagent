@@ -94,3 +94,41 @@ export function expandSkill(text: string, dir: string, args: string): string {
 }
 
 export const skillPrompt = async (s: Skill, args: string) => expandSkill(await fs.readFile(s.file, 'utf8'), path.dirname(s.file), args);
+
+export interface AgentDef {
+  name: string;
+  description: string;
+  /** Sistem prompt'una eklenen talimatlar (dosyanın gövdesi). */
+  prompt: string;
+  /** İzin verilen araçlar (Sagent ya da Claude Code adlarıyla); yoksa hepsi. */
+  tools?: string[];
+  /** Sadece plan modundaki (değiştirmeyen) araçlar. */
+  readOnly?: boolean;
+}
+
+const BUILTIN_AGENTS: AgentDef[] = [
+  { name: 'general-purpose', description: 'Researches complex questions, searches code and carries out multi-step tasks, including changes.', prompt: '' },
+  {
+    name: 'Explore', readOnly: true,
+    description: 'Fast read-only agent for exploring the codebase: finding files, searching code, answering how something works. Say how thorough it should be.',
+    prompt: 'You are read-only: search and read, never modify files or run commands that change anything. Report file paths with line numbers.',
+  },
+];
+
+/** Claude Code uyumlu alt ajanlar: .claude/agents/<ad>.md; aynı ad: proje > kişisel > yerleşik. */
+// ponytail: `model` ve `disallowedTools` yok sayılır (tek model); gerekirse ajan başına LlmConfig.
+export async function loadAgents(root: string | null): Promise<AgentDef[]> {
+  const found = new Map<string, AgentDef>();
+  for (const dir of [...(root ? [path.join(root, '.claude', 'agents')] : []), path.join(os.homedir(), '.claude', 'agents')]) {
+    for (const f of (await fs.readdir(dir).catch(() => [])).filter(f => f.endsWith('.md'))) {
+      const text = await fs.readFile(path.join(dir, f), 'utf8').catch(() => '');
+      const { data, body } = parseFrontmatter(text);
+      const name = (data.name || f.slice(0, -3)).trim();
+      if (!name || found.has(name) || !data.description) continue;
+      const tools = data.tools?.split(',').map(t => t.trim()).filter(Boolean);
+      found.set(name, { name, description: data.description, prompt: body.trim(), tools: tools?.length ? tools : undefined });
+    }
+  }
+  for (const a of BUILTIN_AGENTS) if (!found.has(a.name)) found.set(a.name, a);
+  return [...found.values()];
+}

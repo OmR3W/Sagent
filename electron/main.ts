@@ -276,7 +276,8 @@ app.on('before-quit', () => {
 // ---------- Ajan ----------
 
 const chats = new Map<string, ChatState>()
-let current: { chatId: string; controller: AbortController } | null = null
+/** queue: sadece ajan çalıştırmasında; çalışırken yazılan mesajlar tur aralarında eklenir. */
+let current: { chatId: string; controller: AbortController; queue?: Message[] } | null = null
 const pendingAsks = new Map<string, (d: PermissionDecision) => void>()
 
 function getChat(chatId: string, root: string): ChatState {
@@ -442,6 +443,7 @@ async function approvedHooks(root: string, ask: (req: PermissionRequest) => Prom
 
 ipcMain.handle('agent-run', async (e, { chatId, root, messages, userMessage }: { chatId: string; root: string; messages: Message[]; userMessage: Message }) => {
   const controller = startRun(chatId)
+  const queue: Message[] = current!.queue = []
   const sender = e.sender
   const emit = (ev: AgentEvent) => { if (!sender.isDestroyed()) sender.send('agent-event', chatId, ev) }
   const ask = (req: PermissionRequest) => new Promise<PermissionDecision>(resolve => {
@@ -478,17 +480,28 @@ ipcMain.handle('agent-run', async (e, { chatId, root, messages, userMessage }: {
       hooks,
       sessionId: chatId,
       lsp: settings.lsp === false ? undefined : lspAccess(root, lspServers(settings.lspServers).servers, (settings.lspWaitSec || 10) * 1000),
+      drain: () => queue.splice(0),
     })
-    return { messages: result }
+    return { messages: result, queued: queue } // eklenemeden kalanlar (durdurma vb.) giriş kutusuna döner
   } catch (err) {
     if (!controller.signal.aborted) emit({ type: 'error', message: describeError(err) })
-    return { messages: [...messages, userMessage] }
+    return { messages: [...messages, userMessage], queued: queue }
   } finally {
     endRun(controller)
   }
 })
 
 ipcMain.on('agent-stop', () => current?.controller.abort())
+
+/** Çalışırken yazılan mesaj sıraya girer; false = bu sohbette çalışan ajan yok. */
+ipcMain.handle('agent-queue', async (_e, chatId: string, root: string, msg: Message) => {
+  const run = current
+  if (run?.chatId !== chatId || !run.queue) return false
+  const m = await expandAttachments(msg, getChat(chatId, root))
+  if (current !== run) return false
+  run.queue.push(m)
+  return true
+})
 
 ipcMain.on('agent-permission', (_e, id: string, decision: PermissionDecision) => {
   pendingAsks.get(id)?.(decision)

@@ -5,6 +5,7 @@ let agentListener = null;
 contextBridge.exposeInMainWorld('sagentAPI', {
   agentRun: (payload) => ipcRenderer.invoke('agent-run', payload),
   agentStop: () => ipcRenderer.send('agent-stop'),
+  agentQueue: (chatId, root, msg) => ipcRenderer.invoke('agent-queue', chatId, root, msg),
   agentPermission: (id, decision) => ipcRenderer.send('agent-permission', id, decision),
   agentRewind: (chatId, messageId) => ipcRenderer.invoke('agent-rewind', chatId, messageId),
   agentCompact: (chatId, root, messages, focus) => ipcRenderer.invoke('agent-compact', chatId, root, messages, focus),

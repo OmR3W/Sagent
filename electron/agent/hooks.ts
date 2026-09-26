@@ -1,14 +1,14 @@
 // Claude Code uyumlu hook'lar: ~/.claude/settings.json ile projedeki .claude/settings.json ve
 // .claude/settings.local.json içindeki "hooks". Girdi stdin'e JSON, çıkış kodu 2 = engelle, JSON çıktı desteklenir.
-// ponytail: sadece "command" türü ve aşağıdaki olaylar; prompt hook'ları, updatedInput, SubagentStop/PreCompact/Notification/SessionEnd yok.
+// ponytail: sadece "command" türü ve aşağıdaki olaylar; prompt hook'ları, updatedInput, PreCompact/Notification/SessionEnd yok.
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { findGitBash, killTree, spawnShell, type Shell } from './tools.ts';
 
-export type HookEvent = 'PreToolUse' | 'PostToolUse' | 'UserPromptSubmit' | 'Stop' | 'SessionStart';
-const EVENTS: HookEvent[] = ['PreToolUse', 'PostToolUse', 'UserPromptSubmit', 'Stop', 'SessionStart'];
+export type HookEvent = 'PreToolUse' | 'PostToolUse' | 'UserPromptSubmit' | 'Stop' | 'SubagentStop' | 'SessionStart';
+const EVENTS: HookEvent[] = ['PreToolUse', 'PostToolUse', 'UserPromptSubmit', 'Stop', 'SubagentStop', 'SessionStart'];
 
 export interface Hook { event: HookEvent; matcher: string; command: string; timeout: number; scope: 'user' | 'project' }
 export interface HookSet {
@@ -49,7 +49,7 @@ export async function loadHooks(root: string | null, home = os.homedir()): Promi
 /** Claude Code'daki araç adları: kullanıcıların mevcut matcher'ları (Edit|Write, Bash…) çalışsın. */
 const CC_NAMES: Record<string, string> = {
   read_file: 'Read', edit_file: 'Edit', write_file: 'Write', glob: 'Glob', grep: 'Grep', bash: 'Bash', bash_output: 'BashOutput',
-  kill_shell: 'KillShell', todo_write: 'TodoWrite', web_fetch: 'WebFetch', web_search: 'WebSearch', skill: 'Skill', exit_plan_mode: 'ExitPlanMode', lsp: 'LSP',
+  kill_shell: 'KillShell', todo_write: 'TodoWrite', web_fetch: 'WebFetch', web_search: 'WebSearch', skill: 'Skill', exit_plan_mode: 'ExitPlanMode', lsp: 'LSP', agent: 'Task',
 };
 export const hookToolName = (name: string) => CC_NAMES[name] ?? name;
 

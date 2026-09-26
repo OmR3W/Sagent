@@ -233,6 +233,7 @@ function App() {
             mode={mode}
             onModeChange={m => updateSetting('permissionMode', m)}
             onCycleMode={chat.cycleMode}
+            queued={chat.queued}
             usage={chat.usage}
           />
         </div>

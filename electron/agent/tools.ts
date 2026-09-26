@@ -9,7 +9,7 @@ import type { PermissionDecision, PermissionMode, PermissionRequest, Todo, ToolC
 import type { ToolDef } from './llm.ts';
 import { splitLeadingCd, andToPowerShell } from '../shell.ts';
 import { mcpTool, mcpToolDefs } from './mcp.ts';
-import { skillPrompt, type Skill } from './skills.ts';
+import { skillPrompt, type AgentDef, type Skill } from './skills.ts';
 import type { LspAccess } from './lsp.ts';
 
 export type Shell = 'bash' | 'powershell';
@@ -29,6 +29,8 @@ export interface ChatState {
   env?: string;
   /** Sohbet başında bulunan skill'ler (env ile birlikte sabit kalır). */
   skills?: Skill[];
+  /** Alt ajan türleri (yerleşik + .claude/agents); skill'ler gibi sohbet başında yüklenir. */
+  agents?: AgentDef[];
   /** Token başına karakter; sunucunun bildirdiği prompt token sayısıyla kalibre edilir. */
   cpt: number;
 }
@@ -58,6 +60,8 @@ export interface ToolContext {
   setMode: (m: PermissionMode) => void;
   /** Dil sunucuları: düzenleme sonrası tanılar ve `lsp` aracı. Yoksa kapalı. */
   lsp?: LspAccess;
+  /** agent aracı: alt ajanı çalıştırıp son raporunu döndürür. Alt ajanlarda yok (iç içe ajan yok). */
+  subagent?: (type: string, prompt: string, description: string) => Promise<ToolResult>;
 }
 
 export interface ToolResult {
@@ -719,6 +723,22 @@ const TOOLS: Record<string, Tool> = {
     },
   },
 
+  agent: {
+    def: {
+      name: 'agent',
+      description: 'Launch a subagent that works on a self-contained task with its own fresh context and returns only its final report: broad codebase searches, research, or multi-step work whose details you do not need to keep. The subagent does not see this conversation, so give it the full task and say exactly what to report back. Available agents:\n{agents}',
+      parameters: obj({
+        description: str('Short (3-5 word) description of the task'),
+        prompt: str('The complete task for the subagent'),
+        subagent_type: str('Agent name from the list (default: general-purpose)'),
+      }, ['description', 'prompt']),
+    },
+    async run(a, ctx) {
+      if (!ctx.subagent) return err('Subagents cannot launch other subagents.');
+      return ctx.subagent(String(a.subagent_type || 'general-purpose'), String(a.prompt), String(a.description));
+    },
+  },
+
   exit_plan_mode: {
     def: {
       name: 'exit_plan_mode',
@@ -805,11 +825,13 @@ export async function skillText(s: Skill, args: string, ctx: ToolContext): Promi
   return text.replace(SKILL_CMD, (_, pre) => pre + outputs[i++]);
 }
 
-export function toolDefs(shell: Shell, mode: PermissionMode, timeoutSec: number, skills = false, lsp = false): ToolDef[] {
+/** agents: agent aracı ve açıklamasındaki liste; verilmezse (alt ajanlarda) araç yok. */
+export function toolDefs(shell: Shell, mode: PermissionMode, timeoutSec: number, skills = false, lsp = false, agents?: AgentDef[]): ToolDef[] {
   return [
     ...Object.values(TOOLS)
-      .filter(t => (mode === 'plan' ? !t.mutating : t.def.name !== 'exit_plan_mode') && (skills || t.def.name !== 'skill') && (lsp || t.def.name !== 'lsp'))
-      .map(t => t.def.name !== 'bash' ? t.def : {
+      .filter(t => (mode === 'plan' ? !t.mutating : t.def.name !== 'exit_plan_mode') && (skills || t.def.name !== 'skill') && (lsp || t.def.name !== 'lsp') && (agents?.length || t.def.name !== 'agent'))
+      .map(t => t.def.name === 'agent' ? { ...t.def, description: t.def.description.replace('{agents}', agents!.map(a => `- ${a.name}: ${a.description}`).join('\n')) }
+        : t.def.name !== 'bash' ? t.def : {
         ...t.def,
         description: t.def.description.replace('{shell}', shellLabel(shell)),
         parameters: JSON.parse(JSON.stringify(t.def.parameters).replace('{timeout}', String(timeoutSec))),

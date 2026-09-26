@@ -1,5 +1,5 @@
 import React, { useRef, useState, useMemo, useEffect } from 'react';
-import type { IdeContext, PermissionMode } from '../types';
+import type { IdeContext, Message, PermissionMode } from '../types';
 import { MODES, type Usage } from '../hooks/useChat';
 import { baseName, dirName, ideLabel, joinPath, rankFiles, samePath } from '../paths';
 
@@ -22,6 +22,8 @@ interface ChatInputProps {
   onModeChange: (m: PermissionMode) => void;
   onCycleMode: () => void;
   usage: Usage | null;
+  /** Ajan çalışırken yazılıp sıraya giren mesajlar. */
+  queued: Message[];
 }
 
 interface Command { name: string; description: string; hint?: string }
@@ -33,7 +35,7 @@ const BUILTIN: Command[] = [
 export const ChatInput: React.FC<ChatInputProps> = ({
   input, onInputChange, onSend, onStop, running, isConnected,
   contextFiles, onToggleContextFile, attachedImage, onImageAttach,
-  root, ide, onDismissIde, mode, onModeChange, onCycleMode, usage,
+  root, ide, onDismissIde, mode, onModeChange, onCycleMode, usage, queued,
 }) => {
   const [projectFiles, setProjectFiles] = useState<string[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -146,7 +148,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     if (e.key === 'Tab' && e.shiftKey) { e.preventDefault(); onCycleMode(); return; }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      if (!running) onSend();
+      onSend(); // çalışırken sıraya girer
     }
   };
 
@@ -207,6 +209,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           </div>
         )}
 
+        {queued.map(m => (
+          <div key={m.id} className="chat-queued" title="Ajan bir sonraki adımda görecek">⏳ {m.content}</div>
+        ))}
+
         <textarea
           ref={textareaRef}
           className="chat-textarea"
@@ -215,7 +221,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           onKeyDown={handleKeyDown}
           placeholder={
             !isConnected ? 'Model bağlantısı bekleniyor… (Ayarlar\'dan sağlayıcıyı kontrol et)'
-            : running ? 'Ajan çalışıyor… Esc ile durdur'
+            : running ? 'Ajan çalışıyor… Yazdığın mesaj sıraya girer · Esc ile durdur'
             : "Ne yapalım? (@ dosya ekle · / komutlar ve skill'ler)"
           }
         />

@@ -5,10 +5,10 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { AgentEvent, Message, PermissionDecision, PermissionMode, PermissionRequest } from '../../src/types.ts';
 import { chat as llmChat, type LlmConfig, type ToolDef } from './llm.ts';
-import { loadSkills, skillList } from './skills.ts';
+import { loadAgents, loadSkills, skillList, type AgentDef } from './skills.ts';
 import { hookToolInput, hookToolName, runHooks, type Hook, type HookEvent } from './hooks.ts';
 import type { LspAccess } from './lsp.ts';
-import { isInside, runTool, shellLabel, skillText, toolDefs, type ChatState, type PermAsk, type Shell, type ToolContext } from './tools.ts';
+import { isInside, runTool, shellLabel, skillText, toolDefs, type ChatState, type PermAsk, type Shell, type ToolContext, type ToolResult } from './tools.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -35,7 +35,10 @@ Always respond in the language the user writes in.
 const PLAN_PROMPT = `# Plan mode is active
 The user wants to review a plan before anything changes. Do not modify files or run commands that change anything. Research with the read-only tools, then call exit_plan_mode with a concise plan. If the user only asked a question, answer it directly without exit_plan_mode.`;
 
-const INSTRUCTION_FILES = ['SAGENT.md', 'AGENTS.md', 'CLAUDE.md', '.sagent_memory.md'];
+const SUBAGENT_PROMPT = `# You are a subagent
+The main agent gave you the task in the user message. Work on it autonomously with your tools; you cannot ask the user anything, so if something blocks you, say so in your report. When you are done, reply with a concise final report: what you found or changed, with file paths (path:line) and the key facts. The report is the only thing the main agent sees.`;
+
+const INSTRUCTION_FILES =['SAGENT.md', 'AGENTS.md', 'CLAUDE.md', '.sagent_memory.md'];
 
 /** Ortam + proje talimatları. Sohbet başına bir kez hesaplanır ki prompt öneki sabit kalsın. */
 async function environment(root: string, shell: Shell): Promise<string> {
@@ -229,6 +232,41 @@ export interface RunOptions {
   hooks: Hook[];
   sessionId: string;
   lsp?: LspAccess;
+  /** Alt ajan olarak çalış: kendi talimatı ve araç kısıtı; UserPromptSubmit/Stop yerine SubagentStop. */
+  agent?: AgentDef;
+  /** Çalışırken yazılan kullanıcı mesajlarını alır; tur aralarında konuşmaya eklenir. */
+  drain?: () => Message[];
+}
+
+/** agent aracı: aynı model, izinler ve geri alma noktalarıyla ama boş bir konuşmayla çalışır; sadece son raporu döner. */
+// ponytail: alt ajanlar sırayla çalışır; paralel çalıştırma paralel ajanlar (worktree) işinde.
+async function runSubagent(o: RunOptions, type: string, prompt: string, description: string): Promise<ToolResult> {
+  const def = o.chat.agents?.find(a => a.name === type);
+  if (!def) return { content: `Error: unknown agent "${type}". Available: ${o.chat.agents?.map(a => a.name).join(', ')}`, meta: { isError: true } };
+  const errors: string[] = [];
+  let calls = 0;
+  const transcript = await runAgent({
+    ...o,
+    chat: { ...o.chat, todos: [] }, // okumalar, "hep izin ver"ler ve geri alma noktaları ortak; cwd ve todo'lar ayrı
+    agent: def, transcript: [], userMessage: { role: 'user', content: prompt }, drain: undefined,
+    emit: e => {
+      if (e.type === 'error') errors.push(e.message);
+      else if (e.type === 'info') o.emit(e);
+      else if (e.type === 'messages') {
+        const last = e.messages.at(-1);
+        if (last?.role === 'assistant' && last.toolCalls) {
+          calls += last.toolCalls.length;
+          o.emit({ type: 'status', text: `${def.name} · ${description}: ${last.toolCalls.map(c => c.name).join(', ')}…` });
+        }
+      }
+    },
+  });
+  const last = transcript.at(-1);
+  const report = last?.role === 'assistant' && !last.toolCalls ? last.content.trim() : '';
+  return {
+    content: [report || 'The subagent stopped without a final report.', ...errors.map(e => `[subagent error] ${e}`)].join('\n\n'),
+    meta: { isError: !report || undefined, summary: `${def.name} · ${calls} araç çağrısı${report ? '' : ' · rapor yok'}` },
+  };
 }
 
 export const resultCapFor = (ctx: number) => Math.round(Math.min(30_000, Math.max(4_000, ctx * 0.25 * 3.5)));
@@ -247,6 +285,7 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
   };
   if (!chat.env) {
     chat.skills = await loadSkills(chat.root);
+    chat.agents = await loadAgents(chat.root);
     const start = await hook('SessionStart', { source: 'startup' }, ['startup']);
     const startContext = start.context.length ? `# Session start context\n${start.context.join('\n\n')}` : '';
     chat.env = [await environment(chat.root, o.shell), skillList(chat.skills), startContext].filter(Boolean).join('\n\n');
@@ -263,25 +302,44 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
     }
     return d;
   };
-  const toolCtx: ToolContext = { chat, shell: o.shell, timeoutSec: o.timeoutSec, signal, resultCap: resultCapFor(o.ctx), permit, setMode: o.setMode, lsp: o.lsp };
+  const toolCtx: ToolContext = {
+    chat, shell: o.shell, timeoutSec: o.timeoutSec, signal, resultCap: resultCapFor(o.ctx), permit, setMode: o.setMode, lsp: o.lsp,
+    subagent: o.agent ? undefined : (type, prompt, description) => runSubagent(o, type, prompt, description),
+  };
 
-  // "/ad argümanlar": kullanıcının çağırdığı skill mesaja gömülür (komutları izin sisteminden geçer).
-  const slash = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(o.userMessage.content.trim());
-  const invoked = slash && (await loadSkills(chat.root)).find(s => s.user && s.name === slash[1]);
-  if (invoked) {
-    const text = `The user invoked the /${invoked.name} skill. Follow its instructions:\n\n${await skillText(invoked, slash[2]?.trim() ?? '', toolCtx)}`;
-    transcript[transcript.length - 1] = { ...o.userMessage, attached: [text, o.userMessage.attached].filter(Boolean).join('\n\n') };
-    publish();
-  }
+  /** UserPromptSubmit hook'u: engellenirse null; eklediği bağlam mesaja iliştirilir. */
+  const submitted = async (m: Message): Promise<Message | null> => {
+    const r = await hook('UserPromptSubmit', { prompt: m.content });
+    if (r.block || r.stop) {
+      emit({ type: 'error', message: `Mesaj bir hook tarafından engellendi: ${r.block ?? r.stop}` });
+      return null;
+    }
+    return r.context.length ? { ...m, attached: [m.attached, ...r.context].filter(Boolean).join('\n\n') } : m;
+  };
+  /** Çalışırken yazılan mesajları ekler; eklendiyse true. */
+  const takeQueued = async () => {
+    let added = false;
+    for (const q of o.drain?.() ?? []) {
+      const m = await submitted(q);
+      if (!m) continue;
+      if (m.id) chat.checkpoints.push({ messageId: m.id, files: new Map() });
+      push(m);
+      added = true;
+    }
+    return added;
+  };
 
-  const submit = await hook('UserPromptSubmit', { prompt: o.userMessage.content });
-  if (submit.block || submit.stop) {
-    emit({ type: 'error', message: `Mesaj bir hook tarafından engellendi: ${submit.block ?? submit.stop}` });
-    return [...o.transcript];
-  }
-  if (submit.context.length) {
-    const last = transcript[transcript.length - 1];
-    transcript[transcript.length - 1] = { ...last, attached: [last.attached, ...submit.context].filter(Boolean).join('\n\n') };
+  if (!o.agent) {
+    // "/ad argümanlar": kullanıcının çağırdığı skill mesaja gömülür (komutları izin sisteminden geçer).
+    const slash = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(o.userMessage.content.trim());
+    const invoked = slash && (await loadSkills(chat.root)).find(s => s.user && s.name === slash[1]);
+    if (invoked) {
+      const text = `The user invoked the /${invoked.name} skill. Follow its instructions:\n\n${await skillText(invoked, slash[2]?.trim() ?? '', toolCtx)}`;
+      transcript[transcript.length - 1] = { ...o.userMessage, attached: [text, o.userMessage.attached].filter(Boolean).join('\n\n') };
+    }
+    const m = await submitted(transcript[transcript.length - 1]);
+    if (!m) return [...o.transcript];
+    transcript[transcript.length - 1] = m;
     publish();
   }
 
@@ -293,13 +351,18 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
   try {
     for (let turn = 1; ; turn++) {
       if (signal.aborted) break;
+      await takeQueued();
       if (turn > o.maxTurns) {
         emit({ type: 'error', message: `Tur sınırına (${o.maxTurns}) ulaşıldı. Devam etmesi için "devam" yaz; sınırı Ayarlar'dan değiştirebilirsin.` });
         break;
       }
       const mode = o.getMode();
-      const tools: ToolDef[] = toolDefs(o.shell, mode, o.timeoutSec, !!chat.skills?.some(s => s.model), !!o.lsp);
-      const system = `${BASE_PROMPT}\n\n${chat.env}${mode === 'plan' ? `\n\n${PLAN_PROMPT}` : ''}`;
+      const a = o.agent;
+      let tools: ToolDef[] = toolDefs(o.shell, a?.readOnly ? 'plan' : mode, o.timeoutSec, !!chat.skills?.some(s => s.model), !!o.lsp, a ? undefined : chat.agents);
+      if (a) tools = tools.filter(t => t.name !== 'exit_plan_mode' && (!a.tools || a.tools.some(n => n === t.name || n === hookToolName(t.name))));
+      const system = a
+        ? `${BASE_PROMPT}\n\n${SUBAGENT_PROMPT}${a.prompt ? `\n\n${a.prompt}` : ''}\n\n${chat.env}`
+        : `${BASE_PROMPT}\n\n${chat.env}${mode === 'plan' ? `\n\n${PLAN_PROMPT}` : ''}`;
       const fixedChars = system.length + JSON.stringify(tools).length;
       await fitContext(transcript, chat, { llm: o.llm, ctx: o.ctx, fixedChars, signal, status: text => emit({ type: 'status', text }) });
       const view = modelView(transcript);
@@ -336,9 +399,10 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
       push({ role: 'assistant', content: res.text, reasoning: res.reasoning || undefined, toolCalls: res.toolCalls.length ? res.toolCalls : undefined });
       streamed = { text: '', reasoning: '' };
       if (!res.toolCalls.length) {
+        if (await takeQueued()) continue; // bitirirken yazılmış mesaj varsa onunla devam
         if (res.finish === 'length') emit({ type: 'error', message: 'Yanıt maks çıktı token sınırında kesildi. Ayarlar\'dan artırabilir ya da "devam" yazabilirsin.' });
         else {
-          const st = await hook('Stop', { stop_hook_active: stopHookActive });
+          const st = await hook(o.agent ? 'SubagentStop' : 'Stop', { stop_hook_active: stopHookActive });
           if (st.block && !st.stop) { // hook bitirmeye izin vermedi: gerekçesiyle devam
             stopHookActive = true;
             push({ role: 'user', content: `Stop hook feedback:\n${st.block}` });
