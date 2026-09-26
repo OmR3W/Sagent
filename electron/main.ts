@@ -11,6 +11,7 @@ import { cleanCompletion, COMPLETE_SYSTEM, EDIT_SYSTEM, editPrompt, FIM_STOP, fi
 import { compactNow, runAgent } from './agent/loop.ts'
 import { closeMcp, syncMcp } from './agent/mcp.ts'
 import { loadHooks, type Hook } from './agent/hooks.ts'
+import { closeLsp, lspAccess, lspServers, lspStatus, lspSync, setDiagnosticsListener } from './agent/lsp.ts'
 import { loadSkills } from './agent/skills.ts'
 import { decode, encode, isBinary, isInside, killAllBackground, newChat, resolveShell, rewind, toPosix, type ChatState } from './agent/tools.ts'
 import { killTerminals, registerIde } from './ide.ts'
@@ -269,6 +270,7 @@ app.on('before-quit', () => {
   killAllBackground()
   killTerminals()
   closeMcp()
+  closeLsp()
 })
 
 // ---------- Ajan ----------
@@ -457,6 +459,7 @@ ipcMain.handle('agent-run', async (e, { chatId, root, messages, userMessage }: {
       describeError,
       hooks,
       sessionId: chatId,
+      lsp: settings.lsp === false ? undefined : lspAccess(root, lspServers(settings.lspServers).servers, (settings.lspWaitSec || 10) * 1000),
     })
     return { messages: result }
   } catch (err) {
@@ -567,6 +570,7 @@ ipcMain.handle('set-setting', (_e, key: string, value: unknown) => {
     const k = key as keyof SagentSettings
     if ((k === 'contextLength' || k === 'gpuOffload') && settings[k] !== value) localModelDirty = true
     if (k === 'localPort' || k === 'apiProvider') lmsClientInstance = null // yeni adresle yeniden bağlan
+    if ((k === 'lsp' || k === 'lspServers') && settings[k] !== value) closeLsp() // yeni yapılandırmayla yeniden başlasın
     ;(settings as unknown as Record<string, unknown>)[k] = value
     saveSettings()
   }
@@ -636,6 +640,14 @@ ipcMain.handle('write-file', async (_e, file: string, content: string) => {
 })
 
 registerIde(() => resolveShell(settings.shell))
+
+// ---------- Dil sunucuları (LSP) ----------
+
+setDiagnosticsListener((file, diags) => { if (mainWindow && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.send('lsp-diagnostics', file, diags) })
+ipcMain.on('lsp-sync', (_e, root: string | null, file: string, text: string | null) => {
+  if (root && settings.lsp !== false) lspSync(root, file, text, lspServers(settings.lspServers).servers).catch(() => {})
+})
+ipcMain.handle('lsp-status', () => lspStatus(lspServers(settings.lspServers)))
 
 // ---------- Oturumlar ----------
 

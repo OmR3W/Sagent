@@ -10,6 +10,55 @@ interface SettingsModalProps {
   root: string | null;
 }
 
+const LSP_EXAMPLE = `{
+  "lua": { "command": "lua-language-server", "extensionToLanguage": { ".lua": "lua" } },
+  "clangd": { "disabled": true }
+}`;
+
+interface LspStatus { error?: string; servers: { name: string; command: string; found: boolean; install?: string; error?: string }[] }
+
+/** Ayarlar → LSP: aç/kapa, PATH'te bulunan sunucular ve ek yapılandırma (Claude Code .lsp.json biçimi). */
+const LspSettings: React.FC<Pick<SettingsModalProps, 'settings' | 'onUpdate'>> = ({ settings, onUpdate }) => {
+  const [status, setStatus] = useState<LspStatus | null>(null);
+  const [config, setConfig] = useState(settings.lspServers ?? '');
+  useEffect(() => { window.sagentAPI.lspStatus().then(setStatus); }, [settings.lspServers]);
+  return (
+    <>
+      <div className="settings-checkbox-group">
+        <label>
+          <input type="checkbox" checked={settings.lsp ?? true} onChange={(e) => onUpdate('lsp', e.target.checked)} />
+          Dil sunucularını kullan (editörde hatalar; ajan düzenlediği dosyanın hatalarını görür ve kodda gezinir)
+        </label>
+      </div>
+      {status?.servers.map(s => (
+        <div key={s.name} className="lsp-row">
+          <div className="mcp-head">
+            <span className={`tool-dot tool-dot--${s.error ? 'error' : s.found ? 'ok' : 'running'}`}>{s.found ? '●' : '○'}</span>
+            <strong>{s.name}</strong>
+            <code className="mcp-state">{s.command}</code>
+            <span className="mcp-state">{s.error ? 'başlatılamadı' : s.found ? 'kurulu' : s.install ? `yok — ${s.install}` : 'PATH\'te yok'}</span>
+          </div>
+          {s.error && <pre className="mcp-error">{s.error}</pre>}
+        </div>
+      ))}
+      <span className="settings-hint">Aynı dosya türüne birden çok sunucu varsa sırayla denenir; ilk çalışan kullanılır.</span>
+      <div className="settings-group" style={{ marginTop: 12 }}>
+        <label>Ek sunucular (JSON)</label>
+        <textarea
+          className="settings-input mcp-config"
+          value={config}
+          onChange={e => setConfig(e.target.value)}
+          onBlur={() => { if (config !== (settings.lspServers ?? '')) onUpdate('lspServers', config); }}
+          placeholder={LSP_EXAMPLE}
+          spellCheck={false}
+        />
+        {status?.error && <span className="settings-hint mcp-error">{status.error}</span>}
+        <span className="settings-hint">Claude Code'un .lsp.json biçimi; aynı ad varsayılanı ezer, "disabled": true kapatır. Kurulum PATH'e yeni bir klasör eklediyse uygulamayı yeniden başlat.</span>
+      </div>
+    </>
+  );
+};
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate, onClose, root }) => {
   const [localModels, setLocalModels] = useState<{ id: string }[]>([]);
   const [modelMaxCtx, setModelMaxCtx] = useState(0);
@@ -27,7 +76,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
     window.sagentAPI.getModelMaxContext(settings.apiModel).then(setModelMaxCtx).catch(() => setModelMaxCtx(0));
   }, [settings.apiProvider, settings.apiModel]);
 
-  const numberInput = (key: 'maxOutputTokens' | 'maxAgentTurns' | 'commandTimeoutSec', fallback: number, min: number) => (
+  const numberInput = (key: 'maxOutputTokens' | 'maxAgentTurns' | 'commandTimeoutSec' | 'lspWaitSec', fallback: number, min: number) => (
     <input
       type="number"
       min={min}
@@ -292,6 +341,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
             Küçük bir kod modeli (ör. qwen2.5-coder 1.5B/7B) öneriyi çok hızlandırır; ajan modeliyle birlikte VRAM'e sığacak boyutta seç.
             Yerel sağlayıcıda FIM (fill-in-the-middle) destekleyen bir model gerekir. Ctrl+K satır içi düzenleme ajan modelini kullanır.
           </span>
+        </div>
+
+        <h4 className="settings-section-title">Dil sunucuları (LSP)</h4>
+        <LspSettings settings={settings} onUpdate={onUpdate} />
+        <div className="settings-group">
+          <label>Düzenlemeden sonra tanı bekleme (saniye)</label>
+          {numberInput('lspWaitSec', 10, 1)}
+          <span className="settings-hint">Büyük projede sunucunun ilk analizi uzun sürebilir; tanılar gelmeden süre dolarsa ajan onları görmeden devam eder.</span>
         </div>
 
         <h4 className="settings-section-title">MCP sunucuları</h4>

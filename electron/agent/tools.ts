@@ -10,6 +10,7 @@ import type { ToolDef } from './llm.ts';
 import { splitLeadingCd, andToPowerShell } from '../shell.ts';
 import { mcpTool, mcpToolDefs } from './mcp.ts';
 import { skillPrompt, type Skill } from './skills.ts';
+import type { LspAccess } from './lsp.ts';
 
 export type Shell = 'bash' | 'powershell';
 
@@ -55,6 +56,8 @@ export interface ToolContext {
   resultCap: number;
   permit: (ask: PermAsk) => Promise<PermissionDecision>;
   setMode: (m: PermissionMode) => void;
+  /** Dil sunucuları: düzenleme sonrası tanılar ve `lsp` aracı. Yoksa kapalı. */
+  lsp?: LspAccess;
 }
 
 export interface ToolResult {
@@ -391,8 +394,9 @@ const TOOLS: Record<string, Tool> = {
       const from = Math.max(1, result.startLine - 3);
       const snippet = numbered(lines.slice(from - 1, result.startLine - 1 + result.added.length + 3), from);
       const count = result.count > 1 ? ` (${result.count} occurrences)` : '';
+      const diags = await ctx.lsp?.diagnose(abs, result.text, ctx.signal) ?? '';
       return {
-        content: `Edited ${rel}${count}. Snippet of the result:\n${clipMiddle(snippet, ctx.resultCap)}`,
+        content: `Edited ${rel}${count}. Snippet of the result:\n${clipMiddle(snippet, ctx.resultCap)}${diags && `\n\n${diags}`}`,
         meta: { summary: `+${result.added.length} -${result.removed.length} satır${result.count > 1 ? `, ${result.count} yer` : ''}`, diff },
       };
     },
@@ -427,7 +431,30 @@ const TOOLS: Record<string, Tool> = {
       checkpoint(ctx, abs, before);
       await writeTracked(ctx, abs, encode(content, old?.enc ?? 'utf8'));
       const n = content.split('\n').length;
-      return { content: `${st ? 'Overwrote' : 'Created'} ${rel} (${n} lines).`, meta: { summary: `${n} satır ${st ? 'yazıldı' : 'oluşturuldu'}` } };
+      const diags = await ctx.lsp?.diagnose(abs, content, ctx.signal) ?? '';
+      return { content: `${st ? 'Overwrote' : 'Created'} ${rel} (${n} lines).${diags && `\n\n${diags}`}`, meta: { summary: `${n} satır ${st ? 'yazıldı' : 'oluşturuldu'}` } };
+    },
+  },
+
+  lsp: {
+    def: {
+      name: 'lsp',
+      description: 'Ask the language server about code: definition (where a symbol is defined), references (every place it is used), hover (its type and docs), document_symbols (outline of a file) or workspace_symbols (find a class/function by name across the project). More precise than grep for navigating code. For definition/references/hover give the line number and the symbol name exactly as written on that line.',
+      parameters: obj({
+        operation: { type: 'string', enum: ['definition', 'references', 'hover', 'document_symbols', 'workspace_symbols'] },
+        path: str('File path. For workspace_symbols, any file of that language (it selects the language server).'),
+        line: int('1-based line number of the symbol (definition, references, hover)'),
+        symbol: str('The symbol name on that line (definition, references, hover), or the search text for workspace_symbols'),
+      }, ['operation', 'path']),
+    },
+    async run(a, ctx) {
+      if (!ctx.lsp) return err('Language servers are turned off.');
+      const abs = resolvePath(ctx, a.path);
+      if (!fsSync.existsSync(abs)) return err(`File not found: ${a.path}`, 'Bulunamadı');
+      const blocked = await allowRead(ctx, abs);
+      if (blocked) return blocked;
+      const r = await ctx.lsp.query(String(a.operation), abs, Number(a.line) || 0, String(a.symbol ?? '').trim(), ctx.signal);
+      return { content: clipMiddle(r.text, ctx.resultCap), meta: { isError: r.isError || undefined, summary: r.summary } };
     },
   },
 
@@ -778,10 +805,10 @@ export async function skillText(s: Skill, args: string, ctx: ToolContext): Promi
   return text.replace(SKILL_CMD, (_, pre) => pre + outputs[i++]);
 }
 
-export function toolDefs(shell: Shell, mode: PermissionMode, timeoutSec: number, skills = false): ToolDef[] {
+export function toolDefs(shell: Shell, mode: PermissionMode, timeoutSec: number, skills = false, lsp = false): ToolDef[] {
   return [
     ...Object.values(TOOLS)
-      .filter(t => (mode === 'plan' ? !t.mutating : t.def.name !== 'exit_plan_mode') && (skills || t.def.name !== 'skill'))
+      .filter(t => (mode === 'plan' ? !t.mutating : t.def.name !== 'exit_plan_mode') && (skills || t.def.name !== 'skill') && (lsp || t.def.name !== 'lsp'))
       .map(t => t.def.name !== 'bash' ? t.def : {
         ...t.def,
         description: t.def.description.replace('{shell}', shellLabel(shell)),

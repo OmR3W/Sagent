@@ -31,6 +31,10 @@ const TRACK_GRACE_MS = 3000;
 const modelOf = (p: string) => monaco.editor.getModel(monaco.Uri.file(p));
 const lineRange = (m: monaco.editor.ITextModel, start: number, end: number) => new monaco.Range(start, 1, end, m.getLineMaxColumn(end));
 const TRACK = { description: 'sagent-inline-edit', stickiness: monaco.editor.TrackedRangeStickiness.AlwaysGrowsWhenTypingAtEdges };
+/** LSP önem derecesi (1 hata … 4 ipucu) → Monaco MarkerSeverity. */
+const SEVERITY = [8, 8, 4, 2, 1];
+interface LspDiag { range: { start: { line: number; character: number }; end: { line: number; character: number } }; severity?: number; message: string; source?: string; code?: string | number }
+let tsSyntaxOff = false;
 
 /** Diskteki yeni içeriği sadece değişen aralığı değiştirerek uygular: imleç ve kaydırma yerinde kalır, Ctrl+Z çalışır. */
 function applyDiskText(m: monaco.editor.ITextModel, text: string) {
@@ -391,6 +395,14 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
         },
         disposeInlineCompletions() {},
       }),
+      // LSP: açık dosyaların metni (kaydedilmemiş hali de) dil sunucusuna gider; tanılar 'lsp-diagnostics' ile döner.
+      monaco.editor.onDidCreateModel(m => {
+        const sync = (text: string | null) => window.sagentAPI.lspSync(cb.current.root, m.uri.fsPath, text);
+        let t: ReturnType<typeof setTimeout> | undefined;
+        sync(m.getValue());
+        const sub = m.onDidChangeContent(() => { clearTimeout(t); t = setTimeout(() => sync(m.getValue()), 300); });
+        m.onWillDispose(() => { clearTimeout(t); sub.dispose(); sync(null); });
+      }),
     ];
     return () => {
       clearTimeout(redraw);
@@ -401,6 +413,24 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
       editor.current = null;
     };
   }, []);
+
+  useEffect(() => window.sagentAPI.on('lsp-diagnostics', (file: string, diags: LspDiag[]) => {
+    const m = modelOf(file);
+    if (!m) return;
+    // Proje farkındalıklı sunucu geldi: Monaco'nun kendi sözdizimi uyarıları aynı hatayı ikinci kez göstermesin.
+    if (!tsSyntaxOff && /^(typescript|javascript)$/.test(m.getLanguageId())) {
+      tsSyntaxOff = true;
+      for (const d of [monaco.typescript.typescriptDefaults, monaco.typescript.javascriptDefaults]) d.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: true });
+    }
+    monaco.editor.setModelMarkers(m, 'lsp', diags.map(d => ({
+      severity: SEVERITY[d.severity ?? 1] ?? 8,
+      message: d.message,
+      source: d.source,
+      code: d.code === undefined ? undefined : String(d.code),
+      startLineNumber: d.range.start.line + 1, startColumn: d.range.start.character + 1,
+      endLineNumber: d.range.end.line + 1, endColumn: d.range.end.character + 1,
+    })));
+  }), []);
 
   // Ajan ya da başka bir program açık dosyayı değiştirdi: kaydedilmemiş değişiklik yoksa yeniden yükle.
   useEffect(() => window.sagentAPI.on('fs-changed', async (paths: string[]) => {

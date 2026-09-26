@@ -10,6 +10,7 @@ import { autoAllowed, cutIndex, modelView } from './loop.ts';
 import { loadSkills, parseFrontmatter, skillList, skillPrompt } from './skills.ts';
 import { cleanCompletion, fimPrompt, stripFence } from './assist.ts';
 import { hookToolName, interpret, loadHooks, matches, runHooks, type HookOutcome } from './hooks.ts';
+import { closeLsp, lspAccess, lspServers, lspStatus } from './lsp.ts';
 
 // applyEdit
 const ok = (r: ReturnType<typeof applyEdit>) => { assert.ok(!('error' in r), JSON.stringify(r)); return r as Exclude<typeof r, { error: string }>; };
@@ -185,5 +186,64 @@ assert.equal((await loadHooks(hp, path.join(hp, 'nohome'))).hooks.length, 0, 'di
 fs.writeFileSync(path.join(hp, '.claude', 'settings.local.json'), '{bozuk');
 assert.equal((await loadHooks(hp, path.join(hp, 'nohome'))).errors.length, 1, 'bozuk JSON bildirilir');
 fs.rmSync(hp, { recursive: true });
+
+// LSP: sahte sunucuyla çerçeveleme, didOpen/didChange, iki aşamalı tanı yayını, sunucudan istek ve sorgular
+const FAKE_LSP = String.raw`let buf = Buffer.alloc(0), config = null;
+const FAIL = process.argv.includes('--fail'), PULL = process.argv.includes('--pull'), texts = {};
+const diagsOf = text => text.split('\n').flatMap((l, line) => l.includes('bad') ? [{ range: rng(line, l.indexOf('bad')), severity: 1, message: 'bad thing\n  details', source: 'fake', code: 7 }] : []);
+const send = m => { const b = Buffer.from(JSON.stringify({ jsonrpc: '2.0', ...m })); process.stdout.write('Content-Length: ' + b.length + '\r\n\r\n'); process.stdout.write(b); };
+const rng = (line, c) => ({ start: { line, character: c }, end: { line, character: c + 3 } });
+process.stdin.on('data', d => {
+  buf = Buffer.concat([buf, d]);
+  for (;;) {
+    const i = buf.indexOf('\r\n\r\n'); if (i < 0) return;
+    const n = +/Content-Length: (\d+)/.exec(buf.subarray(0, i).toString())[1];
+    if (buf.length < i + 4 + n) return;
+    const m = JSON.parse(buf.subarray(i + 4, i + 4 + n).toString()); buf = buf.subarray(i + 4 + n);
+    if (m.id === 'cfg') config = m.result;
+    else if (m.method === 'initialize' && FAIL) send({ id: m.id, error: { code: -32603, message: 'no runtime' } });
+    else if (m.method === 'initialize') { send({ id: 'cfg', method: 'workspace/configuration', params: { items: [{ section: 'fake.opt' }] } }); send({ id: m.id, result: { capabilities: PULL ? { diagnosticProvider: {} } : {} } }); }
+    else if (m.method === 'textDocument/didOpen' || m.method === 'textDocument/didChange') {
+      const uri = m.params.textDocument.uri, text = m.params.textDocument.text ?? m.params.contentChanges[0].text;
+      texts[uri] = text;
+      if (PULL) continue;
+      send({ method: 'textDocument/publishDiagnostics', params: { uri, diagnostics: [] } });
+      setTimeout(() => send({ method: 'textDocument/publishDiagnostics', params: { uri, diagnostics: diagsOf(text) } }), 200);
+    }
+    else if (m.method === 'textDocument/diagnostic') send({ id: m.id, result: { kind: 'full', items: diagsOf(texts[m.params.textDocument.uri]) } });
+    else if (m.method === 'textDocument/hover') send({ id: m.id, result: { contents: { kind: 'markdown', value: 'pos ' + m.params.position.line + ':' + m.params.position.character + ' cfg ' + JSON.stringify(config) } } });
+    else if (m.method === 'textDocument/definition') send({ id: m.id, result: [{ targetUri: m.params.textDocument.uri, targetRange: rng(0, 0), targetSelectionRange: rng(0, 9) }] });
+    else if (m.method === 'textDocument/documentSymbol') send({ id: m.id, result: [{ name: 'foo', kind: 12, range: rng(0, 0), selectionRange: rng(0, 9), children: [{ name: 'x', kind: 13, range: rng(1, 6), selectionRange: rng(1, 6) }] }] });
+    else if (m.id !== undefined && m.method) send({ id: m.id, result: null });
+  }
+});`;
+const lp = fs.mkdtempSync(path.join(os.tmpdir(), 'sagent-lsp-'));
+fs.writeFileSync(path.join(lp, 'server.js'), FAKE_LSP);
+const lspCfg = lspServers(JSON.stringify({
+  broken: { command: process.execPath, args: [path.join(lp, 'server.js'), '--fail'], extensionToLanguage: { '.fk': 'fake' } },
+  fake: { command: process.execPath, args: [path.join(lp, 'server.js')], extensionToLanguage: { '.fk': 'fake' }, settings: { fake: { opt: 42 } } },
+  pull: { command: process.execPath, args: [path.join(lp, 'server.js'), '--pull'], extensionToLanguage: { '.fp': 'fp' } },
+  missing: { command: 'sagent-olmayan-sunucu', extensionToLanguage: { '.zz': 'zz' } },
+  typescript: { disabled: true },
+}));
+assert.ok(!lspCfg.error && !lspCfg.servers.typescript && lspCfg.servers.python, 'ekleme, ezme, kapatma');
+assert.match(lspServers('{"x":{"command":"y"}}').error!, /extensionToLanguage/);
+const lsp = lspAccess(lp, lspCfg.servers, 5000)!;
+const src = path.join(lp, 'a.fk');
+fs.writeFileSync(src, 'function foo() {\n  let x = bad;\n}\n');
+assert.match(await lsp.diagnose(src, fs.readFileSync(src, 'utf8'), sig), /a\.fk \(1 error, 0 warnings\):\n {2}2:11 error: bad thing details \[fake 7\]/, 'ilk (boş) yayından sonra gelen tanılar beklenir');
+assert.match(lspStatus(lspCfg).servers.find(s => s.name === 'broken')!.error!, /no runtime/, 'başlatılamayan sunucu atlanır, sıradaki kullanılır');
+assert.match(await lsp.diagnose(path.join(lp, 'c.fp'), 'x = bad\n', sig), /c\.fp \(1 error/, 'pull tanıları');
+assert.equal((await lsp.query('hover', src, 2, 'x', sig)).text, 'pos 1:6 cfg [42]', 'satır+sembol → konum; workspace/configuration');
+assert.equal((await lsp.query('hover', src, 1, 'x', sig)).text, 'pos 1:6 cfg [42]', 'kaymış satır ±3 içinde bulunur');
+assert.equal((await lsp.query('definition', src, 2, 'x', sig)).text, 'a.fk:1:10  function foo() {');
+assert.equal((await lsp.query('document_symbols', src, 0, '', sig)).text, 'function foo (line 1)\n  variable x (line 2)');
+assert.match((await lsp.query('hover', src, 2, 'yok', sig)).text, /not found on line 2/);
+fs.writeFileSync(path.join(lp, 'b.zz'), '');
+assert.match((await lsp.query('hover', path.join(lp, 'b.zz'), 1, '', sig)).text, /No language server for \.zz files is installed \(sagent-olmayan-sunucu/);
+assert.equal(await lsp.diagnose(src, 'function foo() {}\n', sig), '', 'temiz dosya: boş');
+closeLsp();
+await new Promise(res => setTimeout(res, 500)); // Windows: sunucu kapanmadan klasör silinemez
+fs.rmSync(lp, { recursive: true, force: true, maxRetries: 5 });
 
 console.log('agent.check: tamam');

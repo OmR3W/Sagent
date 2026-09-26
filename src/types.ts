@@ -30,6 +30,12 @@ export interface SagentSettings {
   autocomplete?: boolean;
   /** Tamamlama modeli; boş = sohbet modeli. */
   autocompleteModel?: string;
+  /** Dil sunucuları: editörde hatalar, ajana düzenleme sonrası tanılar ve `lsp` aracı. */
+  lsp?: boolean;
+  /** Ek/değiştirilen sunucular, Claude Code .lsp.json biçiminde JSON metni. */
+  lspServers?: string;
+  /** Düzenlemeden sonra tanılar için en fazla bekleme (saniye). */
+  lspWaitSec?: number;
 }
 
 export interface McpServerStatus {
@@ -65,8 +71,12 @@ export const DEFAULT_SETTINGS: SagentSettings = {
   permissionMode: 'default',
   shell: 'auto',
   mcpApproved: [],
+  hooksApproved: [],
   autocomplete: true,
   autocompleteModel: '',
+  lsp: true,
+  lspServers: '',
+  lspWaitSec: 10,
 };
 
 export interface ToolCall {

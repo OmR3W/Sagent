@@ -7,6 +7,7 @@ import type { AgentEvent, Message, PermissionDecision, PermissionMode, Permissio
 import { chat as llmChat, type LlmConfig, type ToolDef } from './llm.ts';
 import { loadSkills, skillList } from './skills.ts';
 import { hookToolInput, hookToolName, runHooks, type Hook, type HookEvent } from './hooks.ts';
+import type { LspAccess } from './lsp.ts';
 import { isInside, runTool, shellLabel, skillText, toolDefs, type ChatState, type PermAsk, type Shell, type ToolContext } from './tools.ts';
 
 const execFileAsync = promisify(execFile);
@@ -227,6 +228,7 @@ export interface RunOptions {
   /** Onaylanmış hook'lar (proje hook'ları onaysızsa çıkarılmış). */
   hooks: Hook[];
   sessionId: string;
+  lsp?: LspAccess;
 }
 
 export const resultCapFor = (ctx: number) => Math.round(Math.min(30_000, Math.max(4_000, ctx * 0.25 * 3.5)));
@@ -261,7 +263,7 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
     }
     return d;
   };
-  const toolCtx: ToolContext = { chat, shell: o.shell, timeoutSec: o.timeoutSec, signal, resultCap: resultCapFor(o.ctx), permit, setMode: o.setMode };
+  const toolCtx: ToolContext = { chat, shell: o.shell, timeoutSec: o.timeoutSec, signal, resultCap: resultCapFor(o.ctx), permit, setMode: o.setMode, lsp: o.lsp };
 
   // "/ad argümanlar": kullanıcının çağırdığı skill mesaja gömülür (komutları izin sisteminden geçer).
   const slash = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(o.userMessage.content.trim());
@@ -296,7 +298,7 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
         break;
       }
       const mode = o.getMode();
-      const tools: ToolDef[] = toolDefs(o.shell, mode, o.timeoutSec, !!chat.skills?.some(s => s.model));
+      const tools: ToolDef[] = toolDefs(o.shell, mode, o.timeoutSec, !!chat.skills?.some(s => s.model), !!o.lsp);
       const system = `${BASE_PROMPT}\n\n${chat.env}${mode === 'plan' ? `\n\n${PLAN_PROMPT}` : ''}`;
       const fixedChars = system.length + JSON.stringify(tools).length;
       await fitContext(transcript, chat, { llm: o.llm, ctx: o.ctx, fixedChars, signal, status: text => emit({ type: 'status', text }) });

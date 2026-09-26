@@ -26,13 +26,15 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   inlineEdit: (req) => ipcRenderer.invoke('inline-edit', req),
   inlineEditStop: () => ipcRenderer.send('inline-edit-stop'),
   watchRoot: (root) => ipcRenderer.invoke('watch-root', root),
+  lspSync: (root, path, text) => ipcRenderer.send('lsp-sync', root, path, text),
+  lspStatus: () => ipcRenderer.invoke('lsp-status'),
   ptyCreate: (cwd, cols, rows) => ipcRenderer.invoke('pty-create', cwd, cols, rows),
   ptyWrite: (id, data) => ipcRenderer.send('pty-write', id, data),
   ptyResize: (id, cols, rows) => ipcRenderer.send('pty-resize', id, cols, rows),
   ptyKill: (id) => ipcRenderer.send('pty-kill', id),
-  /** pty-data / pty-exit / fs-changed dinler; dinlemeyi bırakan fonksiyonu döndürür. */
+  /** pty-data / pty-exit / fs-changed / lsp-diagnostics dinler; dinlemeyi bırakan fonksiyonu döndürür. */
   on: (channel, callback) => {
-    if (!['pty-data', 'pty-exit', 'fs-changed'].includes(channel)) throw new Error(`Bilinmeyen kanal: ${channel}`);
+    if (!['pty-data', 'pty-exit', 'fs-changed', 'lsp-diagnostics'].includes(channel)) throw new Error(`Bilinmeyen kanal: ${channel}`);
     const listener = (_event, ...args) => callback(...args);
     ipcRenderer.on(channel, listener);
     return () => ipcRenderer.removeListener(channel, listener);
