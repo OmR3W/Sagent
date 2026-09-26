@@ -7,6 +7,7 @@ import { applyEdit, bashKey, htmlToText, listProjectFiles, newChat, parseDuckDuc
 import fs from 'node:fs';
 import os from 'node:os';
 import { autoAllowed, cutIndex, modelView } from './loop.ts';
+import { loadSkills, parseFrontmatter, skillList, skillPrompt } from './skills.ts';
 
 // applyEdit
 const ok = (r: ReturnType<typeof applyEdit>) => { assert.ok(!('error' in r), JSON.stringify(r)); return r as Exclude<typeof r, { error: string }>; };
@@ -103,5 +104,26 @@ for (const [p, c] of Object.entries({ '.gitignore': 'dist\n', 'dist/x.js': '', '
 }
 assert.deepEqual((await listProjectFiles(proj)).sort(), ['.gitignore', 'a.ts', 'sub/.gitignore', 'sub/src/target.rs', 'target/keep.txt']);
 fs.rmSync(proj, { recursive: true });
+
+// Skill'ler: ön bilgi, keşif, argüman yerleştirme
+assert.deepEqual(parseFrontmatter('---\r\nname: rev\r\ndescription: >\r\n  Reviews code.\r\n  Use on PRs.\r\nbody-less: "q: x"\r\n---\r\nGövde').data, { name: 'rev', description: 'Reviews code. Use on PRs.', 'body-less': 'q: x' });
+assert.equal(parseFrontmatter('düz metin').body, 'düz metin');
+const sp = fs.mkdtempSync(path.join(os.tmpdir(), 'sagent-sk-'));
+for (const [p, c] of Object.entries({
+  '.claude/skills/zz-rev/SKILL.md': '---\ndescription: Review $ARGUMENTS\n---\nReview $ARGUMENTS[1] in ${CLAUDE_SKILL_DIR}',
+  '.claude/skills/zz-hidden/SKILL.md': '---\nname: zz-hidden\ndescription: x\ndisable-model-invocation: true\n---\nX',
+  '.claude/commands/zz-fix.md': '# Fix the bug\nSteps',
+  '.claude/commands/zz-rev.md': 'skill aynı adlı komutu gölgeler',
+})) {
+  fs.mkdirSync(path.dirname(path.join(sp, p)), { recursive: true });
+  fs.writeFileSync(path.join(sp, p), c);
+}
+const sk = (await loadSkills(sp)).filter(s => s.file.startsWith(sp));
+assert.deepEqual(sk.map(s => [s.name, s.description, s.model]), [['zz-fix', 'Fix the bug', true], ['zz-hidden', 'x', false], ['zz-rev', 'Review $ARGUMENTS', true]]);
+assert.doesNotMatch(skillList(sk), /zz-hidden/, 'disable-model-invocation listede yok');
+const rev = sk.find(s => s.name === 'zz-rev')!;
+assert.equal(await skillPrompt(rev, 'a "b c"'), `Base directory for this skill: ${path.dirname(rev.file)}\n\nReview b c in ${path.dirname(rev.file)}`);
+assert.match(await skillPrompt(sk[0], 'x$&y'), /Steps\n\nARGUMENTS: x\$&y$/, 'yer tutucu yoksa sona eklenir, $& bozulmaz');
+fs.rmSync(sp, { recursive: true });
 
 console.log('agent.check: tamam');

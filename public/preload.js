@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   readFile: (path) => ipcRenderer.invoke('read-file', path),
   writeFile: (path, content) => ipcRenderer.invoke('write-file', path, content),
   listFiles: (root) => ipcRenderer.invoke('list-files', root),
+  listSkills: (root) => ipcRenderer.invoke('list-skills', root),
   watchRoot: (root) => ipcRenderer.invoke('watch-root', root),
   ptyCreate: (cwd, cols, rows) => ipcRenderer.invoke('pty-create', cwd, cols, rows),
   ptyWrite: (id, data) => ipcRenderer.send('pty-write', id, data),

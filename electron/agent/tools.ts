@@ -9,6 +9,7 @@ import type { PermissionDecision, PermissionMode, PermissionRequest, Todo, ToolC
 import type { ToolDef } from './llm.ts';
 import { splitLeadingCd, andToPowerShell } from '../shell.ts';
 import { mcpTool, mcpToolDefs } from './mcp.ts';
+import { skillPrompt, type Skill } from './skills.ts';
 
 export type Shell = 'bash' | 'powershell';
 
@@ -25,6 +26,8 @@ export interface ChatState {
   todos: Todo[];
   /** Sistem prompt'unun sohbet boyunca sabit kalan kısmı (KV önbelleği bozulmasın). */
   env?: string;
+  /** Sohbet başında bulunan skill'ler (env ile birlikte sabit kalır). */
+  skills?: Skill[];
   /** Token başına karakter; sunucunun bildirdiği prompt token sayısıyla kalibre edilir. */
   cpt: number;
 }
@@ -674,6 +677,21 @@ const TOOLS: Record<string, Tool> = {
     },
   },
 
+  skill: {
+    def: {
+      name: 'skill',
+      description: 'Load a skill listed under "# Skills" in the system prompt and get its instructions. Call it as soon as a skill matches the task, then follow the instructions it returns.',
+      parameters: obj({ name: str('Skill name'), arguments: str('Arguments for the skill, if any') }, ['name']),
+    },
+    async run(a, ctx) {
+      const name = String(a.name).replace(/^\//, '');
+      const skills = ctx.chat.skills?.filter(s => s.model) ?? [];
+      const s = skills.find(s => s.name === name);
+      if (!s) return err(`Unknown skill "${name}". Available skills: ${skills.map(s => s.name).join(', ') || 'none'}`);
+      return { content: await skillPrompt(s, String(a.arguments ?? '').trim()), meta: { summary: s.name } };
+    },
+  },
+
   exit_plan_mode: {
     def: {
       name: 'exit_plan_mode',
@@ -746,10 +764,10 @@ export function bashKey(command: string): string | null {
   return t.slice(0, n).join(' ');
 }
 
-export function toolDefs(shell: Shell, mode: PermissionMode, timeoutSec: number): ToolDef[] {
+export function toolDefs(shell: Shell, mode: PermissionMode, timeoutSec: number, skills = false): ToolDef[] {
   return [
     ...Object.values(TOOLS)
-      .filter(t => (mode === 'plan' ? !t.mutating : t.def.name !== 'exit_plan_mode'))
+      .filter(t => (mode === 'plan' ? !t.mutating : t.def.name !== 'exit_plan_mode') && (skills || t.def.name !== 'skill'))
       .map(t => t.def.name !== 'bash' ? t.def : {
         ...t.def,
         description: t.def.description.replace('{shell}', shellLabel(shell)),

@@ -24,6 +24,12 @@ interface ChatInputProps {
   usage: Usage | null;
 }
 
+interface Command { name: string; description: string; hint?: string }
+const BUILTIN: Command[] = [
+  { name: 'clear', description: 'Sohbeti temizle' },
+  { name: 'compact', description: 'Konuşmayı özetle', hint: '[odak]' },
+];
+
 export const ChatInput: React.FC<ChatInputProps> = ({
   input, onInputChange, onSend, onStop, running, isConnected,
   contextFiles, onToggleContextFile, attachedImage, onImageAttach,
@@ -37,6 +43,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const [atQuery, setAtQuery] = useState<string | null>(null); // null = kapalı
   const [atStartIndex, setAtStartIndex] = useState(-1);
   const [selectedIndex, setSelectedIndex] = useState(0);
+  // / ile komut menüsü (yerleşikler + .claude/skills ve .claude/commands)
+  const [slashQuery, setSlashQuery] = useState<string | null>(null);
+  const [skills, setSkills] = useState<Command[]>([]);
 
   // Esc: çalışan ajanı her yerden durdur (menüler kendi Esc'lerini preventDefault ile yutar)
   useEffect(() => {
@@ -58,6 +67,15 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
   const atMatches = useMemo(() => (atQuery === null ? [] : rankFiles(projectFiles, atQuery, 8)), [atQuery, projectFiles]);
 
+  const slashMatches = useMemo(() => {
+    if (slashQuery === null) return [];
+    const q = slashQuery.toLowerCase();
+    return [...BUILTIN, ...skills.filter(s => !BUILTIN.some(b => b.name === s.name))]
+      .filter(c => c.name.toLowerCase().includes(q))
+      .sort((a, b) => Number(!a.name.toLowerCase().startsWith(q)) - Number(!b.name.toLowerCase().startsWith(q)))
+      .slice(0, 8);
+  }, [slashQuery, skills]);
+
   const closeAtMenu = () => {
     setAtQuery(null);
     setAtStartIndex(-1);
@@ -68,6 +86,14 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     const val = e.target.value;
     onInputChange(val);
     const uptoCursor = val.slice(0, e.target.selectionStart ?? val.length);
+    const slash = /^\/(\S*)$/.exec(uptoCursor);
+    if (slash) {
+      if (slashQuery === null) window.sagentAPI.listSkills(root).then(setSkills);
+      closeAtMenu();
+      setSlashQuery(slash[1]);
+      return;
+    }
+    setSlashQuery(null);
     const atIdx = uptoCursor.lastIndexOf('@');
     const between = uptoCursor.slice(atIdx + 1);
     if (atIdx === -1 || /\s/.test(between)) { closeAtMenu(); return; }
@@ -91,12 +117,31 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     });
   };
 
+  const pickCommand = (c: Command) => {
+    const cursor = textareaRef.current?.selectionStart ?? input.length;
+    const head = `/${c.name} `;
+    onInputChange(head + input.slice(cursor).trimStart());
+    setSlashQuery(null);
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+      textareaRef.current?.setSelectionRange(head.length, head.length);
+    });
+  };
+
+  const menuSize = slashMatches.length || (atQuery !== null ? atMatches.length : 0);
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (atQuery !== null && atMatches.length > 0) {
-      if (e.key === 'ArrowDown') { e.preventDefault(); setSelectedIndex(i => (i + 1) % atMatches.length); return; }
-      if (e.key === 'ArrowUp') { e.preventDefault(); setSelectedIndex(i => (i - 1 + atMatches.length) % atMatches.length); return; }
-      if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); pickFile(atMatches[selectedIndex]); return; }
-      if (e.key === 'Escape') { e.preventDefault(); closeAtMenu(); return; }
+    if (menuSize > 0) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); setSelectedIndex(i => (i + 1) % menuSize); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); setSelectedIndex(i => (i - 1 + menuSize) % menuSize); return; }
+      // Tam yazılmış komutta Enter doğrudan gönderir; Tab her zaman tamamlar.
+      const typed = e.key === 'Enter' && slashMatches.some(c => c.name === slashQuery);
+      if ((e.key === 'Enter' || e.key === 'Tab') && !typed) {
+        e.preventDefault();
+        if (slashMatches.length) pickCommand(slashMatches[selectedIndex]); else pickFile(atMatches[selectedIndex]);
+        return;
+      }
+      if (e.key === 'Escape') { e.preventDefault(); closeAtMenu(); setSlashQuery(null); return; }
     }
     if (e.key === 'Tab' && e.shiftKey) { e.preventDefault(); onCycleMode(); return; }
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -147,6 +192,21 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           </div>
         )}
 
+        {slashMatches.length > 0 && (
+          <div className="chat-mention-menu">
+            {slashMatches.map((c, i) => (
+              <div
+                key={c.name}
+                className={`chat-mention-item ${i === selectedIndex ? 'chat-mention-item--active' : ''}`}
+                onMouseDown={e => { e.preventDefault(); pickCommand(c); }}
+                onMouseEnter={() => setSelectedIndex(i)}
+              >
+                /{c.name} <span className="chat-mention-dir">{c.hint ? `${c.hint} · ` : ''}{c.description}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
         <textarea
           ref={textareaRef}
           className="chat-textarea"
@@ -156,7 +216,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           placeholder={
             !isConnected ? 'Model bağlantısı bekleniyor… (Ayarlar\'dan sağlayıcıyı kontrol et)'
             : running ? 'Ajan çalışıyor… Esc ile durdur'
-            : 'Ne yapalım? (@ dosya ekle · /compact · /clear)'
+            : "Ne yapalım? (@ dosya ekle · / komutlar ve skill'ler)"
           }
         />
         <div className="chat-input-actions">

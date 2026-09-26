@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { AgentEvent, Message, PermissionDecision, PermissionMode, PermissionRequest } from '../../src/types.ts';
 import { chat as llmChat, type LlmConfig, type ToolDef } from './llm.ts';
+import { loadSkills, skillList } from './skills.ts';
 import { isInside, runTool, shellLabel, toolDefs, type ChatState, type PermAsk, type Shell, type ToolContext } from './tools.ts';
 
 const execFileAsync = promisify(execFile);
@@ -232,7 +233,10 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
   const publish = () => emit({ type: 'messages', messages: [...transcript] });
   const push = (m: Message) => { transcript.push(m); publish(); };
   if (o.userMessage.id) chat.checkpoints.push({ messageId: o.userMessage.id, files: new Map() });
-  chat.env ??= await environment(chat.root, o.shell);
+  if (!chat.env) {
+    chat.skills = await loadSkills(chat.root);
+    chat.env = [await environment(chat.root, o.shell), skillList(chat.skills)].filter(Boolean).join('\n\n');
+  }
   publish();
 
   const permit = async (ask: PermAsk): Promise<PermissionDecision> => {
@@ -259,7 +263,7 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
         break;
       }
       const mode = o.getMode();
-      const tools: ToolDef[] = toolDefs(o.shell, mode, o.timeoutSec);
+      const tools: ToolDef[] = toolDefs(o.shell, mode, o.timeoutSec, !!chat.skills?.some(s => s.model));
       const system = `${BASE_PROMPT}\n\n${chat.env}${mode === 'plan' ? `\n\n${PLAN_PROMPT}` : ''}`;
       const fixedChars = system.length + JSON.stringify(tools).length;
       await fitContext(transcript, chat, { llm: o.llm, ctx: o.ctx, fixedChars, signal, status: text => emit({ type: 'status', text }) });
