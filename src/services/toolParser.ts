@@ -87,11 +87,6 @@ const TOOL_DEFS: ToolDef[] = [
     extract: m => ({ url: m[1] }),
   },
   {
-    type: 'lsp_check',
-    regex: /<lsp_check>(?:([\s\S]*?)<\/lsp_check>|(?:\s*\/?>))/g,
-    extract: m => ({ file: (m[1] || '').trim() }),
-  },
-  {
     type: 'build_rag',
     regex: /<build_rag>(?:([\s\S]*?)<\/build_rag>|(?:\s*\/?>))/g,
     extract: m => ({ dir: (m[1] || '').trim() }),
@@ -148,9 +143,43 @@ const TOOL_DEFS: ToolDef[] = [
   },
 ];
 
+// Gövde taşıyan yapılar: içlerindeki tag'ler araç çağrısı değil, dosyaya yazılacak veridir.
+const FENCE_OR_BODY = /```[^\n]*\n[\s\S]*?```|<replace file="[^"]+">[\s\S]*?<\/replace>|<append_file\s+file="[^"]+">[\s\S]*?<\/append_file>/g;
+const BODY_ONLY = /<replace file="[^"]+">[\s\S]*?<\/replace>|<append_file\s+file="[^"]+">[\s\S]*?<\/append_file>/g;
+const BODY_TOOLS = new Set(['replace', 'append_file']);
+
+/** replace/append bloklarını araç olarak ekler; onları ve <save_file>'a giden kod bloklarını `regions`a yazar.
+ * Diğer kod blokları maskelenmez (modeller araçları sık sık ```xml içine sarar), ama içlerindeki replace/append bulunur. */
+function extractBodies(content: string, offset: number, re: RegExp, tools: ToolMatch[], regions: [number, number][]) {
+  re = new RegExp(re.source, 'g');
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(content))) {
+    const start = offset + m.index;
+    const text = m[0];
+    if (text.startsWith('```')) {
+      if (/^\s*<save_file[\s>]/.test(content.slice(m.index + text.length))) {
+        regions.push([start, start + text.length]);
+      } else {
+        const innerStart = text.indexOf('\n') + 1;
+        extractBodies(text.slice(innerStart, -3), start + innerStart, BODY_ONLY, tools, regions);
+      }
+      continue;
+    }
+    const def = TOOL_DEFS.find(d => BODY_TOOLS.has(d.type) && text.startsWith(d.type === 'replace' ? '<replace' : '<append_file'))!;
+    const mm = new RegExp(def.regex.source).exec(text);
+    if (mm) tools.push({ type: def.type, params: def.extract(mm), raw: mm[0], index: start });
+    regions.push([start, start + text.length]);
+  }
+}
+
 /** Parse ALL tools from content, sorted by position */
-export function parseAllTools(content: string): ToolMatch[] {
+export function parseAllTools(raw: string): ToolMatch[] {
   const tools: ToolMatch[] = [];
+  const regions: [number, number][] = [];
+  extractBodies(raw, 0, FENCE_OR_BODY, tools, regions);
+  // Aynı uzunlukta boşlukla maskele: index'ler (save_file'ın kod bloğunu bulması için) korunur.
+  let content = raw;
+  for (const [s, e] of regions) content = content.slice(0, s) + ' '.repeat(e - s) + content.slice(e);
 
   // Also handle bare <list_dir> without closing tag
   if (/<list_dir>/.test(content) && !/<list_dir>[\s\S]*?<\/list_dir>/.test(content)) {
@@ -166,6 +195,7 @@ export function parseAllTools(content: string): ToolMatch[] {
   }
 
   for (const def of TOOL_DEFS) {
+    if (BODY_TOOLS.has(def.type)) continue;
     // Create fresh regex for each iteration (reset lastIndex)
     const regex = new RegExp(def.regex.source, def.regex.flags);
     let match: RegExpExecArray | null;
@@ -188,16 +218,10 @@ export function parseAllTools(content: string): ToolMatch[] {
 
 /** Check if model attempted tools but with bad syntax */
 export function detectBrokenToolAttempts(content: string): string | null {
-  const attemptedTools = content.match(/<(execute|read_file|read_lines|list_dir|search_ext|web_search|delegate_task|replace|search|save_file|append_file|delete_file|rename_file|read_outline|map_project|update_memory|read_browser|lsp_check|build_rag|rag_search|spawn_command|send_input|restore_file|cargo_check|task_done|browser_action|view_window)[^>]*>/g);
+  const attemptedTools = content.match(/<(execute|read_file|read_lines|list_dir|search_ext|web_search|delegate_task|replace|search|save_file|append_file|delete_file|rename_file|read_outline|map_project|update_memory|read_browser|build_rag|rag_search|spawn_command|send_input|restore_file|cargo_check|task_done|browser_action|view_window)[^>]*>/g);
   if (attemptedTools && attemptedTools.length > 0) {
     return `[SİSTEM OTOMATİK MESAJI] - Sözdizimi (Syntax) Hatası! Yanıtında "${attemptedTools[0]}" yazarak bir araç çağırmaya çalıştın ancak Sagent bunu ayrıştıramadı. Muhtemelen gerekli XML parametrelerini eksik yazdın, içeriği yanlış kapattın veya tag formatını bozdun. Lütfen kullanmak istediğin aracın tam ve eksiksiz XML formatını kontrol ederek tekrar yaz!`;
   }
-
-  const bareTools = content.match(/\b(read_lines|replace|read_file|list_dir|task_done|execute|delegate_task)\b/g);
-  if (bareTools && bareTools.length > 0) {
-    return `[SİSTEM OTOMATİK MESAJI] - Metninde "${bareTools[0]}" aracından bahsettin ancak onu geçerli bir XML tag'i olarak çalıştırmadın! Lütfen XML formatına uygun şekilde aracı tam parametreleriyle çağır!`;
-  }
-
   return null;
 }
 

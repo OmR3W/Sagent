@@ -898,10 +898,14 @@ body {
   background-color: var(--bg-panel); 
   padding: 32px; 
   border-radius: 20px; 
-  width: 440px; 
-  border: 1px solid rgba(255,255,255,0.1); 
-  box-shadow: var(--shadow-lg); 
+  width: 440px;
+  max-height: 90vh;
+  overflow-y: auto;
+  border: 1px solid rgba(255,255,255,0.1);
+  box-shadow: var(--shadow-lg);
 }
+.settings-section-title { margin: 28px 0 14px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--accent); }
+.settings-hint { display: block; margin-top: 6px; font-size: 12px; line-height: 1.4; color: var(--text-secondary); opacity: 0.8; }
 
 .settings-header { display: flex; justify-content: space-between; margin-bottom: 24px; align-items: center; }
 .settings-header h3 { margin: 0; font-size: 20px; font-weight: 700; color: var(--text-primary); }

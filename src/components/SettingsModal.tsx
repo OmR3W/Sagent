@@ -9,6 +9,8 @@ interface SettingsModalProps {
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate, onClose }) => {
   const [localModels, setLocalModels] = useState<{ id: string }[]>([]);
+  const [modelMaxCtx, setModelMaxCtx] = useState(0);
+  const isLocal = settings.apiProvider === 'local' || settings.apiProvider === 'ollama';
 
   useEffect(() => {
     if (settings.apiProvider === 'local' || settings.apiProvider === 'ollama') {
@@ -17,6 +19,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
       }).catch(console.error);
     }
   }, [settings.apiProvider]);
+
+  useEffect(() => {
+    window.sagentAPI.getModelMaxContext(settings.apiModel).then(setModelMaxCtx).catch(() => setModelMaxCtx(0));
+  }, [settings.apiProvider, settings.apiModel]);
+
+  const numberInput = (key: 'maxOutputTokens' | 'maxAgentTurns' | 'commandTimeoutSec', fallback: number, min: number) => (
+    <input
+      type="number"
+      min={min}
+      className="settings-input"
+      value={settings[key] ?? fallback}
+      onChange={(e) => onUpdate(key, Math.max(min, parseInt(e.target.value) || fallback))}
+    />
+  );
 
   return (
     <div className="settings-overlay">
@@ -44,12 +60,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
 
         {(settings.apiProvider === 'local' || settings.apiProvider === 'ollama') && (
           <div className="settings-group">
-            <label>Yerel Port (Varsayılan: {settings.apiProvider === 'ollama' ? '11434' : '1234'})</label>
+            <label>Yerel Port (boş = varsayılan {settings.apiProvider === 'ollama' ? '11434' : '1234'})</label>
             <input 
               type="number"
               className="settings-input"
-              value={settings.localPort || (settings.apiProvider === 'ollama' ? 11434 : 1234)} 
-              onChange={(e) => onUpdate('localPort', parseInt(e.target.value))}
+              value={settings.localPort || ''}
+              placeholder={settings.apiProvider === 'ollama' ? '11434' : '1234'}
+              onChange={(e) => onUpdate('localPort', parseInt(e.target.value) || 0)}
             />
           </div>
         )}
@@ -95,12 +112,84 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
               <><option value="gpt-4o" /><option value="gpt-4o-mini" /></>
             )}
             {settings.apiProvider === 'gemini' && (
-              <><option value="gemini-2.5-flash" /><option value="gemini-1.5-pro-latest" /></>
+              <><option value="gemini-2.5-flash" /><option value="gemini-2.5-pro" /></>
             )}
             {settings.apiProvider === 'anthropic' && (
-              <><option value="claude-3-5-sonnet-20241022" /><option value="claude-3-haiku-20240307" /></>
+              <><option value="claude-sonnet-5" /><option value="claude-opus-5-5" /><option value="claude-haiku-4-5-20251001" /></>
             )}
           </datalist>
+        </div>
+
+        <h4 className="settings-section-title">Model &amp; Donanım</h4>
+
+        <div className="settings-group">
+          <label>Context uzunluğu (token)</label>
+          <select
+            className="settings-input"
+            value={settings.contextLength ?? 0}
+            onChange={(e) => onUpdate('contextLength', parseInt(e.target.value))}
+          >
+            <option value={0}>{settings.apiProvider === 'local' ? "Otomatik — LM Studio'da yüklü ayarı kullan" : 'Otomatik (16K varsayılır)'}</option>
+            {[4096, 8192, 16384, 32768, 65536, 131072].map(n => (
+              <option key={n} value={n} disabled={modelMaxCtx > 0 && n > modelMaxCtx}>{n / 1024}K</option>
+            ))}
+          </select>
+          <span className="settings-hint">
+            Büyük context daha çok VRAM/RAM ister. Model belleğe sığmazsa yükleme başarısız olur ya da yavaşlar; küçült.
+            {modelMaxCtx > 0 && ` Bu modelin desteklediği en fazla: ${Math.round(modelMaxCtx / 1024)}K.`}
+            {settings.apiProvider === 'local' && ' Değişiklik bir sonraki mesajda modeli yeniden yükler.'}
+          </span>
+        </div>
+
+        {settings.apiProvider === 'local' && (
+          <>
+            <div className="settings-group">
+              <label>GPU offload</label>
+              <select
+                className="settings-input"
+                value={settings.gpuOffload ?? 'auto'}
+                onChange={(e) => onUpdate('gpuOffload', e.target.value as SagentSettings['gpuOffload'])}
+              >
+                <option value="auto">LM Studio'nun ayarı</option>
+                <option value="max">Tamamı GPU'da (en hızlı, en çok VRAM)</option>
+                <option value="0.75">%75 GPU</option>
+                <option value="0.5">%50 GPU</option>
+                <option value="0.25">%25 GPU</option>
+                <option value="off">Kapalı — sadece CPU/RAM</option>
+              </select>
+              <span className="settings-hint">Model VRAM'e sığmıyorsa oranı düşür; kalan katmanlar RAM'de çalışır (daha yavaş).</span>
+            </div>
+
+            <div className="settings-checkbox-group">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={settings.unloadOtherModels ?? true}
+                  onChange={(e) => onUpdate('unloadOtherModels', e.target.checked)}
+                />
+                Model yüklerken LM Studio'daki diğer modelleri boşalt (VRAM'i tek modele ver)
+              </label>
+            </div>
+          </>
+        )}
+
+        <div className="settings-group">
+          <label>Maks. yanıt uzunluğu (token)</label>
+          {numberInput('maxOutputTokens', 8192, 256)}
+          {isLocal && <span className="settings-hint">Context'in yarısını geçemez; geçerse otomatik kırpılır.</span>}
+        </div>
+
+        <h4 className="settings-section-title">Ajan</h4>
+
+        <div className="settings-group">
+          <label>Tek görevde en fazla otomatik tur</label>
+          {numberInput('maxAgentTurns', 15, 1)}
+        </div>
+
+        <div className="settings-group">
+          <label>Komut zaman aşımı (saniye)</label>
+          {numberInput('commandTimeoutSec', 45, 5)}
+          <span className="settings-hint">Uzun süren komutlar (build, test) bu süreden sonra durdurulur. Sunucular için ajan spawn_command kullanır.</span>
         </div>
 
         <div className="settings-group">

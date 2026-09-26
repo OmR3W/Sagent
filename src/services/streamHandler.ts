@@ -53,13 +53,3 @@ export function extractThinkingTokens(content: string): { thinking: string; clea
   }
   return { thinking: '', cleaned: content };
 }
-
-/** Check if content indicates the stream hit token limit */
-export function hitTokenLimit(content: string): boolean {
-  return content.includes('[SİSTEM UYARISI]: Model maksimum Token sınırına ulaştığı için kesildi.');
-}
-
-/** Check if reasoning has tool calls that should be rescued */
-export function hasToolsInReasoning(reasoning: string): boolean {
-  return /<(execute|read_file|read_lines|list_dir|search_ext|web_search|delegate_task|replace|search|save_file|append_file|delete_file|rename_file|read_outline|map_project|update_memory|read_browser|lsp_check|build_rag|rag_search|spawn_command|send_input|restore_file|cargo_check)[\s>]/g.test(reasoning);
-}

@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import type { Message, SagentSettings, PendingApproval } from '../types';
-import { MAX_AUTO_TURNS, CONTEXT_CHAR_BUDGET, KEEP_RECENT_VERBATIM } from '../types';
+import { KEEP_RECENT_VERBATIM } from '../types';
 import { compactMessages, optimizeHistory, buildSystemPrompt, buildFileContext, buildMemoryContext, buildModelListStr, buildRulesContext } from '../services/promptBuilder';
 import { parseAllTools, detectBrokenToolAttempts, extractCodeForSave } from '../services/toolParser';
 import { parseSSEBuffer, parseDelta, extractThinkingTokens } from '../services/streamHandler';
@@ -83,6 +83,15 @@ export function useChat(
     'execute', 'spawn_command', 'send_input',
   ]);
   const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([]);
+  // Onay kararları async; state updater içinden değer yakalamak yerine ref'ten okunur.
+  const pendingRef = useRef<PendingApproval[]>([]);
+  const decisionsRef = useRef<string[]>([]);
+  const decidingRef = useRef(0);
+  const resumeAtRef = useRef(0);
+  const setPending = (list: PendingApproval[]) => { pendingRef.current = list; setPendingApprovals(list); };
+  const stoppedRef = useRef(false);
+  const messagesRef = useRef<Message[]>([]);
+  useEffect(() => { messagesRef.current = messages; }, [messages]);
   const streamBufferRef = useRef('');
 
   const resolvePath = (p: string | undefined): string => {
@@ -101,6 +110,7 @@ export function useChat(
   }, [messages, _saveCurrentSession]);
 
   const handleStopStream = () => {
+    stoppedRef.current = true; // araç çalıştırma sırasında da döngüyü keser
     if (activeControllerRef.current) {
       activeControllerRef.current.abort();
       activeControllerRef.current = null;
@@ -112,7 +122,7 @@ export function useChat(
     const isStreamDoneRef = useRef(false);
 
     const processChat = async (historyToProcess: Message[], autoCount = 0, disableNativeToolsForThisTurn = false) => {
-      if (autoCount >= MAX_AUTO_TURNS) {
+      if (autoCount >= (settings.maxAgentTurns || 15)) {
         setMessages(prev => [...prev, { role: 'system', content: '[SİSTEM UYARISI] Otomatik döngü sınırına ulaşıldı.' }]);
         setLoading(false);
         return;
@@ -125,13 +135,22 @@ export function useChat(
       streamBufferRef.current = '';
       isStreamDoneRef.current = false;
   
+      // Önceki turdan kalan boş asistan mesajını at (0 token yanıtı sonrası tekrar deneme); API'ye de gitmesin.
+      const lastIn = historyToProcess[historyToProcess.length - 1];
+      const baseHistory = lastIn?.role === 'assistant' && !lastIn.content ? historyToProcess.slice(0, -1) : historyToProcess;
+
       const modelListStr = await buildModelListStr();
       const fileCtx = await buildFileContext(contextFiles);
       const memCtx = await buildMemoryContext(currentPath);
       const rulesCtx = await buildRulesContext(currentPath);
       const sysPrompt = buildSystemPrompt(currentPath, fileCtx, memCtx, modelListStr, agentMode, rulesCtx, settings.reasoningMode || 'low');
   
-      let finalHistory = compactMessages(historyToProcess, CONTEXT_CHAR_BUDGET, KEEP_RECENT_VERBATIM);
+      // Geçmiş bütçesi gerçek context'ten: (context − yanıt payı) token ≈ ×3 karakter.
+      // ponytail: 3 karakter/token kaba bir tahmin; tokenizer sayımı gerekirse main'e taşınır.
+      const ctxTokens = (await window.sagentAPI.getContextLength().catch(() => 0)) || 16384;
+      const replyTokens = Math.min(settings.maxOutputTokens || 8192, Math.floor(ctxTokens / 2));
+      const historyBudget = Math.max(4000, (ctxTokens - replyTokens) * 3 - sysPrompt.length);
+      let finalHistory = compactMessages(baseHistory, historyBudget, KEEP_RECENT_VERBATIM);
       finalHistory = optimizeHistory(finalHistory);
   
       // Ensure terminal context is present
@@ -154,10 +173,8 @@ export function useChat(
       console.log(`[SAGENT FRONTEND DEBUG] API'ye gönderilen toplam mesaj sayısı: ${apiMessages.length}`);
       console.log(`[SAGENT FRONTEND DEBUG] Toplam karakter uzunluğu: ${JSON.stringify(apiMessages).length}`);
   
-      setMessages(prev => {
-        const isNew = prev.length === 0 || prev[prev.length - 1].role !== 'assistant' || prev[prev.length - 1].content !== '';
-        return isNew ? [...prev, { role: 'assistant', content: '', reasoning: '' }] : prev;
-      });
+      setMessages([...baseHistory, { role: 'assistant', content: '', reasoning: '' }]);
+      const streamed = { content: '', reasoning: '' };
   
       try {
         const myRequestId = ++requestIdRef.current;
@@ -182,6 +199,8 @@ export function useChat(
           for (const event of events) {
             const delta = parseDelta(event.data);
             if (delta) {
+              if (delta.content) streamed.content += delta.content;
+              if (delta.reasoning) streamed.reasoning += delta.reasoning;
               if (delta.toolCallDeltas) {
                 for (const tc of delta.toolCallDeltas) {
                   const idx = tc.index ?? 0;
@@ -237,23 +256,13 @@ export function useChat(
 
     if (controller.signal.aborted) return;
 
-    // finalizeStream logic
-    setMessages(prev => {
-      const finalMsgs = [...prev];
-      const lastAsst = { ...finalMsgs[finalMsgs.length - 1] };
-
-      // Local models <think> extraction
-      const { thinking, cleaned } = extractThinkingTokens(lastAsst.content);
-      if (thinking) {
-        lastAsst.reasoning = (lastAsst.reasoning || '') + thinking;
-        lastAsst.content = cleaned;
-      }
-      finalMsgs[finalMsgs.length - 1] = lastAsst;
-
-      // Tool Parsing
-      setTimeout(() => executeToolsFromMessage(finalMsgs, lastAsst.content, autoCount, disableNativeToolsForThisTurn), 0);
-      return finalMsgs;
-    });
+    // Araçlar state updater'ının DIŞINDA çalışır: StrictMode updater'ı iki kez çağırır,
+    // içeride çalıştırmak her aracı iki kez çalıştırıp iki paralel döngü başlatıyordu.
+    const { thinking, cleaned } = extractThinkingTokens(streamed.content);
+    const lastAsst: Message = { role: 'assistant', content: thinking ? cleaned : streamed.content, reasoning: streamed.reasoning + thinking };
+    const finalMsgs = [...baseHistory, lastAsst];
+    setMessages(finalMsgs);
+    await executeToolsFromMessage(finalMsgs, lastAsst.content, autoCount, disableNativeToolsForThisTurn);
   };
 
   const hasAutoCommitRef = useRef(false);
@@ -304,7 +313,8 @@ export function useChat(
         else injectedXml += `<${nt.type} ${Object.entries(nt.params).map(([k,v]) => `${k}="${v}"`).join(' ')}></${nt.type}>\n`;
       }
       if (injectedXml) {
-        updatedHistory[updatedHistory.length - 1].content += (updatedHistory[updatedHistory.length - 1].content ? '\n' : '') + injectedXml;
+        const last = updatedHistory[updatedHistory.length - 1];
+        updatedHistory[updatedHistory.length - 1] = { ...last, content: last.content + (last.content ? '\n' : '') + injectedXml };
       }
     }
 
@@ -314,11 +324,31 @@ export function useChat(
     let taskDone = false;
     let shouldNudge = false;
     let nextDisableNativeTools = false;
+    const clip = (t: string, max = 4000) => (t.length > max ? `${t.slice(0, max)}\n...[${t.length - max} karakter kırpıldı]` : t);
+
+    /** Onay gerektiren işlem: autoApprove açıksa hemen çalışır, değilse karta düşer ve döngü duraklar. */
+    const gate = async (label: string, item: Omit<PendingApproval, 'id' | 'autoCount' | 'execute'>, run: () => Promise<string>) => {
+      if (settings.autoApprove) { sysLogs.push(await run()); return; }
+      sysLogs.push(`[ONAY BEKLENİYOR] ${label}. Kullanıcı karttan onaylayacak ya da reddedecek; sonucu sana bildirilecek.`);
+      setPending([...pendingRef.current, { ...item, id: `${Date.now()}-${Math.random()}`, autoCount, execute: run }]);
+      toolExecuted = false;
+    };
+
+    const writeTool = async (path: string, text: string, label: string, verb: string) => {
+      const r = await window.sagentAPI.writeFile(path, text);
+      if (r?.error) return `[HATA] ${label} yazılamadı: ${r.error}`;
+      await maybeAutoCommit(`${label} ${verb}`);
+      return `[BAŞARILI] ${label} ${verb}.`;
+    };
 
     if (toolExecuted) {
       setLoadingText(`Araçlar çalıştırılıyor (${tools.length} adet)...`);
 
       for (const tool of tools) {
+        if (stoppedRef.current) {
+          sysLogs.push('[SİSTEM] Kullanıcı durdurdu; kalan araçlar çalıştırılmadı.');
+          break;
+        }
         if (agentMode === 'plan' && MUTATING_TOOLS.has(tool.type)) {
           sysLogs.push(`[SİSTEM] - PLAN modundasın, "${tool.type}" aracı çalıştırılmadı. Bu modda sadece inceleme yapabilirsin (dosya okuma, arama, listeleme). Planını netleştir ve <task_done/> ile bitir; kullanıcı Act moduna geçince gerçek değişiklikleri yapabileceksin.`);
           continue;
@@ -327,67 +357,45 @@ export function useChat(
         try {
           switch (tool.type) {
             case 'execute':
-            case 'spawn_command':
-              const cmd = tool.type === 'execute' ? tool.params.command : tool.params.command; // Simplified for execute
-              const isDanger = ['rm ', 'del ', 'format ', 'rd ', 'rmdir', 'shutdown'].some(d => cmd.toLowerCase().includes(d));
-              if (isDanger && !settings.autoApprove) {
-                sysLogs.push(`[ONAY BEKLENİYOR] Tehlikeli komut: "${cmd}". Aşağıdaki karttan onayla/reddet.`);
-                setPendingApprovals(prev => [...prev, {
-                  id: `${Date.now()}-${Math.random()}`,
-                  autoCount,
-                  kind: 'command',
-                  command: cmd,
-                  toolType: tool.type,
-                  execute: async () => {
-                    const res = await runShellCommand(cmd);
-                    _addTerminalLog(res?.error ? `[HATA] ${cmd}: ${res.error}` : `[BAŞARILI] ${cmd} çalıştırıldı.`);
-                  },
-                }]);
-                toolExecuted = false; // pause execution
-              } else {
-                const res = await runShellCommand(cmd);
-                if (res?.error) sysLogs.push(`[HATA] ${cmd} komutu çalışırken hata oluştu:\n${res.error}`);
-                else sysLogs.push(`[BAŞARILI] Komut çalıştırıldı: ${cmd}\nÇıktı:\n${(res?.stdout||'') + '\n' + (res?.stderr||'')}`);
-              }
+            case 'spawn_command': {
+              const cmd = tool.params.command;
+              const isSpawn = tool.type === 'spawn_command';
+              await gate(`Komut: "${cmd}"`, { kind: 'command', command: cmd, toolType: tool.type }, async () => {
+                if (isSpawn) {
+                  const r = await window.sagentAPI.spawnCommand(cmd, currentPath, tool.params.id);
+                  if (r?.error) return `[HATA] ${cmd} başlatılamadı: ${r.error}`;
+                  const state = r.exited ? `hemen bitti (çıkış kodu ${r.code})` : `arka planda çalışıyor (id: ${tool.params.id})`;
+                  return `[BAŞARILI] "${cmd}" ${state}.\nİlk çıktı:\n${clip(r.output || '(boş)')}`;
+                }
+                const r = await runShellCommand(cmd);
+                const out = clip(`${r?.stdout || ''}\n${r?.stderr || ''}`.trim());
+                if (r?.error) return `[HATA] ${cmd} komutu başarısız:\n${clip(r.error, 1500)}${out ? `\nÇıktı:\n${out}` : ''}`;
+                return `[BAŞARILI] Komut çalıştırıldı: ${cmd}\nÇıktı:\n${out || '(boş)'}`;
+              });
               break;
+            }
             case 'read_file':
               const readRes = await window.sagentAPI.readFile(resolvePath(tool.params.file));
               sysLogs.push(readRes.error ? `[HATA] Dosya okunamadı: ${readRes.error}` : `[DOSYA İÇERİĞİ - ${tool.params.file}]\n${readRes.content}`);
               break;
             case 'replace': {
               const { file, search, replace } = tool.params;
-              const resolvedReplaceFile = resolvePath(file);
-              const c = await window.sagentAPI.readFile(resolvedReplaceFile);
-              if (c.error) {
-                sysLogs.push(`[HATA] Dosya okunamadı: ${c.error}`);
-              } else {
-                const normalizedContent = c.content.replace(/\r\n/g, '\n');
-                const normalizedSearch = search.replace(/\r\n/g, '\n');
-
-                if (!normalizedContent.includes(normalizedSearch)) {
-                  sysLogs.push(`[HATA] Bulunamadı: search_block dosya içinde eşleşmedi. Satır başı veya boşluk hatası olabilir.`);
-                } else {
-                  const newC = normalizedContent.replace(normalizedSearch, replace.replace(/\r\n/g, '\n'));
-                  if (!settings.autoApprove) {
-                    sysLogs.push(`[ONAY BEKLENİYOR] ${file} değişecek. Aşağıdaki karttan onayla/reddet.`);
-                    setPendingApprovals(prev => [...prev, {
-                      id: `${Date.now()}-${Math.random()}`,
-                  autoCount,
-                      kind: 'write', file, before: normalizedContent, after: newC, toolType: 'replace',
-                      execute: async () => {
-                        const r = await window.sagentAPI.writeFile(resolvedReplaceFile, newC);
-                        _addTerminalLog(r?.error ? `[HATA] ${file}: ${r.error}` : `[BAŞARILI] ${file} değiştirildi.`);
-                        if (!r?.error) await maybeAutoCommit(`${file} değiştirildi`);
-                      },
-                    }]);
-                    toolExecuted = false;
-                  } else {
-                    await window.sagentAPI.writeFile(resolvedReplaceFile, newC);
-                    sysLogs.push(`[BAŞARILI] ${file} dosyası değiştirildi.`);
-                    await maybeAutoCommit(`${file} değiştirildi`);
-                  }
-                }
-              }
+              const target = resolvePath(file);
+              const c = await window.sagentAPI.readFile(target);
+              if (c.error) { sysLogs.push(`[HATA] Dosya okunamadı: ${c.error}`); break; }
+              // Karşılaştırma LF üzerinden; yazarken dosyanın kendi satır sonu (CRLF/LF) korunur.
+              const lf = (t: string) => t.replace(/\r\n/g, '\n');
+              const eol = c.content.includes('\r\n') ? '\r\n' : '\n';
+              const body = lf(c.content);
+              const find = lf(search);
+              const count = find ? body.split(find).length - 1 : 0;
+              if (count === 0) { sysLogs.push(`[HATA] ${file}: search_block dosyada bulunamadı. Dosyayı yeniden oku ve bloğu birebir (boşluklar dahil) kopyala.`); break; }
+              if (count > 1) { sysLogs.push(`[HATA] ${file}: search_block dosyada ${count} kez geçiyor. Tek bir yeri eşleşecek kadar çevre satır ekle.`); break; }
+              // String.replace kullanılmıyor: yeni koddaki "$&", "$1" gibi dizileri özel desen sanardı.
+              const at = body.indexOf(find);
+              const updated = (body.slice(0, at) + lf(replace) + body.slice(at + find.length)).replace(/\n/g, eol);
+              await gate(`${file} değişecek`, { kind: 'write', file, before: c.content, after: updated, toolType: 'replace' },
+                () => writeTool(target, updated, file, 'değiştirildi'));
               break;
             }
             case 'list_dir':
@@ -413,70 +421,33 @@ export function useChat(
             case 'delete_file': {
               const delFile = tool.params.file;
               const resolvedDel = resolvePath(delFile);
-              if (!settings.autoApprove) {
-                sysLogs.push(`[ONAY BEKLENİYOR] ${delFile} silinecek. Aşağıdaki karttan onayla/reddet.`);
-                setPendingApprovals(prev => [...prev, {
-                  id: `${Date.now()}-${Math.random()}`,
-                  autoCount, kind: 'delete', file: delFile, toolType: 'delete_file',
-                  execute: async () => {
-                    const r = await window.sagentAPI.deleteFile(resolvedDel);
-                    _addTerminalLog(r?.error ? `[HATA] Silinemedi: ${r.error}` : `[BAŞARILI] Dosya silindi: ${delFile}`);
-                    if (!r?.error) await maybeAutoCommit(`${delFile} silindi`);
-                  },
-                }]);
-                toolExecuted = false;
-              } else {
-                const delRes = await window.sagentAPI.deleteFile(resolvedDel);
-                sysLogs.push(delRes.error ? `[HATA] Silinemedi: ${delRes.error}` : `[BAŞARILI] Dosya silindi: ${delFile}`);
-                if (!delRes.error) await maybeAutoCommit(`${delFile} silindi`);
-              }
+              await gate(`${delFile} silinecek`, { kind: 'delete', file: delFile, toolType: 'delete_file' }, async () => {
+                const r = await window.sagentAPI.deleteFile(resolvedDel);
+                if (r?.error) return `[HATA] Silinemedi: ${r.error}`;
+                await maybeAutoCommit(`${delFile} silindi`);
+                return `[BAŞARILI] Dosya silindi: ${delFile}`;
+              });
               break;
             }
             case 'append_file': {
               const appFile = tool.params.file;
               const resolvedApp = resolvePath(appFile);
-              if (!settings.autoApprove) {
-                sysLogs.push(`[ONAY BEKLENİYOR] ${appFile} sonuna ekleme yapılacak. Aşağıdaki karttan onayla/reddet.`);
-                setPendingApprovals(prev => [...prev, {
-                  id: `${Date.now()}-${Math.random()}`,
-                  autoCount, kind: 'append', file: appFile, after: tool.params.content, toolType: 'append_file',
-                  execute: async () => {
-                    const r = await window.sagentAPI.appendFile(resolvedApp, tool.params.content);
-                    _addTerminalLog(r?.error ? `[HATA] Eklenemedi: ${r.error}` : `[BAŞARILI] Dosyaya eklendi: ${appFile}`);
-                    if (!r?.error) await maybeAutoCommit(`${appFile} sonuna eklendi`);
-                  },
-                }]);
-                toolExecuted = false;
-              } else {
-                const appRes = await window.sagentAPI.appendFile(resolvedApp, tool.params.content);
-                sysLogs.push(appRes.error ? `[HATA] Eklenemedi: ${appRes.error}` : `[BAŞARILI] Dosyaya eklendi: ${appFile}`);
-                if (!appRes.error) await maybeAutoCommit(`${appFile} sonuna eklendi`);
-              }
+              await gate(`${appFile} sonuna ekleme yapılacak`, { kind: 'append', file: appFile, after: tool.params.content, toolType: 'append_file' }, async () => {
+                const r = await window.sagentAPI.appendFile(resolvedApp, tool.params.content);
+                if (r?.error) return `[HATA] Eklenemedi: ${r.error}`;
+                await maybeAutoCommit(`${appFile} sonuna eklendi`);
+                return `[BAŞARILI] Dosyaya eklendi: ${appFile}`;
+              });
               break;
             }
             case 'save_file': {
-              const saveContent = tool.params.content !== undefined ? tool.params.content : extractCodeForSave(content, tool.index);
+              const saveContent = tool.params.content ?? extractCodeForSave(content, tool.index);
               const saveFile = tool.params.file;
               const resolvedSave = resolvePath(saveFile);
-              if (!settings.autoApprove) {
-                const existing = await window.sagentAPI.readFile(resolvedSave);
-                const beforeContent = existing?.error ? '' : (existing?.content || '');
-                sysLogs.push(`[ONAY BEKLENİYOR] ${saveFile} kaydedilecek. Aşağıdaki karttan onayla/reddet.`);
-                setPendingApprovals(prev => [...prev, {
-                  id: `${Date.now()}-${Math.random()}`,
-                  autoCount, kind: 'write', file: saveFile, before: beforeContent, after: saveContent, toolType: 'save_file',
-                  execute: async () => {
-                    const r = await window.sagentAPI.writeFile(resolvedSave, saveContent);
-                    _addTerminalLog(r?.error ? `[HATA] Kaydedilemedi: ${r.error}` : `[BAŞARILI] Dosya kaydedildi: ${saveFile}`);
-                    if (!r?.error) await maybeAutoCommit(`${saveFile} kaydedildi`);
-                  },
-                }]);
-                toolExecuted = false;
-              } else {
-                const saveRes = await window.sagentAPI.writeFile(resolvedSave, saveContent);
-                sysLogs.push(saveRes.error ? `[HATA] Dosya kaydedilemedi: ${saveRes.error}` : `[BAŞARILI] Dosya kaydedildi: ${saveFile}`);
-                if (!saveRes.error) await maybeAutoCommit(`${saveFile} kaydedildi`);
-              }
+              const existing = settings.autoApprove ? null : await window.sagentAPI.readFile(resolvedSave);
+              await gate(`${saveFile} kaydedilecek`,
+                { kind: 'write', file: saveFile, before: existing?.error ? '' : (existing?.content || ''), after: saveContent, toolType: 'save_file' },
+                () => writeTool(resolvedSave, saveContent, saveFile, 'kaydedildi'));
               break;
             }
             case 'web_search':
@@ -499,10 +470,6 @@ export function useChat(
               const memRes = await window.sagentAPI.appendFile(currentPath ? currentPath + '/.sagent_memory.md' : '.sagent_memory.md', `\n- ${tool.params.content}`);
               sysLogs.push(memRes.error ? `[HATA] Hafıza güncellenemedi: ${memRes.error}` : `[BAŞARILI] Sagent Hafızası Güncellendi.`);
               break;
-            case 'lsp_check':
-              const lspRes = await window.sagentAPI.lspCheck(resolvePath(tool.params.file));
-              sysLogs.push(lspRes.error ? `[HATA] LSP Kontrolü başarısız: ${lspRes.error}` : `[LSP KONTROL SONUCU - ${tool.params.file}]\n${lspRes.diagnostics}`);
-              break;
             case 'build_rag':
               const ragBRes = await window.sagentAPI.buildRag(resolvePath(tool.params.dir));
               sysLogs.push(ragBRes.error ? `[HATA] RAG Dizinleme başarısız: ${ragBRes.error}` : `[BAŞARILI] RAG Dizinlemesi tamamlandı.`);
@@ -511,10 +478,13 @@ export function useChat(
               const ragSRes = await window.sagentAPI.ragSearch(tool.params.query);
               sysLogs.push(ragSRes.error ? `[HATA] RAG Arama başarısız: ${ragSRes.error}` : `[RAG ARAMA SONUCU]\n${ragSRes.results}`);
               break;
-            case 'send_input':
+            case 'send_input': {
               const siRes = await window.sagentAPI.sendInput(tool.params.id, tool.params.input);
-              sysLogs.push(siRes.error ? `[HATA] Girdi gönderilemedi: ${siRes.error}` : `[BAŞARILI] Girdi ${tool.params.id} terminaline gönderildi.`);
+              sysLogs.push(siRes.error
+                ? `[HATA] Girdi gönderilemedi: ${siRes.error}${siRes.output ? `\nSon çıktı:\n${clip(siRes.output)}` : ''}`
+                : `[BAŞARILI] Girdi ${tool.params.id} sürecine gönderildi${siRes.exited ? ` (süreç bitti, kod ${siRes.code})` : ''}.\nYeni çıktı:\n${clip(siRes.output || '(boş)')}`);
               break;
+            }
             case 'delegate_task':
               const dtRes = await window.sagentAPI.runSubAgent(tool.params.agent, tool.params.task, '', tool.params.model);
               sysLogs.push(dtRes.error ? `[HATA] Görev devredilemedi: ${dtRes.error}` : `[ALT AJAN ÇIKTISI - ${tool.params.agent}]\n${dtRes.result}`);
@@ -525,7 +495,7 @@ export function useChat(
               break;
             case 'cargo_check':
               const ccRes = await window.sagentAPI.cargoCheck(resolvePath(tool.params.dir));
-              sysLogs.push(ccRes.error ? `[HATA] Cargo check başarısız: ${ccRes.error}` : `[CARGO CHECK SONUCU]\n${ccRes.output}`);
+              sysLogs.push(ccRes.error ? `[HATA] Cargo check başarısız: ${ccRes.error}` : `[CARGO CHECK SONUCU]\n${ccRes.diagnostics}`);
               break;
             case 'browser_action': {
               const baRes = await window.sagentAPI.browserAction(tool.params.action, tool.params);
@@ -561,12 +531,7 @@ export function useChat(
               taskDone = true;
               break;
             default:
-              if (tool.type === 'save_file') {
-                 // Ignore for now unless we import extractCodeForSave
-                 sysLogs.push(`[SİSTEM] ${tool.type} aracı henüz tam implemente edilmedi.`);
-              } else {
-                 sysLogs.push(`[SİSTEM] ${tool.type} aracı çağrıldı (simüle edildi).`);
-              }
+              sysLogs.push(`[HATA] Bilinmeyen araç: ${tool.type}`);
           }
         } catch (e) {
           sysLogs.push(`[HATA] ${tool.type} aracı çalıştırılırken exception: ${String(e)}`);
@@ -633,7 +598,7 @@ export function useChat(
 
     setMessages(updatedHistory);
 
-    if (taskDone || (!toolExecuted && !shouldNudge)) {
+    if (taskDone || stoppedRef.current || (!toolExecuted && !shouldNudge)) {
       setLoading(false);
       if (settings.notificationsEnabled) {
          window.sagentAPI.showNotification('Sagent', 'İşlem tamamlandı veya bekliyor.');
@@ -644,8 +609,51 @@ export function useChat(
       // ikinci ve sonraki turlarda Native Tool'u KESİNLİKLE kapatmalıyız. 
       // Çünkü KoboldCpp çoklu-tur native tool history'sindeki XML'leri görünce crash oluyor (fetch failed).
       const forceDisableNative = nextDisableNativeTools || toolExecuted || shouldNudge;
-      processChat(updatedHistory, autoCount + 1, forceDisableNative);
+      await processChat(updatedHistory, autoCount + 1, forceDisableNative);
     }
+  };
+
+  /** Kart kararlarını uygular; son bekleyen karar da verilince sonuçları modele bildirip döngüyü sürdürür. */
+  const decide = async (items: PendingApproval[], approve: boolean) => {
+    if (items.length === 0) return;
+    const ids = new Set(items.map(i => i.id));
+    setPending(pendingRef.current.filter(p => !ids.has(p.id)));
+    decidingRef.current++;
+    try {
+      for (const item of items) {
+        resumeAtRef.current = Math.max(resumeAtRef.current, item.autoCount ?? 0);
+        const label = item.file || item.command || item.toolType;
+        let line: string;
+        if (!approve) {
+          line = `❌ Reddedildi: ${label}`;
+        } else {
+          try { line = `✅ ${label}\n${await item.execute()}`; }
+          catch (e) { line = `❌ ${label}: ${String(e)}`; }
+        }
+        _addTerminalLog(line.split('\n').slice(0, 2).join(' — '));
+        decisionsRef.current.push(line);
+      }
+    } finally {
+      decidingRef.current--;
+    }
+    // Hâlâ karar bekleyen kart ya da çalışan bir onay varsa, en son biten devam ettirir.
+    if (pendingRef.current.length > 0 || decidingRef.current > 0) return;
+
+    const lines = decisionsRef.current;
+    decisionsRef.current = [];
+    const resumeAt = resumeAtRef.current;
+    resumeAtRef.current = 0;
+    const anyRejected = lines.some(l => l.startsWith('❌ Reddedildi'));
+    const summary: Message = {
+      role: 'user',
+      content: `[SİSTEM OTOMATİK MESAJI] - Onay sonuçları:\n${lines.join('\n\n')}\n\n${anyRejected
+        ? 'Reddedilenleri uygulama; farklı bir yol dene ya da kullanıcıya neden gerektiğini sor.'
+        : 'Devam et.'}`,
+    };
+    const next = [...messagesRef.current, summary];
+    setMessages(next);
+    stoppedRef.current = false;
+    await processChat(next, resumeAt + 1);
   };
 
   const handleSend = () => {
@@ -658,6 +666,7 @@ export function useChat(
     }
     setInput('');
     stuckCountRef.current = 0; // reset on new user message
+    stoppedRef.current = false;
     const newHistory = [...messages, userMsg];
     setMessages(newHistory);
     processChat(newHistory, 0);
@@ -679,57 +688,9 @@ export function useChat(
     pendingApprovals,
     hasAutoCommit,
     revertLastCommit,
-    approvePending: async (id: string) => {
-      let found: PendingApproval | undefined;
-      setPendingApprovals(prev => {
-        found = prev.find(p => p.id === id);
-        return prev.filter(p => p.id !== id);
-      });
-      if (found) await found.execute();
-    },
-    rejectPending: (id: string) => {
-      setPendingApprovals(prev => prev.filter(p => p.id !== id));
-      _addTerminalLog(`[İPTAL] İşlem kullanıcı tarafından reddedildi.`);
-    },
-    approveAll: async () => {
-      let items: PendingApproval[] = [];
-      setPendingApprovals(prev => { items = prev; return []; });
-      if (items.length === 0) return;
-
-      const results: string[] = [];
-      for (const item of items) {
-        try {
-          await item.execute();
-          results.push(`✅ ${item.file || item.command || item.toolType}`);
-        } catch (e) {
-          results.push(`❌ ${item.file || item.command || item.toolType}: ${String(e)}`);
-        }
-      }
-
-      const resumeAutoCount = Math.max(0, ...items.map(i => i.autoCount ?? 0));
-      const summaryMsg: Message = {
-        role: 'user',
-        content: `[SİSTEM OTOMATİK MESAJI] - Kullanıcı ${items.length} değişikliği toplu onayladı ve uygulandı:\n${results.join('\n')}\nDevam et.`,
-      };
-      const next = [...messages, summaryMsg];
-      setMessages(next);
-      await processChat(next, resumeAutoCount + 1);
-    },
-    rejectAll: async () => {
-      let items: PendingApproval[] = [];
-      setPendingApprovals(prev => { items = prev; return []; });
-      if (items.length === 0) return;
-      _addTerminalLog(`[İPTAL] ${items.length} bekleyen değişiklik toplu reddedildi.`);
-
-      const resumeAutoCount = Math.max(0, ...items.map(i => i.autoCount ?? 0));
-      const fileList = items.map(i => i.file || i.command || i.toolType).join(', ');
-      const summaryMsg: Message = {
-        role: 'user',
-        content: `[SİSTEM OTOMATİK MESAJI] - Kullanıcı bekleyen ${items.length} değişikliğin (${fileList}) TÜMÜNÜ reddetti. Bu değişiklikleri uygulama; ya farklı bir yaklaşım dene ya da kullanıcıya neden gerekli olduğunu sor.`,
-      };
-      const next = [...messages, summaryMsg];
-      setMessages(next);
-      await processChat(next, resumeAutoCount + 1);
-    },
+    approvePending: (id: string) => decide(pendingRef.current.filter(p => p.id === id), true),
+    rejectPending: (id: string) => decide(pendingRef.current.filter(p => p.id === id), false),
+    approveAll: () => decide(pendingRef.current, true),
+    rejectAll: () => decide(pendingRef.current, false),
   };
 }

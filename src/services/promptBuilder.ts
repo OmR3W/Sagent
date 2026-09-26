@@ -45,13 +45,11 @@ Mevcut Araçların (Aynı anda BİRDEN FAZLA araç kullanabilirsin!):
 - Proje Haritası (Mini-Index): <map_project></map_project>
 - RAG Dizinle: <build_rag></build_rag>
 - RAG Ara: <rag_search>Auth middleware</rag_search>
-- LSP Sözdizimi Kontrolü (TS/JS): <lsp_check>src/App.tsx</lsp_check>
 - Hafızayı Güncelle: <update_memory>Proje bilgileri</update_memory>
 - Tarayıcıyı Oku: <read_browser url="http://localhost:5173" />
 - Terminal Komutu: <execute>ls</execute>
-- Etkileşimli Terminal (PTY): <spawn_command id="server1">npm run dev</spawn_command>
-- PTY Girdi Gönder: <send_input id="server1">y</send_input>
-- Git Komutları: <execute>git add . && git commit -m "feat" && git push</execute>
+- Arka Plan Süreci (dev server gibi bitmeyen komutlar): <spawn_command id="server1">npm run dev</spawn_command> — ilk 3 sn çıktısı döner, süreç çalışmaya devam eder.
+- Sürece Girdi Gönder / Yeni Çıktıyı Oku: <send_input id="server1">y</send_input>
 - Yedekten Geri Yükle: <restore_file>src/App.tsx</restore_file>
 - Ajan Delegasyonu: <delegate_task agent="coder" model="model-id">Görev</delegate_task>
 - Projede Arama: <search>kelime</search>
@@ -203,7 +201,8 @@ export function compactMessages(
     for (let i = 0; i < recent.length; i++) {
       if (recent[i].content.length > 4000) {
         const diff = recent[i].content.length - 4000;
-        recent[i].content = recent[i].content.slice(0, 4000) + `\n...[${diff} karakter bağlam sınırı nedeniyle KIRPILDI]...`;
+        // Kopyala: orijinal nesneler React state'inde; mutasyon ekrandaki mesajı da kırpardı.
+        recent[i] = { ...recent[i], content: recent[i].content.slice(0, 4000) + `\n...[${diff} karakter bağlam sınırı nedeniyle KIRPILDI]...` };
         totalChars -= diff;
         if (totalChars <= budget) break;
       }

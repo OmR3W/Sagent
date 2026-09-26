@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('sagentAPI', {
-  chatStreamStart: (messages, requestId) => ipcRenderer.invoke('chat-stream-start', messages, requestId),
+  chatStreamStart: (messages, requestId, disableNativeTools) => ipcRenderer.invoke('chat-stream-start', messages, requestId, disableNativeTools),
   onChatStreamChunk: (callback) => {
     ipcRenderer.on('chat-stream-chunk', (event, data) => callback(data));
   },
@@ -23,27 +23,16 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   readBrowser: (url) => ipcRenderer.invoke('read-browser', url),
   runCommand: (command, cwd) => ipcRenderer.invoke('run-command', command, cwd),
   spawnCommand: (command, cwd, id) => ipcRenderer.invoke('spawn-command', command, cwd, id),
-  onTerminalOut: (id, callback) => {
-    ipcRenderer.on(`terminal-out-${id}`, (event, data) => callback(data));
-  },
-  offTerminalOut: (id) => {
-    ipcRenderer.removeAllListeners(`terminal-out-${id}`);
-  },
-  onTerminalErr: (id, callback) => {
-    ipcRenderer.on(`terminal-err-${id}`, (event, data) => callback(data));
-  },
-  offTerminalErr: (id) => {
-    ipcRenderer.removeAllListeners(`terminal-err-${id}`);
-  },
   sendInput: (id, input) => ipcRenderer.invoke('send-input', id, input),
   killProcess: (id) => ipcRenderer.invoke('kill-process', id),
   restoreFile: (path) => ipcRenderer.invoke('restore-file', path),
-  lspCheck: (filePath) => ipcRenderer.invoke('lsp-check', filePath),
   buildRag: (dir) => ipcRenderer.invoke('build-rag', dir),
   ragSearch: (query) => ipcRenderer.invoke('rag-search', query),
   setSetting: (key, value) => ipcRenderer.invoke('set-setting', key, value),
   getSettings: () => ipcRenderer.invoke('get-settings'),
   getLocalModels: () => ipcRenderer.invoke('get-local-models'),
+  getContextLength: () => ipcRenderer.invoke('get-context-length'),
+  getModelMaxContext: (modelKey) => ipcRenderer.invoke('get-model-max-context', modelKey),
   checkConnection: () => ipcRenderer.invoke('check-connection'),
   selectFolder: () => ipcRenderer.invoke('select-folder'),
   cargoCheck: (projectDir) => ipcRenderer.invoke('cargo-check', projectDir),

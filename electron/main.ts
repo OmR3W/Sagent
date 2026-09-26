@@ -10,65 +10,63 @@ import { fileURLToPath } from 'node:url'
 import crypto from 'node:crypto'
 import { NATIVE_TOOL_SCHEMA } from '../src/services/toolSchema'
 import { LMStudioClient } from '@lmstudio/sdk'
+import { splitLeadingCd, andToPowerShell } from './shell'
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
 
 const execAsync = promisify(exec)
 
+const isLocalProvider = () => !sagentSettings.apiProvider || sagentSettings.apiProvider === 'local';
 
-async function ensureSingleLocalModel(targetModel: string): Promise<string> {
-  try {
-    const { stdout } = await execAsync('lms status');
-    const loadedLines = stdout.split('\n').filter(line => line.trim().startsWith('· '));
-    const loadedModels = loadedLines.map(line => {
-      const parts = line.trim().substring(2).split(' - ');
-      return parts[0].trim();
-    }).filter(m => m !== '');
-
-    const isLoaded = loadedModels.some((m: string) => m === targetModel || m.includes(targetModel) || targetModel.includes(m));
-    
-    if (!isLoaded || loadedModels.length > 1) {
-      if (loadedModels.length > 0) {
-        await execAsync('lms unload --all');
-      }
-      if (targetModel) {
-        await execAsync(`lms load "${targetModel}"`);
-      }
-      
-      const statusRes = await execAsync('lms status');
-      const lines = statusRes.stdout.split('\n').filter(line => line.trim().startsWith('· '));
-      if (lines.length > 0) {
-         return lines[0].trim().substring(2).split(' - ')[0].trim();
-      }
-    } else if (isLoaded && loadedModels.length === 1) {
-       return loadedModels.find((m: string) => m === targetModel || m.includes(targetModel) || targetModel.includes(m)) || targetModel;
-    }
-  } catch(e) { console.error("Model load error:", e); }
-  return targetModel;
+/** LM Studio ve Ollama'nın adresi. localPort 0 ise sağlayıcının varsayılan portu kullanılır. */
+function localBaseUrl(): string {
+  const port = sagentSettings.localPort || (sagentSettings.apiProvider === 'ollama' ? 11434 : 1234);
+  return `http://127.0.0.1:${port}`;
 }
 
-async function getLoadedLocalModel(): Promise<string> {
-  try {
-    const { stdout } = await execAsync('lms status');
-    const loadedLines = stdout.split('\n').filter(line => line.trim().startsWith('· '));
-    if (loadedLines.length > 0) {
-      return loadedLines[0].trim().substring(2).split(' - ')[0].trim();
-    }
-  } catch {}
-  return '';
+/** Ayarlardaki maks çıktı; context elle seçildiyse onun yarısını geçmez. */
+function maxOutputTokens(): number {
+  const max = sagentSettings.maxOutputTokens || 8192;
+  return sagentSettings.contextLength ? Math.min(max, Math.floor(sagentSettings.contextLength / 2)) : max;
 }
 
-async function getFallbackModel(): Promise<string> {
-  try {
-    const mRes = await fetch('http://127.0.0.1:1234/v1/models');
-    if (mRes.ok) {
-      const mJson = await mRes.json();
-      if (mJson.data && mJson.data.length > 0) {
-        return mJson.data[0].id;
-      }
+// Context/GPU ayarı değişince bir sonraki istekte model yeniden yüklenir.
+let localModelDirty = false;
+// Bizim yüklediğimiz modellerde istenen context. LM Studio modelin sınırına kırpabilir; kırpılmış
+// değeri "uyuşmazlık" sayıp her mesajda yeniden yüklememek için tutulur.
+const requestedCtx = new Map<string, number>();
+
+/** Yerel modeli ayarlardaki context/GPU tercihiyle hazırlar ve kullanılacak model kimliğini döner.
+ * Ayar "otomatik" ise LM Studio'da yüklü olana dokunulmaz. */
+async function prepareLocalModel(requested?: string): Promise<string> {
+  const client = getLmsClient();
+  const loaded = await client.llm.listLoaded();
+  const want = requested || sagentSettings.apiModel || loaded[0]?.modelKey
+    || (await client.system.listDownloadedModels('llm'))[0]?.modelKey;
+  if (!want) throw new Error('LM Studio\'da indirilmiş model yok. Önce LM Studio\'dan bir model indir.');
+
+  let current = loaded.find(m => m.identifier === want || m.modelKey === want);
+  const wantCtx = sagentSettings.contextLength || 0;
+  const ctxMismatch = async () => requestedCtx.get(current!.identifier) !== wantCtx && (await current!.getContextLength()) !== wantCtx;
+  if (current && (localModelDirty || (wantCtx && (await ctxMismatch())))) {
+    await current.unload();
+    current = undefined;
+  }
+  if (sagentSettings.unloadOtherModels) {
+    for (const m of loaded) {
+      if (m.identifier !== want && m.modelKey !== want) await m.unload().catch(() => {});
     }
-  } catch {}
-  return 'local-model';
+  }
+  if (!current) {
+    const config: { contextLength?: number; gpu?: { ratio: number | 'max' | 'off' } } = {};
+    if (wantCtx) config.contextLength = wantCtx;
+    const g = sagentSettings.gpuOffload;
+    if (g && g !== 'auto') config.gpu = { ratio: g === 'max' || g === 'off' ? g : Number(g) };
+    current = await client.llm.load(want, { config });
+    requestedCtx.set(current.identifier, wantCtx);
+  }
+  localModelDirty = false;
+  return current.identifier;
 }
 
 let mainWindow: BrowserWindow | null = null;
@@ -94,7 +92,7 @@ async function getBrowserPage() {
 
 function getLmsClient(): LMStudioClient {
   if (!lmsClientInstance) {
-    lmsClientInstance = new LMStudioClient();
+    lmsClientInstance = new LMStudioClient({ baseUrl: localBaseUrl().replace(/^http/, 'ws') });
   }
   return lmsClientInstance;
 }
@@ -146,12 +144,18 @@ let sagentSettings: Record<string, any> = {
   apiModel: '',
   lastProjectPath: '',
   notificationsEnabled: true,
-  localPort: 1234,
+  localPort: 0, // 0 = sağlayıcının varsayılanı (LM Studio 1234, Ollama 11434)
   temperature: 0.3,
   autoDevServer: true,
   autoGitCommit: false,
   useNativeTools: false,
   reasoningMode: 'low',
+  contextLength: 0, // 0 = otomatik (LM Studio'da yüklü ayar)
+  gpuOffload: 'auto', // 'auto' | 'max' | 'off' | '0.25' | '0.5' | '0.75'
+  maxOutputTokens: 8192,
+  unloadOtherModels: true,
+  maxAgentTurns: 15,
+  commandTimeoutSec: 45,
 };
 
 // SafeStorage encryption for API keys
@@ -242,25 +246,18 @@ ipcMain.handle('chat-stream-start', async (event, messages, requestId: number, d
     activeController = new AbortController();
 
     let targetModel = sagentSettings.apiModel;
-    if (!sagentSettings.apiProvider || sagentSettings.apiProvider === 'local') {
-      const loaded = await getLoadedLocalModel();
-      if (loaded) {
-        targetModel = loaded;
-      } else if (!targetModel) {
-        targetModel = await getFallbackModel();
-      }
-      targetModel = await ensureSingleLocalModel(targetModel);
+    if (isLocalProvider()) {
+      targetModel = await prepareLocalModel();
     }
 
-    const localPort = sagentSettings.localPort || 1234;
-    let url = `http://127.0.0.1:${localPort}/v1/chat/completions`;
+    let url = `${localBaseUrl()}/v1/chat/completions`;
     let headers: any = { 'Content-Type': 'application/json' };
     let body: any = {
       model: targetModel || 'local-model',
       messages,
       temperature: sagentSettings.temperature ?? 0.3, // USE SETTING
       stream: true,
-      max_tokens: 8192,
+      max_tokens: maxOutputTokens(),
     };
 
     // Anthropic hariç tüm sağlayıcılar OpenAI'ın image_url formatını konuşuyor.
@@ -286,7 +283,7 @@ ipcMain.handle('chat-stream-start', async (event, messages, requestId: number, d
     // güvenilir şekilde işlemediği bilinen bir LM Studio davranışı/hatası.
     // useNativeTools AÇIKKEN aşağıdaki eski fetch tabanlı yol kullanılmaya devam ediyor
     // (tool_calls şeması SDK'nın tool modeliyle henüz eşleştirilmedi — ayrı bir iş).
-    if ((!sagentSettings.apiProvider || sagentSettings.apiProvider === 'local') && !sagentSettings.useNativeTools) {
+    if (isLocalProvider() && !sagentSettings.useNativeTools) {
       try {
         const lmsClient = getLmsClient();
         const model = await lmsClient.llm.model(targetModel);
@@ -294,7 +291,7 @@ ipcMain.handle('chat-stream-start', async (event, messages, requestId: number, d
         const prediction = model.respond(sdkMessages as any, {
           signal: activeController?.signal,
           temperature: sagentSettings.temperature ?? 0.3,
-          maxTokens: 8192,
+          maxTokens: maxOutputTokens(),
         } as any);
 
         for await (const fragment of prediction as any) {
@@ -337,7 +334,7 @@ ipcMain.handle('chat-stream-start', async (event, messages, requestId: number, d
     } else if (sagentSettings.apiProvider === 'gemini') {
       url = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
       headers['Authorization'] = `Bearer ${sagentSettings.apiKey}`;
-      body.model = sagentSettings.apiModel || 'gemini-1.5-pro-latest';
+      body.model = sagentSettings.apiModel || 'gemini-2.5-pro';
     } else if (sagentSettings.apiProvider === 'custom_openai') {
       let baseUrl = sagentSettings.apiBaseUrl || 'https://api.groq.com/openai/v1/chat/completions';
       // Kullanıcı sadece base URL yazmışsa (örn: http://localhost:5001), endpoint path'i ekle
@@ -350,13 +347,11 @@ ipcMain.handle('chat-stream-start', async (event, messages, requestId: number, d
       }
       body.model = sagentSettings.apiModel || 'llama-3.3-70b-versatile';
     } else if (sagentSettings.apiProvider === 'ollama') {
-      url = `http://127.0.0.1:${sagentSettings.localPort || 11434}/v1/chat/completions`;
       body.model = sagentSettings.apiModel || 'llama3';
     } else if (sagentSettings.apiProvider === 'anthropic') {
       url = 'https://api.anthropic.com/v1/messages';
       headers['x-api-key'] = sagentSettings.apiKey;
       headers['anthropic-version'] = '2023-06-01';
-      headers['anthropic-beta'] = 'prompt-caching-2024-07-31'; 
 
       let systemPrompt = '';
       const anthropicMessages: any[] = [];
@@ -392,7 +387,7 @@ ipcMain.handle('chat-stream-start', async (event, messages, requestId: number, d
       });
 
       body = {
-        model: sagentSettings.apiModel || 'claude-3-5-sonnet-20241022',
+        model: sagentSettings.apiModel || 'claude-sonnet-5',
         messages: anthropicMessages,
         ...(systemPrompt ? {
           system: [
@@ -403,7 +398,7 @@ ipcMain.handle('chat-stream-start', async (event, messages, requestId: number, d
             }
           ]
         } : {}),
-        max_tokens: 8192,
+        max_tokens: maxOutputTokens(),
         stream: true
       };
     }
@@ -483,6 +478,7 @@ ipcMain.handle('chat-stream-start', async (event, messages, requestId: number, d
 
     let chunkCount = 0;
     let totalBytes = 0;
+    let anthropicBuf = '';
 
     while (true) {
       if (requestId !== activeRequestId) break;
@@ -499,7 +495,10 @@ ipcMain.handle('chat-stream-start', async (event, messages, requestId: number, d
       const chunk = decoder.decode(value, { stream: true });
 
       if (sagentSettings.apiProvider === 'anthropic') {
-        const lines = chunk.split('\n');
+        // Bir SSE satırı iki ağ paketine bölünebilir; yarım kalan son satır bir sonraki pakete taşınır.
+        anthropicBuf += chunk;
+        const lines = anthropicBuf.split('\n');
+        anthropicBuf = lines.pop() ?? '';
         for (const line of lines) {
           if (line.startsWith('data: ') && line.trim() !== 'data: [DONE]') {
             try {
@@ -569,7 +568,7 @@ ipcMain.handle('check-connection', async () => {
       return { connected: !!sagentSettings.apiKey, model: sagentSettings.apiModel || 'Anthropic API' };
     }
 
-    const response = await fetch('http://127.0.0.1:1234/v1/models', { method: 'GET' });
+    const response = await fetch(`${localBaseUrl()}/v1/models`, { method: 'GET' });
     if (!response.ok) return { connected: false };
     const data = await response.json();
     return { connected: true, model: data.data?.[0]?.id || 'Local Model' };
@@ -615,7 +614,10 @@ ipcMain.handle('restore-file', async (event, filePath: string) => {
     const backupDir = path.join(parsed.dir, '.sagent_checkpoints');
     if (!fsSync.existsSync(backupDir)) return { error: 'Yedek klasörü bulunamadı.' };
     const files = await fs.readdir(backupDir);
-    const backups = files.filter(f => f.startsWith(`${parsed.name}_`) && f.endsWith(parsed.ext)).sort();
+    // "app_" öneki "app_config_<zaman>" yedeğini de yakalardı; zaman damgasına sabitle.
+    const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`^${escape(parsed.name)}_\\d{4}-\\d{2}-\\d{2}T[\\d-]+Z${escape(parsed.ext)}$`);
+    const backups = files.filter(f => re.test(f)).sort();
     if (backups.length === 0) return { error: 'Bu dosya için yedek bulunamadı.' };
     const latestBackup = path.join(backupDir, backups[backups.length - 1]);
     fsSync.copyFileSync(latestBackup, filePath);
@@ -669,29 +671,8 @@ ipcMain.handle('write-file', async (event, filePath: string, content: string) =>
       fsSync.mkdirSync(dir, { recursive: true });
     }
     backupFile(filePath);
-    let oldContent = '';
-    if (fsSync.existsSync(filePath)) {
-      oldContent = fsSync.readFileSync(filePath, 'utf-8');
-    }
-
     fsSync.writeFileSync(filePath, content, 'utf-8');
-
-    const oldLines = oldContent.split('\n');
-    const newLines = content.split('\n');
-
-    let added = 0;
-    let deleted = 0;
-    const oldSet = new Set(oldLines.map(l => l.trim()));
-    const newSet = new Set(newLines.map(l => l.trim()));
-
-    for (const line of newLines) {
-      if (line.trim() && !oldSet.has(line.trim())) added++;
-    }
-    for (const line of oldLines) {
-      if (line.trim() && !newSet.has(line.trim())) deleted++;
-    }
-
-    return { success: true, added, deleted };
+    return { success: true };
   } catch (error) {
     return { error: String(error) };
   }
@@ -856,16 +837,17 @@ ipcMain.handle('search-web', async (event, query: string) => {
 });
 
 ipcMain.handle('read-browser', async (event, url: string) => {
+  const win = new BrowserWindow({ show: false, webPreferences: { offscreen: true } });
   try {
-    const win = new BrowserWindow({ show: false, webPreferences: { offscreen: true } });
     await win.loadURL(url);
     // JS render işlemini bekle
     await new Promise(resolve => setTimeout(resolve, 2000));
     const content = await win.webContents.executeJavaScript('document.body.innerText');
-    win.destroy();
     return { content: content.substring(0, 8000) };
   } catch (error) {
     return { error: String(error) };
+  } finally {
+    win.destroy();
   }
 });
 
@@ -886,7 +868,7 @@ ipcMain.handle('get-settings', () => {
 
 ipcMain.handle('get-local-models', async () => {
   try {
-    const mRes = await fetch('http://127.0.0.1:1234/v1/models');
+    const mRes = await fetch(`${localBaseUrl()}/v1/models`);
     if (mRes.ok) {
       const mJson = await mRes.json();
       if (mJson.data && mJson.data.length > 0) {
@@ -899,44 +881,37 @@ ipcMain.handle('get-local-models', async () => {
 
 ipcMain.handle('set-setting', (_event, key: string, value: any) => {
   if (key in sagentSettings) {
+    if ((key === 'contextLength' || key === 'gpuOffload') && sagentSettings[key] !== value) localModelDirty = true;
+    if (key === 'localPort' || key === 'apiProvider') lmsClientInstance = null; // yeni adresle yeniden bağlan
     sagentSettings[key] = value;
   }
   saveSettings();
   return { success: true };
 });
 
+/** Geçmiş bütçesi için gerçek context uzunluğu (token). Bilinmiyorsa 0. */
+ipcMain.handle('get-context-length', async () => {
+  if (sagentSettings.contextLength) return sagentSettings.contextLength;
+  if (!isLocalProvider()) return 0;
+  try {
+    const loaded = await getLmsClient().llm.listLoaded();
+    const m = loaded.find(l => l.modelKey === sagentSettings.apiModel || l.identifier === sagentSettings.apiModel) || loaded[0];
+    return m ? await m.getContextLength() : 0;
+  } catch { return 0; }
+});
+
+/** Ayarlar ekranı için: indirilmiş modelin desteklediği en büyük context. */
+ipcMain.handle('get-model-max-context', async (_event, modelKey: string) => {
+  if (!isLocalProvider() || !modelKey) return 0;
+  try {
+    const models = await getLmsClient().system.listDownloadedModels('llm');
+    return models.find(m => m.modelKey === modelKey)?.maxContextLength || 0;
+  } catch { return 0; }
+});
+
 ipcMain.handle('show-notification', (event, title: string, body: string) => {
   if (sagentSettings.notificationsEnabled && Notification.isSupported()) {
     new Notification({ title, body }).show();
-  }
-});
-
-ipcMain.handle('git-log', async (event, dir: string) => {
-  try {
-    // Format string boşluk içermiyor, hiçbir shell'de tırnak gerektirmiyor (Windows/Powershell/cmd dahil).
-    const { stdout } = await execAsync('git log --pretty=format:%h%x1f%ci%x1f%s -n 30', { cwd: dir });
-    if (!stdout.trim()) return { commits: [] };
-    const commits = stdout.split('\n').filter(Boolean).map(line => {
-      const [hash, date, ...msgParts] = line.split('\x1f');
-      return { hash, date, message: msgParts.join('\x1f') };
-    });
-    return { commits };
-  } catch (error) {
-    return { error: String(error) };
-  }
-});
-
-ipcMain.handle('git-restore-to-commit', async (event, dir: string, hash: string) => {
-  try {
-    if (!/^[0-9a-fA-F]{4,40}$/.test(hash)) {
-      return { error: 'Geçersiz commit hash formatı.' };
-    }
-    // Kaydedilmemiş değişiklikler varsa önce stash'e alınır, sessizce kaybolmazlar.
-    await execAsync('git stash push -u -m "Sagent-oto-yedek-geri-donmeden-once"', { cwd: dir }).catch(() => {});
-    await execAsync(`git reset --hard ${hash}`, { cwd: dir });
-    return { success: true };
-  } catch (error) {
-    return { error: String(error) };
   }
 });
 
@@ -1009,134 +984,77 @@ ipcMain.handle('browser-action', async (event, action: string, params: { url?: s
   }
 });
 
-ipcMain.handle('run-command', async (event, command: string, cwd: string) => {
-  try {
-    let effectiveCwd = persistentWorkingDir || cwd;
-    const psCommand = command.replace(/\s*&&\s*/g, '; ');
-    
-    // Parse 'cd' commands to update state and extract remaining commands
-    const cmds = psCommand.split(';').map(c => c.trim()).filter(Boolean);
-    const commandsToRun = [];
-    
-    for (let cmd of cmds) {
-      if (cmd.startsWith('cd ') || cmd.startsWith('cd..') || cmd.startsWith('cd\\') || cmd.startsWith('cd/')) {
-        let target = cmd.substring(2).trim();
-        if (target.startsWith('"') && target.endsWith('"')) target = target.slice(1, -1);
-        if (target.startsWith("'") && target.endsWith("'")) target = target.slice(1, -1);
-        
-        const newCwd = path.resolve(effectiveCwd, target);
-        if (fsSync.existsSync(newCwd)) {
-          effectiveCwd = newCwd;
-          persistentWorkingDir = newCwd;
-        } else {
-          return { error: `Dizin bulunamadı: ${newCwd}`, cwd: effectiveCwd };
-        }
-      } else {
-        commandsToRun.push(cmd);
-      }
-    }
-    
-    const finalCommand = commandsToRun.join('; ');
-    if (!finalCommand) {
-      return { stdout: 'Dizin değiştirildi.', stderr: '', cwd: effectiveCwd };
-    }
-
-    const dangerous = ['rm ', 'del ', 'format ', 'rd '];
-    if (!sagentSettings.autoApprove && dangerous.some(d => finalCommand.includes(d))) {
-      const response = await dialog.showMessageBox({
-        type: 'warning',
-        buttons: ['İptal', 'Çalıştır'],
-        defaultId: 0,
-        title: 'Güvenlik Uyarısı (Sagent)',
-        message: `Ajan tehlikeli olabilecek bir komut çalıştırmak istiyor:\n\n${finalCommand}\n\nİzin veriyor musunuz?`
-      });
-      if (response.response === 0) {
-        return { error: 'Kullanıcı komutun çalıştırılmasını reddetti. (Güvenlik Engeli)', cwd: effectiveCwd };
-      }
-    }
-    
-    const { stdout, stderr } = await execAsync(finalCommand, { cwd: effectiveCwd, shell: 'powershell.exe', timeout: 45000 });
-    return { stdout, stderr, cwd: effectiveCwd };
-  } catch (error) {
-    return { error: String(error), cwd: persistentWorkingDir || cwd };
-  }
-});
-
-// 1. Interactive Terminal (PTY / Spawn)
-const processes = new Map<string, import('node:child_process').ChildProcess>();
-ipcMain.handle('spawn-command', (event, command: string, cwd: string, id: string) => {
+/** Komutu PowerShell 5.1 için hazırlar; baştaki `cd` kalıcı çalışma dizinini günceller. */
+function prepareShellCommand(command: string, cwd: string): { cmd: string; cwd: string } | { error: string; cwd: string } {
   let effectiveCwd = persistentWorkingDir || cwd;
-  const psCommand = command.replace(/\s*&&\s*/g, '; ');
-  
-  const cmds = psCommand.split(';').map(c => c.trim()).filter(Boolean);
-  const commandsToRun = [];
-  
-  for (let cmd of cmds) {
-    if (cmd.startsWith('cd ') || cmd.startsWith('cd..') || cmd.startsWith('cd\\') || cmd.startsWith('cd/')) {
-      let target = cmd.substring(2).trim();
-      if (target.startsWith('"') && target.endsWith('"')) target = target.slice(1, -1);
-      if (target.startsWith("'") && target.endsWith("'")) target = target.slice(1, -1);
-      
-      const newCwd = path.resolve(effectiveCwd, target);
-      if (fsSync.existsSync(newCwd)) {
-        effectiveCwd = newCwd;
-        persistentWorkingDir = newCwd;
-      }
-    } else {
-      commandsToRun.push(cmd);
-    }
+  const { cd, rest } = splitLeadingCd(command);
+  if (cd) {
+    const newCwd = path.resolve(effectiveCwd, cd);
+    if (!fsSync.existsSync(newCwd)) return { error: `Dizin bulunamadı: ${newCwd}`, cwd: effectiveCwd };
+    effectiveCwd = persistentWorkingDir = newCwd;
   }
+  return { cmd: andToPowerShell(rest), cwd: effectiveCwd };
+}
 
-  const finalCommand = commandsToRun.join('; ');
-  if (!finalCommand) return { success: true, id, cwd: effectiveCwd };
-
-  const p = spawn(finalCommand, { cwd: effectiveCwd, shell: 'powershell.exe' });
-  processes.set(id, p);
-  p.stdout.on('data', (data) => mainWindow?.webContents.send(`terminal-out-${id}`, data.toString()));
-  p.stderr.on('data', (data) => mainWindow?.webContents.send(`terminal-err-${id}`, data.toString()));
-  p.on('close', (code) => {
-    mainWindow?.webContents.send(`terminal-close-${id}`, code);
-    processes.delete(id);
-  });
-  return { success: true, id, cwd: effectiveCwd };
+ipcMain.handle('run-command', async (event, command: string, cwd: string) => {
+  const prep = prepareShellCommand(command, cwd);
+  if ('error' in prep) return prep;
+  if (!prep.cmd) return { stdout: 'Dizin değiştirildi.', stderr: '', cwd: prep.cwd };
+  try {
+    const { stdout, stderr } = await execAsync(prep.cmd, {
+      cwd: prep.cwd, shell: 'powershell.exe', timeout: (sagentSettings.commandTimeoutSec || 45) * 1000, maxBuffer: 1024 * 1024 * 20,
+    });
+    return { stdout, stderr, cwd: prep.cwd };
+  } catch (error: any) {
+    // Başarısız komutun çıktısı da modele lazım (derleme hataları vs.)
+    return { error: String(error), stdout: error?.stdout || '', stderr: error?.stderr || '', cwd: prep.cwd };
+  }
 });
-ipcMain.handle('send-input', (event, id: string, input: string) => {
-  const p = processes.get(id);
-  if (p) {
-    p.stdin?.write(input + '\n');
-    return { success: true };
-  }
-  return { error: 'Process not found' };
+
+// Arka plan süreçleri (dev server vb.). Çıktının son kısmı tutulur, ajan send_input ile okur/yazar.
+const processes = new Map<string, { proc: import('node:child_process').ChildProcess; out: string; code: number | null }>();
+const PROC_OUT_MAX = 20000;
+
+/** Sürecin yeni çıktısını `ms` kadar (ya da süreç bitene kadar) toplar. */
+function collectOutput(id: string, ms: number): Promise<{ output: string; exited: boolean; code: number | null }> {
+  const entry = processes.get(id)!;
+  const start = entry.out.length;
+  return new Promise(resolve => {
+    const done = () => resolve({ output: entry.out.slice(start), exited: entry.code !== null, code: entry.code });
+    const t = setTimeout(done, ms);
+    entry.proc.once('close', () => { clearTimeout(t); done(); });
+  });
+}
+
+ipcMain.handle('spawn-command', async (event, command: string, cwd: string, id: string) => {
+  const prep = prepareShellCommand(command, cwd);
+  if ('error' in prep) return prep;
+  if (!prep.cmd) return { success: true, id, output: 'Dizin değiştirildi.', exited: true, cwd: prep.cwd };
+  const proc = spawn(prep.cmd, { cwd: prep.cwd, shell: 'powershell.exe' });
+  const entry = { proc, out: '', code: null as number | null };
+  processes.set(id, entry);
+  const append = (d: Buffer) => { entry.out = (entry.out + d.toString()).slice(-PROC_OUT_MAX); };
+  proc.stdout.on('data', append);
+  proc.stderr.on('data', append);
+  proc.on('close', code => { entry.code = code ?? -1; });
+  const first = await collectOutput(id, 3000);
+  return { success: true, id, cwd: prep.cwd, ...first };
+});
+
+ipcMain.handle('send-input', async (event, id: string, input: string) => {
+  const entry = processes.get(id);
+  if (!entry) return { error: `Süreç bulunamadı: ${id}` };
+  if (entry.code !== null) return { error: `Süreç zaten bitti (çıkış kodu ${entry.code}).`, output: entry.out.slice(-4000) };
+  entry.proc.stdin?.write(input + '\n');
+  return { success: true, ...(await collectOutput(id, 1500)) };
 });
 
 ipcMain.handle('kill-process', (event, id: string) => {
-  const p = processes.get(id);
-  if (p) {
-    p.kill();
-    processes.delete(id);
-    return { success: true };
-  }
-  return { error: 'Process not found' };
-});
-
-// 2. LSP (Language Server Protocol) Integration
-ipcMain.handle('lsp-check', async (event, filePath: string) => {
-  try {
-    const ts = require('typescript');
-    const program = ts.createProgram([filePath], { noEmit: true, allowJs: true, jsx: ts.JsxEmit.ReactJSX });
-    const diagnostics = ts.getPreEmitDiagnostics(program);
-    let results = [];
-    for (const diag of diagnostics) {
-      if (diag.file) {
-        let { line } = ts.getLineAndCharacterOfPosition(diag.file, diag.start!);
-        let message = ts.flattenDiagnosticMessageText(diag.messageText, "\n");
-        results.push(`Satır ${line + 1}: ${message}`);
-      }
-    }
-    return { diagnostics: results.length ? results.join('\n') : 'LSP: Hata bulunamadı, kod temiz.' };
-  } catch (e) {
-    return { error: String(e) };
-  }
+  const entry = processes.get(id);
+  if (!entry) return { error: 'Process not found' };
+  entry.proc.kill();
+  processes.delete(id);
+  return { success: true };
 });
 
 // 3. RAG (Embedding tabanlı semantik arama, embedding modeli yoksa anahtar-kelimeye düşer)
@@ -1285,26 +1203,14 @@ ipcMain.handle('run-sub-agent', async (event, role: string, task: string, contex
       { role: 'user', content: `${task}\n\n---BAĞLAM (MEVCUT DURUM)---\n${contextData || '(yok)'}` }
     ];
 
-    let defaultLocalModel = sagentSettings.apiModel;
-    if (!sagentSettings.apiProvider || sagentSettings.apiProvider === 'local') {
-      const loaded = await getLoadedLocalModel();
-      if (loaded) {
-        defaultLocalModel = loaded;
-      } else if (!defaultLocalModel) {
-        defaultLocalModel = await getFallbackModel();
-      }
-    }
-
-    let url = 'http://127.0.0.1:1234/v1/chat/completions';
+    let url = `${localBaseUrl()}/v1/chat/completions`;
     let headers: any = { 'Content-Type': 'application/json' };
     let body: any = {
-      model: requestedModel || defaultLocalModel || 'local-model',
+      model: isLocalProvider() ? await prepareLocalModel(requestedModel) : (requestedModel || sagentSettings.apiModel || 'local-model'),
       messages: subAgentMessages,
       temperature: 0.2,
       stream: false,
-      max_tokens: 8192,
-      n_ctx: 81920,
-      num_ctx: 81920
+      max_tokens: maxOutputTokens(),
     };
 
     if (sagentSettings.apiProvider === 'openai') {
@@ -1316,15 +1222,15 @@ ipcMain.handle('run-sub-agent', async (event, role: string, task: string, contex
       headers['x-api-key'] = sagentSettings.apiKey;
       headers['anthropic-version'] = '2023-06-01';
       body = {
-        model: requestedModel || sagentSettings.apiModel || 'claude-3-5-sonnet-20240620',
-        max_tokens: 8192,
+        model: requestedModel || sagentSettings.apiModel || 'claude-sonnet-5',
+        max_tokens: maxOutputTokens(),
         system: sysPrompt,
         messages: [{ role: 'user', content: `${task}\n\n---BAĞLAM---\n${contextData || '(yok)'}` }]
       };
     } else if (sagentSettings.apiProvider === 'gemini') {
       url = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
       headers['Authorization'] = `Bearer ${sagentSettings.apiKey}`;
-      body.model = requestedModel || sagentSettings.apiModel || 'gemini-1.5-pro';
+      body.model = requestedModel || sagentSettings.apiModel || 'gemini-2.5-pro';
     } else if (sagentSettings.apiProvider === 'custom_openai') {
       let baseUrl = sagentSettings.apiBaseUrl || 'https://api.groq.com/openai/v1/chat/completions';
       if (baseUrl && !baseUrl.includes('/chat/completions')) {
@@ -1336,13 +1242,9 @@ ipcMain.handle('run-sub-agent', async (event, role: string, task: string, contex
       }
       body.model = requestedModel || sagentSettings.apiModel || 'llama-3.3-70b-versatile';
     } else if (sagentSettings.apiProvider === 'ollama') {
-      url = `http://127.0.0.1:${sagentSettings.localPort || 11434}/v1/chat/completions`;
       body.model = requestedModel || sagentSettings.apiModel || 'llama3';
     }
 
-        if (!sagentSettings.apiProvider || sagentSettings.apiProvider === 'local') {
-      body.model = await ensureSingleLocalModel(body.model);
-    }
     const response = await fetch(url, {
       method: 'POST',
       headers,

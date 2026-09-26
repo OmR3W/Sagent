@@ -12,6 +12,15 @@ export interface SagentSettings {
   autoGitCommit?: boolean;
   useNativeTools?: boolean;
   reasoningMode?: ReasoningMode;
+  /** Token. 0 = otomatik (LM Studio'da yüklü modelin ayarı). */
+  contextLength?: number;
+  /** 'auto' = LM Studio'nun kendi ayarı. */
+  gpuOffload?: 'auto' | 'max' | 'off' | '0.75' | '0.5' | '0.25';
+  maxOutputTokens?: number;
+  /** Seçili model yüklenirken LM Studio'daki diğer LLM'leri boşalt (VRAM'i tek modele ver). */
+  unloadOtherModels?: boolean;
+  maxAgentTurns?: number;
+  commandTimeoutSec?: number;
 }
 
 export type ReasoningMode = 'off' | 'low' | 'medium' | 'high';
@@ -24,12 +33,18 @@ export const DEFAULT_SETTINGS: SagentSettings = {
   apiModel: '',
   lastProjectPath: '',
   notificationsEnabled: true,
-  localPort: 1234,
+  localPort: 0,
   temperature: 0.3,
   autoDevServer: true,
   autoGitCommit: false,
   useNativeTools: false,
-  reasoningMode: 'low'
+  reasoningMode: 'low',
+  contextLength: 0,
+  gpuOffload: 'auto',
+  maxOutputTokens: 8192,
+  unloadOtherModels: true,
+  maxAgentTurns: 15,
+  commandTimeoutSec: 45,
 };
 
 export interface Message {
@@ -81,15 +96,10 @@ export interface PendingApproval {
   after?: string;
   toolType: string;
   autoCount?: number;
-  execute: () => Promise<void>;
+  /** Onaylanınca çalışır; dönen metin modele geri bildirilir. */
+  execute: () => Promise<string>;
 }
 
-export interface NativeToolCallAccumulator {
-  [index: number]: { id: string; name: string; argsBuffer: string };
-}
-
-export const MAX_AUTO_TURNS = 15;
-export const CONTEXT_CHAR_BUDGET = 24000;
 export const KEEP_RECENT_VERBATIM = 8;
 export const MAX_TERMINAL_LINES = 500;
 

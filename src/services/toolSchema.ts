@@ -219,18 +219,6 @@ export const NATIVE_TOOL_SCHEMA = [
   {
     type: 'function',
     function: {
-      name: 'lsp_check',
-      description: 'Bir TypeScript/JavaScript dosyasında sözdizimi/tip hatası kontrolü yapar.',
-      parameters: {
-        type: 'object',
-        properties: { file: { type: 'string' } },
-        required: ['file'],
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
       name: 'cargo_check',
       description: 'Rust projesinde "cargo check" çalıştırır.',
       parameters: { type: 'object', properties: {}, required: [] },
