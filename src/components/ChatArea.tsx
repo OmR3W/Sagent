@@ -16,7 +16,6 @@ interface Props {
   onRewind: (id: string) => void;
   onApplyCode: (code: string) => void;
   onRunCommand: (cmd: string) => void;
-  isTerminalOpen: boolean;
 }
 
 const StatusLine: React.FC<{ text: string }> = ({ text }) => {
@@ -103,7 +102,6 @@ export const ChatArea: React.FC<Props> = (p) => {
       {showScrollButton && (
         <button
           className="scroll-bottom-btn"
-          style={{ bottom: p.isTerminalOpen ? '320px' : '100px' }}
           onClick={() => endRef.current?.scrollIntoView({ behavior: 'smooth' })}
           title="En aşağı kaydır"
         >

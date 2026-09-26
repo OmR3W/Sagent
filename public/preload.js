@@ -20,7 +20,19 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   listDir: (path) => ipcRenderer.invoke('list-dir', path),
   readFile: (path) => ipcRenderer.invoke('read-file', path),
   writeFile: (path, content) => ipcRenderer.invoke('write-file', path, content),
-  runCommand: (command, cwd) => ipcRenderer.invoke('run-command', command, cwd),
+  listFiles: (root) => ipcRenderer.invoke('list-files', root),
+  watchRoot: (root) => ipcRenderer.invoke('watch-root', root),
+  ptyCreate: (cwd, cols, rows) => ipcRenderer.invoke('pty-create', cwd, cols, rows),
+  ptyWrite: (id, data) => ipcRenderer.send('pty-write', id, data),
+  ptyResize: (id, cols, rows) => ipcRenderer.send('pty-resize', id, cols, rows),
+  ptyKill: (id) => ipcRenderer.send('pty-kill', id),
+  /** pty-data / pty-exit / fs-changed dinler; dinlemeyi bırakan fonksiyonu döndürür. */
+  on: (channel, callback) => {
+    if (!['pty-data', 'pty-exit', 'fs-changed'].includes(channel)) throw new Error(`Bilinmeyen kanal: ${channel}`);
+    const listener = (_event, ...args) => callback(...args);
+    ipcRenderer.on(channel, listener);
+    return () => ipcRenderer.removeListener(channel, listener);
+  },
   setSetting: (key, value) => ipcRenderer.invoke('set-setting', key, value),
   getSettings: () => ipcRenderer.invoke('get-settings'),
   mcpStatus: (root) => ipcRenderer.invoke('mcp-status', root),

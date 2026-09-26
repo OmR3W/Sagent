@@ -1,6 +1,7 @@
 import React, { useRef, useState, useMemo, useEffect } from 'react';
-import type { FileItem, PermissionMode } from '../types';
+import type { IdeContext, PermissionMode } from '../types';
 import { MODES, type Usage } from '../hooks/useChat';
+import { baseName, dirName, ideLabel, joinPath, rankFiles, samePath } from '../paths';
 
 interface ChatInputProps {
   input: string;
@@ -13,8 +14,10 @@ interface ChatInputProps {
   onToggleContextFile: (path: string) => void;
   attachedImage: string | null;
   onImageAttach: (img: string | null) => void;
-  files: FileItem[];
-  currentPath: string | null;
+  root: string | null;
+  /** Mesajla birlikte gidecek editör bağlamı; null = gönderilmez. */
+  ide: IdeContext | null;
+  onDismissIde: () => void;
   mode: PermissionMode;
   onModeChange: (m: PermissionMode) => void;
   onCycleMode: () => void;
@@ -24,8 +27,9 @@ interface ChatInputProps {
 export const ChatInput: React.FC<ChatInputProps> = ({
   input, onInputChange, onSend, onStop, running, isConnected,
   contextFiles, onToggleContextFile, attachedImage, onImageAttach,
-  files, currentPath, mode, onModeChange, onCycleMode, usage,
+  root, ide, onDismissIde, mode, onModeChange, onCycleMode, usage,
 }) => {
+  const [projectFiles, setProjectFiles] = useState<string[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -52,11 +56,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     e.target.value = '';
   };
 
-  const atMatches = useMemo(() => {
-    if (atQuery === null) return [];
-    const q = atQuery.toLowerCase();
-    return files.filter(f => !f.isDirectory && f.name.toLowerCase().includes(q)).slice(0, 8);
-  }, [atQuery, files]);
+  const atMatches = useMemo(() => (atQuery === null ? [] : rankFiles(projectFiles, atQuery, 8)), [atQuery, projectFiles]);
 
   const closeAtMenu = () => {
     setAtQuery(null);
@@ -71,15 +71,16 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     const atIdx = uptoCursor.lastIndexOf('@');
     const between = uptoCursor.slice(atIdx + 1);
     if (atIdx === -1 || /\s/.test(between)) { closeAtMenu(); return; }
+    if (atQuery === null && root) window.sagentAPI.listFiles(root).then(setProjectFiles);
     setAtQuery(between);
     setAtStartIndex(atIdx);
     setSelectedIndex(0);
   };
 
-  const pickFile = (file: FileItem) => {
-    if (atStartIndex === -1 || !currentPath) return;
-    const fullPath = currentPath + '\\' + file.name;
-    if (!contextFiles.includes(fullPath)) onToggleContextFile(fullPath);
+  const pickFile = (rel: string) => {
+    if (atStartIndex === -1 || !root) return;
+    const fullPath = joinPath(root, rel);
+    if (!contextFiles.some(f => samePath(f, fullPath))) onToggleContextFile(fullPath);
     const cursor = textareaRef.current?.selectionStart ?? input.length;
     const before = input.slice(0, atStartIndex);
     onInputChange(before + input.slice(cursor));
@@ -116,11 +117,16 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           </div>
         )}
 
-        {contextFiles.length > 0 && (
+        {(contextFiles.length > 0 || ide) && (
           <div className="message-attached">
+            {ide && (
+              <span className="file-chip file-chip--ide" title={`${ide.path}\nMesajla birlikte editör bağlamı olarak gider`}>
+                ⧉ {ideLabel(ide)} <button onClick={onDismissIde} title="Bu mesajda gönderme">✕</button>
+              </span>
+            )}
             {contextFiles.map(f => (
               <span key={f} className="file-chip" title={f}>
-                @{f.split(/[\\/]/).pop()} <button onClick={() => onToggleContextFile(f)}>✕</button>
+                @{baseName(f)} <button onClick={() => onToggleContextFile(f)}>✕</button>
               </span>
             ))}
           </div>
@@ -130,12 +136,12 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           <div className="chat-mention-menu">
             {atMatches.map((f, i) => (
               <div
-                key={f.name}
+                key={f}
                 className={`chat-mention-item ${i === selectedIndex ? 'chat-mention-item--active' : ''}`}
                 onMouseDown={e => { e.preventDefault(); pickFile(f); }}
                 onMouseEnter={() => setSelectedIndex(i)}
               >
-                📄 {f.name}
+                {baseName(f)} <span className="chat-mention-dir">{dirName(f)}</span>
               </div>
             ))}
           </div>

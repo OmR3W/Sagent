@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import type { Message } from '../../src/types.ts';
 import { extractTextToolCalls, splitThink, toAnthropic, toOllama, toOpenAI } from './llm.ts';
-import { applyEdit, bashKey, htmlToText, newChat, parseDuckDuckGo } from './tools.ts';
+import { applyEdit, bashKey, htmlToText, listProjectFiles, newChat, parseDuckDuckGo } from './tools.ts';
+import fs from 'node:fs';
+import os from 'node:os';
 import { autoAllowed, cutIndex, modelView } from './loop.ts';
 
 // applyEdit
@@ -92,5 +94,14 @@ assert.equal(bashKey('echo $(whoami)'), null);
 assert.equal(htmlToText('<script>x</script><h2>Başlık</h2><p>a &amp; b <a href="/d">link</a></p>', 'https://e.com/'), '## Başlık\na & b link (https://e.com/d)');
 const ddg = parseDuckDuckGo('<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fex.com%2F">Ex <b>ample</b></a><a class="result__snippet">snip &amp; more</a>');
 assert.deepEqual(ddg, [{ title: 'Ex ample', url: 'https://ex.com/', snippet: 'snip & more' }]);
+
+// .gitignore: kökteki ve alt klasördekiler (kendi klasörüne göre)
+const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'sagent-ig-'));
+for (const [p, c] of Object.entries({ '.gitignore': 'dist\n', 'dist/x.js': '', 'sub/.gitignore': '/target\n', 'sub/target/a.o': '', 'sub/src/target.rs': '', 'target/keep.txt': '', 'a.ts': '' })) {
+  fs.mkdirSync(path.dirname(path.join(proj, p)), { recursive: true });
+  fs.writeFileSync(path.join(proj, p), c);
+}
+assert.deepEqual((await listProjectFiles(proj)).sort(), ['.gitignore', 'a.ts', 'sub/.gitignore', 'sub/src/target.rs', 'target/keep.txt']);
+fs.rmSync(proj, { recursive: true });
 
 console.log('agent.check: tamam');

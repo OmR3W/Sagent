@@ -97,9 +97,9 @@ export function decode(buf: Buffer): { text: string; enc: Enc } {
   if (buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) return { text: buf.toString('utf8').slice(1), enc: 'utf8bom' };
   return { text: buf.toString('utf8'), enc: 'utf8' };
 }
-const encode = (text: string, enc: Enc) =>
+export const encode = (text: string, enc: Enc) =>
   enc === 'utf16le' ? Buffer.from('﻿' + text, 'utf16le') : Buffer.from((enc === 'utf8bom' ? '﻿' : '') + text, 'utf8');
-const isBinary = (buf: Buffer) => !(buf[0] === 0xff && buf[1] === 0xfe) && buf.subarray(0, 8000).includes(0);
+export const isBinary = (buf: Buffer) => !(buf[0] === 0xff && buf[1] === 0xfe) && buf.subarray(0, 8000).includes(0);
 
 /** Uzun çıktının başını ve (daha önemli olan) sonunu tutar. */
 export function clipMiddle(s: string, cap: number): string {
@@ -133,16 +133,53 @@ async function staleCheck(ctx: ToolContext, abs: string, p: string): Promise<Too
   return null;
 }
 
+/** .gitignore eşleyicisi. Alt klasörlerdeki .gitignore'lar da (git gibi, kendi klasörlerine göre) ilk sorulduklarında okunur. */
+// ponytail: alt .gitignore'daki "!" üst klasörün kuralını geri almaz; gerekirse tek ignore örneğinde birleştir.
 async function loadIgnore(root: string) {
-  const ig = ignoreLib().add(['node_modules', '.git']);
-  try { ig.add(await fs.readFile(path.join(root, '.gitignore'), 'utf8')); } catch { /* .gitignore yok */ }
-  return (abs: string) => isInside(root, abs) && abs !== root && ig.ignores(toPosix(path.relative(root, abs)));
+  const base = ignoreLib().add(['node_modules', '.git']);
+  const cache = new Map<string, ReturnType<typeof ignoreLib> | null>();
+  const rulesOf = (dir: string) => {
+    let ig = cache.get(dir);
+    if (ig === undefined) {
+      try { ig = ignoreLib().add(fsSync.readFileSync(path.join(dir, '.gitignore'), 'utf8')); } catch { ig = null; }
+      cache.set(dir, ig);
+    }
+    return ig;
+  };
+  return (abs: string, dir = false) => {
+    if (!isInside(root, abs) || abs === root) return false;
+    const suffix = dir ? '/' : '';
+    const parts = path.relative(root, abs).split(path.sep);
+    if (base.ignores(parts.join('/') + suffix)) return true;
+    for (let i = 0; i < parts.length; i++) {
+      if (rulesOf(path.join(root, ...parts.slice(0, i)))?.ignores(parts.slice(i).join('/') + suffix)) return true;
+    }
+    return false;
+  };
+}
+
+/** Hızlı açma ve @ menüsü için proje dosyaları (göreli, / ayraçlı). .gitignore'daki klasörlere girilmez. */
+export async function listProjectFiles(root: string, cap = 20_000): Promise<string[]> {
+  const ignored = await loadIgnore(root);
+  const out: string[] = [];
+  // fs.glob nokta dosyalarını (.env, .github) atlıyor; elle yürü.
+  const walk = async (dir: string) => {
+    for (const d of await fs.readdir(dir, { withFileTypes: true }).catch(() => [])) {
+      if (out.length >= cap) return;
+      const abs = path.join(dir, d.name);
+      if (ignored(abs, d.isDirectory())) continue;
+      if (d.isDirectory()) await walk(abs);
+      else if (d.isFile()) out.push(toPosix(path.relative(root, abs)));
+    }
+  };
+  await walk(root);
+  return out;
 }
 
 // ---------- Kabuk ----------
 
 let gitBash: string | null | undefined;
-function findGitBash(): string | null {
+export function findGitBash(): string | null {
   if (gitBash !== undefined) return gitBash;
   if (process.platform !== 'win32') return (gitBash = '/bin/bash');
   const dirs = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs')]

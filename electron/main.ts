@@ -9,7 +9,8 @@ import { DEFAULT_SETTINGS, type AgentEvent, type McpServerStatus, type Message, 
 import { ollama, type LlmConfig } from './agent/llm.ts'
 import { compactNow, runAgent } from './agent/loop.ts'
 import { closeMcp, syncMcp } from './agent/mcp.ts'
-import { decode, isInside, killAllBackground, newChat, resolveShell, rewind, runCommand, toPosix, type ChatState } from './agent/tools.ts'
+import { decode, encode, isBinary, isInside, killAllBackground, newChat, resolveShell, rewind, toPosix, type ChatState } from './agent/tools.ts'
+import { killTerminals, registerIde } from './ide.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -235,6 +236,7 @@ function createWindow() {
   } else {
     mainWindow.loadFile(path.join(__dirname, '../dist/index.html'))
   }
+  mainWindow.webContents.on('did-start-loading', killTerminals) // yenilemede eski terminaller kalmasın
   mainWindow.on('closed', () => { mainWindow = null })
 }
 
@@ -253,6 +255,7 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   current?.controller.abort()
   killAllBackground()
+  killTerminals()
   closeMcp()
 })
 
@@ -288,22 +291,30 @@ function endRun(controller: AbortController) {
   if (current?.controller === controller) current = null
 }
 
-/** @ ile eklenen dosyaları mesaja gömer ve "okunmuş" sayar (düzenlenebilsinler). */
+/** @ ile eklenen dosyaları ve editör bağlamını mesaja gömer; eklenen dosyalar "okunmuş" sayılır (düzenlenebilsinler). */
 async function expandAttachments(msg: Message, chat: ChatState): Promise<Message> {
-  if (!msg.attachedFiles?.length || msg.attached) return msg
+  if (msg.attached) return msg
+  const rel = (abs: string) => isInside(chat.root, abs) ? toPosix(path.relative(chat.root, abs)) : abs
   const parts: string[] = []
-  for (const f of msg.attachedFiles) {
+  for (const f of msg.attachedFiles ?? []) {
     const abs = path.resolve(chat.root, f)
     try {
       const st = await fs.stat(abs)
       if (!st.isFile()) continue
       const text = decode(await fs.readFile(abs)).text
       chat.reads.set(abs, st.mtimeMs)
-      const rel = isInside(chat.root, abs) ? toPosix(path.relative(chat.root, abs)) : abs
-      parts.push(`<file path="${rel}">\n${text.length > 50_000 ? text.slice(0, 50_000) + '\n… [truncated; use read_file with offset for the rest]' : text}\n</file>`)
+      parts.push(`<file path="${rel(abs)}">\n${text.length > 50_000 ? text.slice(0, 50_000) + '\n… [truncated; use read_file with offset for the rest]' : text}\n</file>`)
     } catch { /* silinmiş dosya: atla */ }
   }
-  return parts.length ? { ...msg, attached: `The user attached these files:\n${parts.join('\n')}` } : msg
+  const out = parts.length ? [`The user attached these files:\n${parts.join('\n')}`] : []
+  const ide = msg.ide
+  if (ide) {
+    const file = rel(path.resolve(chat.root, ide.path))
+    out.push(ide.text
+      ? `The user selected lines ${ide.startLine}-${ide.endLine} of ${file} in the editor (may include unsaved changes):\n<selection>\n${ide.text}\n</selection>`
+      : `The user has ${file} open in the editor. This may or may not be related to the current task.`)
+  }
+  return out.length ? { ...msg, attached: out.join('\n\n') } : msg
 }
 
 ipcMain.handle('agent-run', async (e, { chatId, root, messages, userMessage }: { chatId: string; root: string; messages: Message[]; userMessage: Message }) => {
@@ -497,31 +508,27 @@ ipcMain.handle('list-dir', async (_e, dir: string) => {
 
 ipcMain.handle('read-file', async (_e, file: string) => {
   try {
-    return { content: decode(await fs.readFile(file)).text }
+    const buf = await fs.readFile(file)
+    if (isBinary(buf)) return { error: 'İkili dosya; editörde açılamaz.' }
+    return { content: decode(buf).text }
   } catch (error) {
     return { error: String(error) }
   }
 })
 
+/** Dosyanın mevcut kodlaması (UTF-8 BOM / UTF-16) korunur. */
 ipcMain.handle('write-file', async (_e, file: string, content: string) => {
   try {
+    const enc = await fs.readFile(file).then(b => decode(b).enc, () => 'utf8' as const)
     await fs.mkdir(path.dirname(file), { recursive: true })
-    await fs.writeFile(file, content, 'utf-8')
+    await fs.writeFile(file, encode(content, enc))
     return { success: true }
   } catch (error) {
     return { error: String(error) }
   }
 })
 
-// Kullanıcının terminal paneli. Proje değişince dizin projenin köküne döner.
-let terminal = { root: '', cwd: '' }
-ipcMain.handle('run-command', async (_e, command: string, root: string) => {
-  if (terminal.root !== root) terminal = { root, cwd: root }
-  const r = await runCommand(command, terminal.cwd, resolveShell(settings.shell), settings.commandTimeoutSec || 120)
-  terminal.cwd = r.cwd
-  const note = r.timedOut ? '\n[zaman aşımı, süreç durduruldu]' : r.code ? `\n[çıkış kodu ${r.code}]` : ''
-  return { stdout: r.output.trimEnd() + note, stderr: '', cwd: r.cwd }
-})
+registerIde(() => resolveShell(settings.shell))
 
 // ---------- Oturumlar ----------
 

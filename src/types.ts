@@ -112,7 +112,12 @@ export interface Message {
   attached?: string;
   /** @ ile eklenen dosya yolları. */
   attachedFiles?: string[];
+  /** Gönderilirken editörde açık olan dosya / seçim. */
+  ide?: IdeContext;
 }
+
+/** Sohbete giden editör bağlamı: açık dosya ve (varsa) seçili satırlar. */
+export interface IdeContext { path: string; startLine?: number; endLine?: number; text?: string }
 
 export interface PermissionRequest {
   id: string;
@@ -166,5 +171,3 @@ export interface ConnectionStatus {
   connected: boolean;
   model?: string;
 }
-
-export const MAX_TERMINAL_LINES = 500;

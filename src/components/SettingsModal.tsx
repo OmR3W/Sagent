@@ -241,7 +241,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
         </div>
 
         <div className="settings-group">
-          <label>Ajanın komut kabuğu</label>
+          <label>Komut kabuğu (ajan ve terminal)</label>
           <select
             className="settings-input"
             value={settings.shell ?? 'auto'}

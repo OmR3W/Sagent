@@ -4,6 +4,7 @@ import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { vscDarkPlus } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import type { Message } from '../types';
 import { ToolBlock } from './ToolBlock';
+import { baseName, ideLabel } from '../paths';
 
 interface MarkdownProps {
   children: string;
@@ -48,8 +49,6 @@ interface Props {
   onRunCommand?: (cmd: string) => void;
 }
 
-const baseName = (p: string) => p.split(/[\\/]/).pop();
-
 export const MessageBubble: React.FC<Props> = ({ msg, results, running, onRewind, onApplyCode, onRunCommand }) => {
   if (msg.summary) {
     return (
@@ -66,8 +65,11 @@ export const MessageBubble: React.FC<Props> = ({ msg, results, running, onRewind
       <div className="message-row message-row--user">
         <div className="message-bubble message-bubble--user">
           {images.map((src, k) => <img key={k} src={src} alt="Ek" className="message-image" />)}
-          {msg.attachedFiles?.length ? (
-            <div className="message-attached">{msg.attachedFiles.map(f => <span key={f} className="file-chip" title={f}>@{baseName(f)}</span>)}</div>
+          {msg.attachedFiles?.length || msg.ide ? (
+            <div className="message-attached">
+              {msg.ide && <span className="file-chip file-chip--ide" title={msg.ide.path}>⧉ {ideLabel(msg.ide)}</span>}
+              {msg.attachedFiles?.map(f => <span key={f} className="file-chip" title={f}>@{baseName(f)}</span>)}
+            </div>
           ) : null}
           <div className="message-text">{msg.content}</div>
           {msg.id && onRewind && !running && (

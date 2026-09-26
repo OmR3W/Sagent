@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
-import type { AgentEvent, Message, PermissionDecision, PermissionMode, PermissionRequest } from '../types';
+import type { AgentEvent, IdeContext, Message, PermissionDecision, PermissionMode, PermissionRequest } from '../types';
 
 export const MODES: { value: PermissionMode; label: string; hint: string }[] = [
   { value: 'default', label: 'Varsayılan', hint: 'Düzenleme ve komutlarda onay ister' },
@@ -18,11 +18,13 @@ interface Options {
   mode: PermissionMode;
   onModeChange: (m: PermissionMode) => void;
   saveSession: (id: string, messages: Message[]) => void;
+  /** Gönderim anındaki editör bağlamı (açık dosya / seçim). */
+  getIdeContext: () => IdeContext | null;
 }
 
 const EMPTY = { text: '', reasoning: '' };
 
-export function useChat({ currentPath, contextFiles, clearContextFiles, mode, onModeChange, saveSession }: Options) {
+export function useChat({ currentPath, contextFiles, clearContextFiles, mode, onModeChange, saveSession, getIdeContext }: Options) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
@@ -111,6 +113,7 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
       content: text,
       images: attachedImage ? [attachedImage] : undefined,
       attachedFiles: contextFiles.length ? [...contextFiles] : undefined,
+      ide: getIdeContext() ?? undefined,
     };
     const id = chatIdRef.current;
     const history = messagesRef.current;
