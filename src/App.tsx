@@ -7,6 +7,7 @@ import { Sidebar, type SideTab } from './components/Sidebar';
 import { ChatArea } from './components/ChatArea';
 import { ChatInput } from './components/ChatInput';
 import { Timeline } from './components/Timeline';
+import { BestOfPanel } from './components/BestOfPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { PreviewCanvas } from './components/PreviewCanvas';
 import { Editor, type EditorHandle } from './components/Editor';
@@ -105,6 +106,7 @@ function App() {
     mode,
     onModeChange: m => updateSetting('permissionMode', m),
     saveSession,
+    deleteSession,
     getIdeContext: () => (ide ? editorRef.current?.context() ?? null : null),
     openPermissions: () => { setSettingsSection('settings-permissions'); setShowSettings(true); },
   });
@@ -117,6 +119,10 @@ function App() {
   const background = Object.entries(chat.busy).filter(([id]) => id !== chat.chatId).map(([, s]) => s);
 
   useEffect(() => setTimeline(false), [chat.chatId]);
+  const openSession = async (id: string) => {
+    const s = await loadSession(id);
+    if (s) chat.loadChat(id, s.messages, s.worktree);
+  };
   const openTimeline = () => {
     setTimeline(null);
     chat.checkpoints().then(f => setTimeline(t => (t === false ? t : f))); // bu arada kapandıysa açma
@@ -208,10 +214,7 @@ function App() {
             root={project.root}
             activeFile={activeFile}
             contextFiles={project.contextFiles}
-            onSelectSession={async id => {
-              const s = await loadSession(id);
-              if (s) chat.loadChat(id, s.messages, s.worktree);
-            }}
+            onSelectSession={openSession}
             onOpenHit={async (id, index, query) => {
               const s = await loadSession(id);
               if (!s) return;
@@ -308,6 +311,9 @@ Projeye birleştirilmemiş değişiklikler kaybolur.`)) await window.sagentAPI.w
             onRunCommand={runInTerminal}
             focus={focusMsg}
           />
+          {chat.bestOf.map(g => (
+            <BestOfPanel key={g.id} group={g} busy={chat.busy} current={chat.chatId} onOpen={openSession} onPick={aid => chat.pickBest(g.id, aid)} onCancel={() => chat.cancelBestOf(g.id)} />
+          ))}
           <ChatInput
             input={chat.input}
             onInputChange={chat.setInput}

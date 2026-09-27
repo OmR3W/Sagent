@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { addWorktree, git, mergeWorktree, removeWorktree, reviewDiff, type ReviewDiff } from './git.ts'
+import { addWorktree, git, mergeWorktree, removeWorktree, reviewDiff, worktreeStat, type ReviewDiff } from './git.ts'
 
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'sagent-wt-'))
 const g = async (args: string[], cwd = repo) => { const r = await git(cwd, args); assert.ok(r.ok, `git ${args.join(' ')}: ${r.err}`); return r.out }
@@ -27,6 +27,21 @@ const m = await mergeWorktree(wt, 'ajan işi')
 assert.ok('ok' in m, JSON.stringify(m))
 assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'iki\n')
 assert.deepEqual((await g(['diff', '--cached', '--name-only'])).trim().split('\n').sort(), ['a.txt', 'yeni.txt'])
+
+// Best-of-N: worktree'de commit'lenmiş + commit'lenmemiş + yeni dosya hepsi sayılır; bizim olmayan dal boş.
+{
+  const b = await addWorktree(repo, 'bon')
+  assert.ok(!('error' in b))
+  fs.writeFileSync(path.join(b.path, 'c1.txt'), 'c\n')
+  await g(['add', '.'], b.path)
+  await g(['commit', '-qm', 'ajan commit'], b.path)
+  fs.writeFileSync(path.join(b.path, 'a.txt'), 'dört\n')
+  fs.writeFileSync(path.join(b.path, 'yeni ad.txt'), 'y\n')
+  const st = await worktreeStat(b)
+  assert.ok(['a.txt', 'c1.txt', 'yeni ad.txt'].every(f => st.includes(f)) && /3 files changed/.test(st), st)
+  assert.equal(await worktreeStat({ ...b, branch: 'main' }), '')
+  assert.ok('ok' in await removeWorktree(b))
+}
 
 assert.ok('error' in await removeWorktree({ ...wt, branch: 'main' }), 'başka dal silinmemeli')
 assert.ok('ok' in await removeWorktree(wt))

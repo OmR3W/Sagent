@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   worktreeAdd: (project, name) => ipcRenderer.invoke('worktree-add', project, name),
   worktreeMerge: (wt, message) => ipcRenderer.invoke('worktree-merge', wt, message),
   worktreeRemove: (wt) => ipcRenderer.invoke('worktree-remove', wt),
+  worktreeStat: (wt) => ipcRenderer.invoke('worktree-stat', wt),
   debugConfigs: (root) => ipcRenderer.invoke('debug-configs', root),
   debugStart: (root, cfg, breakpoints, file) => ipcRenderer.invoke('debug-start', root, cfg, breakpoints, file),
   debugCommand: (cmd) => ipcRenderer.invoke('debug-command', cmd),

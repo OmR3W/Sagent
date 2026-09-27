@@ -1,6 +1,9 @@
 import { useState, useEffect, useRef } from 'react';
 import type { Message, SessionSummary, Worktree } from '../types';
 
+/** Kenar çubuğu başlığı: en çok 40 karakter. */
+export const cutTitle = (s: string) => (s.length > 40 ? s.slice(0, 40) + '…' : s);
+
 export function useSession() {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const sessionsRef = useRef<SessionSummary[]>([]);
@@ -15,16 +18,14 @@ export function useSession() {
 
   useEffect(() => { loadSessions(); }, []);
 
-  /** forkOf: dallandırılan sohbet; başlık "↳ <asıl başlık>" olur. */
-  const saveSession = async (id: string, messages: Message[], worktree?: Worktree, forkOf?: string) => {
+  /** title: yeni sohbetin başlığı (dal, best-of-n denemesi); yoksa ilk kullanıcı mesajı. */
+  const saveSession = async (id: string, messages: Message[], worktree?: Worktree, title?: string) => {
     const existing = sessionsRef.current.find(s => s.id === id);
     if (!messages.length && !existing) return; // kayıtlı sohbet boşaltılabilir (ilk mesaja geri alma)
-    const cut = (s: string) => (s.length > 40 ? s.slice(0, 40) + '…' : s);
     const firstUser = messages.find(m => m.role === 'user' && !m.summary)?.content ?? 'Yeni Sohbet';
-    const parent = forkOf && sessionsRef.current.find(s => s.id === forkOf)?.title;
     const res = await window.sagentAPI.saveSession({
       id,
-      title: existing?.title ?? (forkOf ? `↳ ${parent ?? cut(firstUser)}` : cut(firstUser)),
+      title: existing?.title ?? title ?? cutTitle(firstUser),
       createdAt: existing?.createdAt ?? new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       totalTokens: Math.ceil(messages.reduce((n, m) => n + (m.content?.length || 0), 0) / 4),

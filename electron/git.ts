@@ -78,6 +78,16 @@ export async function reviewDiff(root: string, arg: string): Promise<ReviewDiff 
   }
 }
 
+/** Best-of-N karşılaştırması: worktree'nin açıldığı yerden beri tüm değişiklik (commit'li, commit'siz, yeni dosyalar), --stat. */
+export async function worktreeStat(wt: Worktree): Promise<string> {
+  if (!ours(wt)) return ''
+  const project = await git(wt.project, ['rev-parse', 'HEAD'])
+  const base = await git(wt.path, ['merge-base', 'HEAD', project.out.trim()])
+  if (!project.ok || !base.ok) return ''
+  await git(wt.path, ['add', '-A']) // yeni dosyalar da sayılsın; birleştirme de böyle yapar
+  return (await git(wt.path, ['-c', 'core.quotepath=off', 'diff', '--cached', '--stat', base.out.trim()])).out.trimEnd()
+}
+
 /** Worktree klasörünü ve dalını siler (commit'lenmemiş değişiklikler de gider). */
 export async function removeWorktree(wt: Worktree): Promise<{ ok: true } | { error: string }> {
   if (!ours(wt)) return NOT_OURS

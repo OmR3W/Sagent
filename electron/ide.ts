@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawn, type IPty } from 'node-pty'
 import { decode, findGitBash, isBinary, listProjectFiles, type Shell } from './agent/tools.ts'
-import { addWorktree, git, mergeWorktree, removeWorktree } from './git.ts'
+import { addWorktree, git, mergeWorktree, removeWorktree, worktreeStat } from './git.ts'
 import { debugCommand, debugConfigs, debugEvaluate, debugSetBreakpoints, debugStart, debugStop, debugVariables, setDebugListener, type DebugCommand } from './debug.ts'
 import type { DebugConfig, Worktree } from '../src/types.ts'
 import { searchRegex, type SearchQuery } from '../src/text.ts'
@@ -129,6 +129,7 @@ export function registerIde(getShell: () => Shell) {
   ipcMain.handle('worktree-add', (_e, project: string, name: string) => addWorktree(project, name))
   ipcMain.handle('worktree-merge', (_e, wt: Worktree, message: string) => mergeWorktree(wt, message))
   ipcMain.handle('worktree-remove', (_e, wt: Worktree) => removeWorktree(wt))
+  ipcMain.handle('worktree-stat', (_e, wt: Worktree) => worktreeStat(wt))
 
   ipcMain.handle('debug-configs', (_e, root: string) => debugConfigs(root))
   ipcMain.handle('debug-start', (e, root: string, cfg: DebugConfig, bps: Record<string, number[]>, file?: string) => {
