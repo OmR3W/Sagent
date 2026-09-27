@@ -23,6 +23,10 @@ export interface LlmConfig {
   /** Ollama: num_ctx, num_gpu vb. */
   options?: Record<string, unknown>;
   think?: boolean;
+  /** json: araçlar sisteme yazılır, çıktı şemayla kısıtlı tek JSON nesnesi olur (Ollama format / OpenAI-uyumlu response_format). */
+  toolFormat?: 'native' | 'json';
+  /** Araç sonucundan sonraki turlarda temperature (döngü seçer). */
+  toolTemperature?: number;
 }
 
 export interface LlmResult {
@@ -49,6 +53,8 @@ export interface LlmRequest {
   onDelta: (d: LlmDelta) => void;
   /** Özet gibi yan çağrılar için çıktı sınırı. */
   maxTokens?: number;
+  /** Çıktının uyması gereken JSON şeması (sunucu dilbilgisine çevirir). */
+  format?: Record<string, unknown>;
 }
 
 const newId = () => `call_${Math.random().toString(36).slice(2, 11)}`;
@@ -194,6 +200,7 @@ async function openaiChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult> {
   if (req.tools.length) body.tools = req.tools.map(t => ({ type: 'function', function: t }));
   if (cfg.streamUsage) body.stream_options = { include_usage: true };
   if (cfg.reasoningEffort) body.reasoning_effort = cfg.reasoningEffort;
+  if (req.format) body.response_format = { type: 'json_schema', json_schema: { name: 'action', schema: req.format } };
 
   const res = await post(cfg.url, cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}, body, req);
   const think = thinkStream(req.onDelta);
@@ -391,10 +398,142 @@ async function anthropicChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult
   };
 }
 
+// ---------- Katı JSON araç çağrısı ----------
+// Model her turda bir JSON nesnesi yazar: {"say": "kısa not", "araç_adı": {argümanlar}} ya da {"final_answer": "metin"}.
+// Karar ilk anahtarda verilir: "say" ile başlayan yanıt dilbilgisi gereği bir araç çağrısıyla biter. Modeller native
+// moddaki gibi önce ne yapacağını söylemek ister; "say" olmadan bunu yanıt anahtarıyla yapıp turu erken bitiriyorlardı (ölçüldü).
+// Şema sunucuya gider; llama.cpp tabanlı sunucular onu dilbilgisine çevirir, böylece bozuk JSON, uydurma araç adı ve
+// eksik zorunlu parametre üretilemez. Sunucu şemayı yok sayarsa sistem talimatı aynı biçimi ister.
+
+export function actionSchema(tools: ToolDef[]): Record<string, unknown> {
+  const obj = (properties: Record<string, unknown>) => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
+  return { type: 'object', anyOf: [...tools.map(t => obj({ say: { type: 'string' }, [t.name]: { additionalProperties: false, ...t.parameters } })), obj({ final_answer: { type: 'string' } })] };
+}
+
+const jsonToolPrompt = (tools: ToolDef[]) => `# Tools
+${tools.map(t => `## ${t.name}\n${t.description}\nargs schema: ${JSON.stringify(t.parameters)}`).join('\n\n')}
+
+# Output format
+Every reply is exactly one JSON object, and nothing else:
+- call a tool: {"say": "<one short sentence telling the user what you are doing>", "<tool name>": {<arguments>}}
+- answer the user (when you are done, or to ask a question): {"final_answer": "<markdown>"}
+Call one tool at a time; its result comes in the next message.
+"final_answer" ends your turn and nothing runs after it; while work remains, call a tool.`;
+
+/** Geçmiş aynı biçimde: araç çağrıları JSON, sonuçlar kullanıcı mesajı; ardışık aynı rollü mesajlar birleşir (rol sırası katı şablonlar için).
+ * say geçmişe yazılmaz: çıktı `{"say": "` ile başlamaya zorlanınca model önceki mesajını birebir kopyalayıp döngüye giriyordu (Ollama qwen, 2/2). */
+function jsonHistory(messages: Message[]): Message[] {
+  const out: Message[] = [];
+  for (const m of messages) {
+    const next: Message = m.role === 'assistant'
+      ? { role: 'assistant', content: m.toolCalls?.length
+        ? m.toolCalls.map(c => c.args.__invalid !== undefined ? String(c.args.__invalid) : JSON.stringify({ [c.name]: c.args })).join('\n')
+        : JSON.stringify({ final_answer: m.content }) }
+      : { role: 'user', content: m.role === 'tool' ? `[${m.name} result]\n${m.content}` : textOf(m), images: imagesOf(m) };
+    const last = out.at(-1);
+    if (last?.role === next.role) {
+      last.content += `\n\n${next.content}`;
+      last.images = [...(last.images ?? []), ...(next.images ?? [])];
+    } else out.push(next);
+  }
+  return out;
+}
+
+const ESC: Record<string, string> = { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f' };
+
+/** Kapanmamış olabilecek JSON dizesinin çözülmüş hali; yarım kaçış dizisi bir sonraki parçaya kalır. */
+export function partialString(s: string): string {
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '"') break;
+    if (s[i] !== '\\') { out += s[i]; continue; }
+    const n = s[i + 1];
+    if (n === undefined || (n === 'u' && i + 6 > s.length)) break;
+    if (n === 'u') { out += String.fromCharCode(parseInt(s.slice(i + 2, i + 6), 16)); i += 5; }
+    else { out += ESC[n] ?? n; i++; }
+  }
+  return out;
+}
+
+const FENCE = /^\s*(?:```(?:json)?\s*)?/;
+const TEXT_START = /^\{\s*"(?:final_answer|say)"\s*:\s*"/;
+// say'den sonra ya da (alan sırası serbest sunucularda) doğrudan gelen araç anahtarı
+const TOOL_START = /^\{\s*(?:"say"\s*:\s*"(?:[^"\\]|\\.)*"\s*,\s*)?"([^"]+)"\s*:\s*\{/;
+
+/** Akan JSON'dan arayüze: yanıt/say metni çözülerek akar, araç çağrısı ilerleme olarak görünür. */
+function actionStream(onDelta: (d: LlmDelta) => void) {
+  let raw = '', sent = 0;
+  return {
+    push(chunk: string) {
+      raw += chunk;
+      const body = raw.replace(FENCE, '');
+      const t = TEXT_START.exec(body);
+      const text = t ? partialString(body.slice(t[0].length)) : '';
+      if (text.length > sent) { onDelta({ text: text.slice(sent) }); sent = text.length; }
+      const tool = TOOL_START.exec(body);
+      if (tool) onDelta({ toolProgress: { name: tool[1], chars: body.length } });
+    },
+    /** Akışta görünmemiş metin (ör. araç anahtarından sonra gelen say) sonda gönderilir. */
+    flush(text: string) { if (text.length > sent) onDelta({ text: text.slice(sent) }); },
+  };
+}
+
+/** Modelin JSON çıktısı → metin ya da tek araç çağrısı. Şema uygulanmamışsa {"name","arguments"} gibi
+ * bildik biçimler, JSON'dan önce yazılmış düz yazı ve düz metin de kabul edilir. */
+export function parseAction(raw: string): { text: string; toolCalls: ToolCall[] } {
+  const body = raw.replace(FENCE, '').replace(/\s*```\s*$/, '').trim();
+  let j: any, lead = '';
+  try { j = JSON.parse(body); } catch {
+    const a = body.indexOf('{');
+    try {
+      const k = a > 0 ? JSON.parse(body.slice(a, body.lastIndexOf('}') + 1)) : undefined;
+      // yalnız biçimin kendi anahtarları: düz yanıttaki bir JSON örneği araç çağrısı sanılmasın
+      if (k && ('say' in k || 'final_answer' in k)) { j = k; lead = body.slice(0, a).replace(/```(?:json)?\s*$/, '').trim(); }
+    } catch { /* aşağıda */ }
+  }
+  const withLead = (s: string) => [lead, s].filter(Boolean).join('\n\n');
+  if (j && typeof j === 'object' && !Array.isArray(j)) {
+    const say = typeof j.say === 'string' ? j.say : '';
+    const keys = Object.keys(j).filter(k => k !== 'say');
+    const name: unknown = keys.length === 1 ? keys[0] : j.tool ?? j.name;
+    const args: unknown = keys.length === 1 ? j[keys[0]] : name === 'final_answer' ? j.text : j.args ?? j.arguments ?? j.parameters ?? {};
+    if (name === 'final_answer') return { text: withLead(typeof args === 'string' ? args : ''), toolCalls: [] };
+    if (typeof name === 'string') {
+      return { text: withLead(say), toolCalls: [{ id: newId(), name, args: args && typeof args === 'object' && !Array.isArray(args) ? args as Record<string, any> : { __invalid: body } }] };
+    }
+  }
+  // çıktı sınırında kesilmiş yanıt ya da araç çağrısı
+  const t = TEXT_START.exec(body);
+  const text = t ? partialString(body.slice(t[0].length)) : '';
+  const tool = TOOL_START.exec(body);
+  if (tool) return { text, toolCalls: [{ id: newId(), name: tool[1], args: { __invalid: body } }] };
+  return { text: t ? text : raw.trim(), toolCalls: [] };
+}
+
+async function jsonToolChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult> {
+  const stream = actionStream(req.onDelta);
+  // LM Studio'da düşünme açıkken şema zorlaması tutarsız (boş çıktı / şemasız yanıt); ölçüldü, kapatılır.
+  if (cfg.reasoningEffort) cfg = { ...cfg, reasoningEffort: 'none' };
+  const r = await (cfg.kind === 'ollama' ? ollamaChat : openaiChat)(cfg, {
+    ...req,
+    system: `${req.system}\n\n${jsonToolPrompt(req.tools)}`,
+    messages: jsonHistory(req.messages),
+    tools: [],
+    // Ollama 0.33'ün şema dönüştürücüsü dize argümanlarını bozuyor (kaçışlı tırnak, tekrar); şemasız talimat daha
+    // temiz çıktı verdi (qwen 27b: şemalı 1/3, şemasız 2/3, kalan hata aşağıdaki ayrıştırıcıyla kurtarılıyor).
+    format: cfg.kind === 'ollama' ? undefined : actionSchema(req.tools),
+    onDelta: d => (d.text ? stream.push(d.text) : req.onDelta(d)),
+  });
+  const action = parseAction(r.text);
+  stream.flush(action.text);
+  return { ...r, ...action };
+}
+
 // ---------- Giriş noktası ----------
 
 export async function chat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult> {
-  const r = cfg.kind === 'ollama' ? await ollamaChat(cfg, req)
+  const r = cfg.toolFormat === 'json' && req.tools.length && cfg.kind !== 'anthropic' ? await jsonToolChat(cfg, req)
+    : cfg.kind === 'ollama' ? await ollamaChat(cfg, req)
     : cfg.kind === 'anthropic' ? await anthropicChat(cfg, req)
     : await openaiChat(cfg, req);
   if (!r.toolCalls.length && r.text.includes('<tool_call>')) {

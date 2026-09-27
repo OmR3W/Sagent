@@ -9,6 +9,12 @@ export interface SagentSettings {
   notificationsEnabled: boolean;
   localPort?: number;
   temperature?: number;
+  /** Araç sonucundan sonraki turlarda (model iş ortasındayken) temperature. */
+  toolTemperature?: number;
+  /** native: sağlayıcının tool calling'i; json: şemayla kısıtlı tek JSON nesnesi (araç çağrısını beceremeyen yerel modeller). */
+  toolFormat?: 'native' | 'json';
+  /** compact: kısa sistem talimatı ve temel araçlar (küçük modeller). */
+  promptProfile?: 'full' | 'compact';
   reasoningMode?: ReasoningMode;
   /** Token. 0 = otomatik (sağlayıcıda yüklü modelin ayarı). */
   contextLength?: number;
@@ -64,6 +70,9 @@ export const DEFAULT_SETTINGS: SagentSettings = {
   notificationsEnabled: true,
   localPort: 0,
   temperature: 0.3,
+  toolTemperature: undefined, // undefined: ana temperature (Qwen vb. açgözlü örneklemede tekrar döngüsüne girer)
+  toolFormat: 'native',
+  promptProfile: 'full',
   reasoningMode: 'low',
   contextLength: 0,
   gpuOffload: 'auto',

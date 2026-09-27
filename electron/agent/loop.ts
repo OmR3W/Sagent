@@ -9,7 +9,7 @@ import { loadAgents, loadSkills, skillList, type AgentDef } from './skills.ts';
 import { hookToolInput, hookToolName, runHooks, type Hook, type HookEvent } from './hooks.ts';
 import type { LspAccess } from './lsp.ts';
 import { decide, toolDenied, type Check, type Rule } from './rules.ts';
-import { isInside, runTool, shellLabel, skillText, toolDefs, type ChatState, type PermAsk, type Shell, type ToolContext, type ToolResult } from './tools.ts';
+import { callProblem, isInside, runTool, shellLabel, skillText, toolDefs, type ChatState, type PermAsk, type Shell, type ToolContext, type ToolResult } from './tools.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -32,6 +32,19 @@ Always respond in the language the user writes in.
 - Be concise and direct. No filler, no emojis.
 - Refer to code as path:line.
 - When you finish, briefly summarize what you did and anything the user should know. Do not repeat file contents you already wrote.`;
+
+/** Küçük modeller için: kısa talimat, az araç (Ayarlar → Ajan profili). */
+const COMPACT_PROMPT = `You are Sagent, a coding agent working in the user's project. Answer in the user's language.
+- Find code with glob/grep and read a file before editing it. Never guess file contents or paths.
+- Change existing files with edit_file; use write_file only for new files.
+- Make the smallest change that solves the task, then verify it with a build or test when you can.
+- If a tool fails, read the error and try something different.
+- Be brief. When done, say what you changed.`;
+const COMPACT_TOOLS = new Set(['read_file', 'edit_file', 'write_file', 'glob', 'grep', 'bash', 'bash_output', 'todo_write', 'exit_plan_mode']);
+
+/** Sonraki isteğe eklenir, konuşmaya yazılmaz. */
+const CONTINUE_NUDGE = '[Your previous reply was cut off by the output token limit. Continue exactly where it stopped, without repeating anything or adding an introduction.]';
+const THINK_NUDGE = '[Your reasoning used up the whole output budget before you answered. Think briefly this time and give your answer.]';
 
 const PLAN_PROMPT = `# Plan mode is active
 The user wants to review a plan before anything changes. Do not modify files or run commands that change anything. Research with the read-only tools, then call exit_plan_mode with a concise plan. If the user only asked a question, answer it directly without exit_plan_mode.`;
@@ -264,6 +277,8 @@ export interface RunOptions {
   allowRule?: (rule: string) => Promise<void>;
   /** Çalışırken yazılan kullanıcı mesajlarını alır; tur aralarında konuşmaya eklenir. */
   drain?: () => Message[];
+  /** Kısa sistem talimatı ve temel araçlar (küçük modeller). */
+  compact?: boolean;
 }
 
 /** agent aracı: aynı model, izinler ve geri alma noktalarıyla ama boş bir konuşmayla çalışır; sadece son raporu döner. */
@@ -381,11 +396,14 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
   let emptyRetried = false;
   let stopHookActive = false;
   let streamed = { text: '', reasoning: '' };
+  /** merge: yanıt bir önceki (kesilmiş) asistan mesajının devamı. */
+  let nudge: { text: string; llm?: Partial<LlmConfig>; merge?: boolean } | undefined;
+  let cutoffs = 0;
 
   try {
     for (let turn = 1; ; turn++) {
       if (signal.aborted) break;
-      await takeQueued();
+      if (await takeQueued()) nudge = undefined;
       if (turn > o.maxTurns) {
         emit({ type: 'error', message: `Tur sınırına (${o.maxTurns}) ulaşıldı. Devam etmesi için "devam" yaz; sınırı Ayarlar'dan değiştirebilirsin.` });
         break;
@@ -393,30 +411,46 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
       const mode = o.getMode();
       const a = o.agent;
       let tools: ToolDef[] = toolDefs(o.shell, a?.readOnly ? 'plan' : mode, o.timeoutSec, !!chat.skills?.some(s => s.model), !!o.lsp, a ? undefined : chat.agents);
+      if (o.compact) tools = tools.filter(t => COMPACT_TOOLS.has(t.name) || t.name.startsWith('mcp__'));
       if (a) tools = tools.filter(t => t.name !== 'exit_plan_mode' && (!a.tools || a.tools.some(n => n === t.name || n === hookToolName(t.name))));
       if (o.rules?.length) tools = tools.filter(t => !toolDenied(o.rules!, [t.name, hookToolName(t.name), ...(t.name === 'write_file' ? ['Edit'] : [])]));
+      const base = o.compact ? COMPACT_PROMPT : BASE_PROMPT;
       const system = a
-        ? `${BASE_PROMPT}\n\n${SUBAGENT_PROMPT}${a.prompt ? `\n\n${a.prompt}` : ''}\n\n${chat.env}`
-        : `${BASE_PROMPT}\n\n${chat.env}${mode === 'plan' ? `\n\n${PLAN_PROMPT}` : ''}`;
+        ? `${base}\n\n${SUBAGENT_PROMPT}${a.prompt ? `\n\n${a.prompt}` : ''}\n\n${chat.env}`
+        : `${base}\n\n${chat.env}${mode === 'plan' ? `\n\n${PLAN_PROMPT}` : ''}`;
       const fixedChars = system.length + JSON.stringify(tools).length;
       await fitContext(transcript, chat, { llm: o.llm, ctx: o.ctx, fixedChars, signal, status: text => emit({ type: 'status', text }) });
       const view = modelView(transcript);
+      // Araç sonucundan sonra (model iş ortasında) düşük temperature; kullanıcıya ilk yanıtta ayardaki değer.
+      const llm: LlmConfig = { ...o.llm, ...nudge?.llm };
+      if (view.at(-1)?.role === 'tool' && llm.temperature !== undefined && llm.toolTemperature !== undefined) llm.temperature = llm.toolTemperature;
+      const merge = nudge?.merge;
+      if (nudge) {
+        const last = view.at(-1);
+        if (last?.role === 'user') view[view.length - 1] = { ...last, content: `${last.content}\n\n${nudge.text}` };
+        else view.push({ role: 'user', content: nudge.text });
+        nudge = undefined;
+      }
 
-      emit({ type: 'turn_start' });
-      streamed = { text: '', reasoning: '' };
-      let lastProgress = 0;
-      const res = await llmChat(o.llm, {
-        system, messages: view, tools, signal,
-        onDelta: d => {
-          if (d.text) { streamed.text += d.text; emit({ type: 'text', delta: d.text }); }
-          if (d.reasoning) { streamed.reasoning += d.reasoning; emit({ type: 'reasoning', delta: d.reasoning }); }
-          if (d.status) emit({ type: 'status', text: d.status });
-          if (d.toolProgress && Date.now() - lastProgress > 250) {
-            lastProgress = Date.now();
-            emit({ type: 'status', text: `${d.toolProgress.name || 'araç'} hazırlanıyor… (${d.toolProgress.chars} karakter)` });
-          }
-        },
-      });
+      const complete = (messages: Message[], note?: string) => {
+        emit({ type: 'turn_start' });
+        if (note) emit({ type: 'status', text: note });
+        streamed = { text: '', reasoning: '' };
+        let lastProgress = 0;
+        return llmChat(llm, {
+          system, messages, tools, signal,
+          onDelta: d => {
+            if (d.text) { streamed.text += d.text; emit({ type: 'text', delta: d.text }); }
+            if (d.reasoning) { streamed.reasoning += d.reasoning; emit({ type: 'reasoning', delta: d.reasoning }); }
+            if (d.status) emit({ type: 'status', text: d.status });
+            if (d.toolProgress && Date.now() - lastProgress > 250) {
+              lastProgress = Date.now();
+              emit({ type: 'status', text: `${d.toolProgress.name || 'araç'} hazırlanıyor… (${d.toolProgress.chars} karakter)` });
+            }
+          },
+        });
+      };
+      let res = await complete(view);
 
       if (res.promptTokens) {
         const sent = fixedChars + view.reduce((n, m) => n + charsOf(m), 0);
@@ -424,19 +458,50 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
         emit({ type: 'usage', promptTokens: res.promptTokens, contextTokens: o.ctx });
       }
 
+      // Düzeltme: bozuk JSON / eksik parametre / olmayan araç çalıştırılmaz ve tur sayılmaz; model hatayı görüp
+      // çağrıyı yeniden yazar. Hatalı deneme konuşmaya girmez (küçük modeller kendi bozuk çıktısını taklit etmesin).
+      for (let fix = 0; fix < 2 && res.finish !== 'length' && !signal.aborted; fix++) {
+        const problems = res.toolCalls.map(c => callProblem(c, tools));
+        if (!problems.some(Boolean)) break;
+        res = await complete([
+          ...view,
+          { role: 'assistant', content: res.text, toolCalls: res.toolCalls },
+          ...res.toolCalls.map((c, i): Message => ({
+            role: 'tool', toolCallId: c.id, name: c.name,
+            content: problems[i] ? `Error: ${problems[i]}. Nothing was run; send the corrected call.` : 'Not run because another call in the same reply was invalid; send it again.',
+          })),
+        ], 'Araç çağrısı hatalı, model düzeltiyor…');
+      }
+
       if (!res.text.trim() && !res.toolCalls.length) {
-        if (!emptyRetried) { emptyRetried = true; continue; }
+        if (!emptyRetried) {
+          emptyRetried = true;
+          // Düşünme bütün çıktı bütçesini yediyse kısa düşünmesi istenir; sağlayıcı izin veriyorsa düşünme kısılır.
+          if (res.finish === 'length' && res.reasoning) {
+            nudge = { text: THINK_NUDGE, llm: o.llm.kind === 'ollama' ? { think: false } : o.llm.reasoningEffort ? { reasoningEffort: 'low' } : {} };
+          }
+          turn--;
+          continue;
+        }
         emit({ type: 'error', message: res.finish === 'length' ? 'Model çıktı sınırına ulaştı ama görünür yanıt üretmedi (düşünme çok uzun olabilir). Maks çıktı token\'ı artır ya da düşünme seviyesini düşür.' : 'Model boş yanıt döndü.' });
         if (res.reasoning) push({ role: 'assistant', content: '', reasoning: res.reasoning });
         break;
       }
       emptyRetried = false;
-      push({ role: 'assistant', content: res.text, reasoning: res.reasoning || undefined, toolCalls: res.toolCalls.length ? res.toolCalls : undefined });
+      const reply: Message = { role: 'assistant', content: res.text, reasoning: res.reasoning || undefined, toolCalls: res.toolCalls.length ? res.toolCalls : undefined };
+      const prev = transcript.at(-1);
+      if (merge && !reply.toolCalls && prev?.role === 'assistant' && !prev.toolCalls) {
+        transcript[transcript.length - 1] = { ...prev, content: prev.content + reply.content, reasoning: [prev.reasoning, reply.reasoning].filter(Boolean).join('\n\n') || undefined };
+        publish();
+      } else push(reply);
       streamed = { text: '', reasoning: '' };
+      if (res.finish !== 'length') cutoffs = 0;
       if (!res.toolCalls.length) {
         if (await takeQueued()) continue; // bitirirken yazılmış mesaj varsa onunla devam
-        if (res.finish === 'length') emit({ type: 'error', message: 'Yanıt maks çıktı token sınırında kesildi. Ayarlar\'dan artırabilir ya da "devam" yazabilirsin.' });
-        else {
+        if (res.finish === 'length') {
+          if (cutoffs < 3) { cutoffs++; nudge = { text: CONTINUE_NUDGE, merge: true }; turn--; continue; }
+          emit({ type: 'error', message: 'Yanıt üst üste maks çıktı token sınırında kesildi. Ayarlar\'dan artırabilir ya da "devam" yazabilirsin.' });
+        } else {
           const st = await hook(o.agent ? 'SubagentStop' : 'Stop', { stop_hook_active: stopHookActive });
           if (st.block && !st.stop) { // hook bitirmeye izin vermedi: gerekçesiyle devam
             stopHookActive = true;

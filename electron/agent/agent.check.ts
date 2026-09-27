@@ -1,14 +1,14 @@
 // Çalıştır: node electron/agent/agent.check.ts
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import type { Message } from '../../src/types.ts';
-import { extractTextToolCalls, splitThink, toAnthropic, toOllama, toOpenAI } from './llm.ts';
+import type { AgentEvent, Message } from '../../src/types.ts';
+import { actionSchema, extractTextToolCalls, parseAction, partialString, splitThink, toAnthropic, toOllama, toOpenAI, type LlmConfig } from './llm.ts';
 import { applyEdit, bashKey, htmlToText, listProjectFiles, newChat, parseDuckDuckGo, skillText } from './tools.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import http from 'node:http';
 import { decide, parseRules, toolDenied } from './rules.ts';
-import { alwaysRule, autoAllowed, cutIndex, modelView, runAgent } from './loop.ts';
+import { alwaysRule, autoAllowed, cutIndex, modelView, runAgent, type RunOptions } from './loop.ts';
 import { loadAgents, loadSkills, parseFrontmatter, skillList, skillPrompt } from './skills.ts';
 import { cleanCompletion, cleanNextEdit, fimPrompt, stripFence } from './assist.ts';
 import { editPermission, hookToolName, interpret, loadHooks, matches, runHooks, settingsPath, type HookOutcome } from './hooks.ts';
@@ -374,5 +374,126 @@ assert.deepEqual(tr.map(m => `${m.role}:${m.content.slice(0, 30)}`), [
 assert.equal(tr[2].meta?.summary, 'Explore · 1 araç çağrısı');
 assert.deepEqual(aChat.checkpoints.map(c => c.messageId), ['u1', 'q1', 'q2'], 'sıradaki mesajlara da geri dönülebilir');
 fs.rmSync(ap, { recursive: true });
+
+// Yerel model güvenilirliği: katı JSON araç çağrısı, düzeltme turu, çıktı sınırında devam, araç turu sıcaklığı, kompakt profil
+{
+  assert.deepEqual(parseAction('```json\n{"glob":{"pattern":"*"}}\n```').toolCalls.map(c => [c.name, c.args]), [['glob', { pattern: '*' }]], 'çitli JSON');
+  assert.deepEqual(parseAction('{"name":"read_file","arguments":{"path":"a"}}').toolCalls[0].args, { path: 'a' }, 'şemasız {name, arguments}');
+  assert.equal(parseAction('{"final_answer":"yarım \\"cüm').text, 'yarım "cüm', 'kesilmiş yanıt çözülür');
+  assert.ok(parseAction('{"edit_file":{"path":"a","old_str').toolCalls[0].args.__invalid, 'kesilmiş araç çağrısı bozuk sayılır');
+  assert.deepEqual(parseAction(' Düz metin '), { text: 'Düz metin', toolCalls: [] });
+  const said = parseAction('{"say":"Arıyorum.","glob":{"pattern":"*"}}');
+  assert.deepEqual([said.text, said.toolCalls[0].name, said.toolCalls[0].args], ['Arıyorum.', 'glob', { pattern: '*' }], 'say + araç');
+  const led = parseAction('Önce arayayım.\n```json\n{"say":"Arıyorum.","glob":{"pattern":"*"}}\n```');
+  assert.deepEqual([led.text, led.toolCalls[0]?.name], ['Önce arayayım.\n\nArıyorum.', 'glob'], 'şemasız: JSON öncesi düz yazı');
+  assert.deepEqual(parseAction('Örnek: {"a": 1}').toolCalls, [], 'düz yanıttaki JSON örneği araç çağrısı sayılmaz');
+  const cut = parseAction('{"say":"Düzeltiyorum","edit_file":{"path":"a","old_str');
+  assert.ok(cut.text === 'Düzeltiyorum' && cut.toolCalls[0].name === 'edit_file' && cut.toolCalls[0].args.__invalid, 'kesilmiş say + araç');
+  assert.equal(partialString('a\\u00e7\\u00'), 'aç', 'yarım \\u beklenir');
+  assert.equal(partialString('x\\'), 'x');
+  assert.equal(partialString('a\\nb", "z'), 'a\nb');
+  const sch = actionSchema([{ name: 'glob', description: '', parameters: { type: 'object', properties: { pattern: { type: 'string' } }, required: ['pattern'] } }]) as any;
+  assert.deepEqual(sch.anyOf.map((x: any) => x.required), [['say', 'glob'], ['final_answer']], 'araçtan önce kısa not zorunlu');
+  assert.equal(sch.anyOf[0].properties.glob.additionalProperties, false, 'uydurma parametre üretilemez');
+
+  const lp2 = fs.mkdtempSync(path.join(os.tmpdir(), 'sagent-llm-'));
+  fs.writeFileSync(path.join(lp2, 'a.md'), '# a');
+  const lreqs: any[] = [];
+  const events: AgentEvent[] = [];
+  const chunks = (res: http.ServerResponse, deltas: object[], finish = 'stop') => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (const d of deltas) res.write(`data: ${JSON.stringify({ choices: [{ delta: d }] })}\n\n`);
+    res.end(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: finish }] })}\n\ndata: [DONE]\n\n`);
+  };
+  const pieces = (s: string) => Array.from({ length: Math.ceil(s.length / 5) }, (_, i) => ({ content: s.slice(i * 5, i * 5 + 5) }));
+  const REPLY = 'Bulundu: "a.md"\nçğü ✓';
+  const srv2 = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', c => (body += c));
+    req.on('end', () => {
+      const j = JSON.parse(body);
+      lreqs.push(j);
+      const msgs: any[] = j.messages;
+      const first: string = msgs.find(m => m.role === 'user').content;
+      const last = msgs.at(-1);
+      if (req.url === '/api/chat') { // Ollama NDJSON
+        res.writeHead(200, { 'content-type': 'application/x-ndjson' });
+        const line = (o: object) => res.write(JSON.stringify(o) + '\n');
+        // alan sırası serbest: araç anahtarı say'den önce gelebilir
+        if (first.startsWith('ojson')) line({ message: { content: last.content.startsWith('[glob result]') ? JSON.stringify({ final_answer: 'ol' }) : '{"glob": {"pattern": "*.md"}, "say": "önce araç"}' }, done: true, done_reason: 'stop' });
+        else if (last.content.includes('reasoning used up')) line({ message: { content: 'kısa cevap' }, done: true, done_reason: 'stop' });
+        else line({ message: { thinking: 'uzun uzun' }, done: true, done_reason: 'length' });
+        return res.end();
+      }
+      if (first === 'json') {
+        const done = msgs.some(m => m.role === 'user' && m.content.startsWith('[glob result]'));
+        return chunks(res, pieces(done ? JSON.stringify({ final_answer: REPLY }) : '{"say": "Arıyorum.", "glob": {"pattern": "*.md"}}'));
+      }
+      if (first === 'repair') {
+        if (last.role === 'user') return chunks(res, [{ tool_calls: [{ index: 0, id: 'bad', function: { name: 'glob', arguments: '{"pattern": "*.md' } }] }]);
+        if (last.content.startsWith('Error: The arguments were not valid JSON')) return chunks(res, [{ tool_calls: [{ index: 0, id: 'good', function: { name: 'glob', arguments: '{"pattern":"*.md"}' } }] }]);
+        return chunks(res, [{ content: 'tamam' }]);
+      }
+      if (last.content.includes('cut off')) return chunks(res, [{ content: 'nya.' }]);
+      return chunks(res, [{ content: 'Merhaba dü' }], 'length');
+    });
+  }).listen(0);
+  await new Promise(r => srv2.once('listening', r));
+  const base = `http://127.0.0.1:${(srv2.address() as any).port}`;
+  const run2 = (content: string, llm: Partial<LlmConfig>, extra: Partial<RunOptions> = {}) => runAgent({
+    chat: newChat(lp2), llm: { kind: 'openai', url: `${base}/v1/chat/completions`, model: 'fake', maxTokens: 512, temperature: 0.3, toolTemperature: 0.1, ...llm },
+    ctx: 32_000, shell: 'bash', maxTurns: 2, timeoutSec: 10, transcript: [], userMessage: { role: 'user', content },
+    signal: sig, emit: e => events.push(e), ask: async () => ({ allow: true }), getMode: () => 'default', setMode: () => {}, describeError: e => String(e), hooks: [], sessionId: 's', ...extra,
+  });
+  const errors = () => events.filter(e => e.type === 'error');
+
+  // Katı JSON (OpenAI-uyumlu): araçlar talimatta, şema response_format'ta; yanıt metni çözülerek akar.
+  let out = await run2('json', { toolFormat: 'json', reasoningEffort: 'low' });
+  const [j1, j2] = lreqs.splice(0);
+  assert.ok(!j1.tools && j1.response_format.json_schema.schema.anyOf.some((x: any) => 'glob' in x.properties), 'tools yerine şema');
+  assert.equal(j1.reasoning_effort, 'none', 'JSON modda düşünme kapalı (LM Studio şemayı bozuyor)');
+  assert.match(j1.messages[0].content, /# Tools\n## read_file[\s\S]*# Output format/);
+  assert.deepEqual(j2.messages.slice(1).map((m: any) => [m.role, m.content.slice(0, 60)]), [['user', 'json'], ['assistant', '{"glob":{"pattern":"*.md"}}'], ['user', '[glob result]\na.md']], 'geçmiş aynı JSON biçiminde, say olmadan');
+  assert.deepEqual(out.map(m => [m.role, m.content]), [['user', 'json'], ['assistant', 'Arıyorum.'], ['tool', 'a.md'], ['assistant', REPLY]]);
+  assert.equal(events.filter(e => e.type === 'text').map(e => (e as { delta: string }).delta).join(''), 'Arıyorum.' + REPLY, 'arayüze JSON değil metin akar');
+  assert.deepEqual(errors(), []);
+
+  // Katı JSON (Ollama): şema gönderilmez (dönüştürücüsü argümanları bozuyor), biçim talimatla istenir.
+  events.length = 0;
+  out = await run2('ojson', { kind: 'ollama', url: `${base}/api/chat`, toolFormat: 'json' });
+  assert.ok(!lreqs[0].format && !lreqs[0].tools && lreqs[0].messages[0].content.includes('# Output format'), 'Ollama: şemasız, biçim talimatta');
+  assert.deepEqual(out.map(m => m.content), ['ojson', 'önce araç', 'a.md', 'ol']);
+  assert.equal(events.filter(e => e.type === 'text').map(e => (e as { delta: string }).delta).join(''), 'önce araçol', 'akışta görünmeyen say sonda gönderilir');
+  lreqs.length = 0;
+
+  // Düzeltme turu: bozuk JSON çalıştırılmaz, konuşmaya girmez, tur saymaz (maxTurns 2 yeter); iş ortasında düşük sıcaklık.
+  events.length = 0;
+  out = await run2('repair', {});
+  assert.deepEqual(out.map(m => [m.role, m.toolCalls?.[0].id ?? m.toolCallId ?? m.content]), [['user', 'repair'], ['assistant', 'good'], ['tool', 'good'], ['assistant', 'tamam']]);
+  assert.match(lreqs[1].messages.at(-1).content, /Nothing was run/);
+  assert.deepEqual(lreqs.map(r => r.temperature), [0.3, 0.3, 0.1], 'araç sonucundan sonra araç sıcaklığı');
+  assert.deepEqual(errors(), []);
+  lreqs.length = 0;
+
+  // Çıktı sınırında kesilen yanıt: aynı mesaja eklenerek sürer, yönlendirme konuşmaya yazılmaz. Kompakt profil.
+  events.length = 0;
+  out = await run2('cut', {}, { compact: true });
+  assert.deepEqual(out.map(m => [m.role, m.content]), [['user', 'cut'], ['assistant', 'Merhaba dünya.']]);
+  assert.match(lreqs[1].messages.at(-1).content, /cut off by the output token limit/);
+  assert.deepEqual(lreqs[0].tools.map((t: any) => t.function.name).sort(), ['bash', 'bash_output', 'edit_file', 'glob', 'grep', 'read_file', 'todo_write', 'write_file']);
+  assert.match(lreqs[0].messages[0].content, /^You are Sagent, a coding agent working in the user's project\. Answer/);
+  assert.deepEqual(errors(), []);
+  lreqs.length = 0;
+
+  // Düşünme bütün bütçeyi yedi: bir kez, düşünme kapalı ve kısa düşün notuyla tekrar.
+  events.length = 0;
+  out = await run2('think', { kind: 'ollama', url: `${base}/api/chat` });
+  assert.deepEqual([lreqs[0].think, lreqs[1].think], [undefined, false]);
+  assert.match(lreqs[1].messages.at(-1).content, /^think\n\n\[Your reasoning used up/, 'not son kullanıcı mesajına eklenir (rol sırası bozulmaz)');
+  assert.equal(out.at(-1)!.content, 'kısa cevap');
+  assert.deepEqual(errors(), []);
+  srv2.close();
+  fs.rmSync(lp2, { recursive: true });
+}
 
 console.log('agent.check: tamam');

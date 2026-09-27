@@ -856,15 +856,19 @@ async function runMcp(call: ToolCall, ctx: ToolContext): Promise<ToolResult> {
   return { content: clipMiddle(r.text, ctx.resultCap), meta: { isError: r.isError || undefined, summary: first } };
 }
 
+/** Çağrı çalıştırılamıyorsa sebebi: bilinmeyen araç, bozuk JSON ya da eksik zorunlu parametre. */
+export function callProblem(call: ToolCall, available: ToolDef[]): string | null {
+  const def = available.find(t => t.name === call.name);
+  if (!def) return `Tool "${call.name}" is not available${TOOLS[call.name] ? ' in the current mode' : ''}. Available tools: ${available.map(t => t.name).join(', ')}`;
+  if (call.args.__invalid !== undefined) return `The arguments were not valid JSON: ${String(call.args.__invalid).slice(0, 300)}`;
+  const missing = ((def.parameters as { required?: string[] }).required ?? []).filter(k => call.args[k] === undefined || call.args[k] === null);
+  return missing.length ? `Missing required parameter(s): ${missing.join(', ')}` : null;
+}
+
 export async function runTool(call: ToolCall, ctx: ToolContext, available: ToolDef[]): Promise<ToolResult> {
   const tool = TOOLS[call.name];
-  if (!available.some(t => t.name === call.name)) {
-    return err(`Tool "${call.name}" is not available${tool ? ' in the current mode' : ''}. Available tools: ${available.map(t => t.name).join(', ')}`);
-  }
-  if (call.args.__invalid !== undefined) return err(`The arguments were not valid JSON: ${String(call.args.__invalid).slice(0, 300)}`);
-  const required = tool ? (tool.def.parameters as { required?: string[] }).required ?? [] : [];
-  const missing = required.filter(k => call.args[k] === undefined || call.args[k] === null);
-  if (missing.length) return err(`Missing required parameter(s): ${missing.join(', ')}`);
+  const problem = callProblem(call, available);
+  if (problem) return err(problem);
   try {
     return tool ? await tool.run(call.args, ctx) : await runMcp(call, ctx);
   } catch (e) {

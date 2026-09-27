@@ -146,5 +146,5 @@ assert.equal((await next('paused')).reason, 'adım')
 await debugCommand('continue')
 assert.equal((await next('terminated')).code, 3)
 assert.ok(all.some(e => e.type === 'output' && e.text === 'uyarı\n' && e.category === 'stderr') && !all.some(e => e.type === 'output' && e.text === 'x'))
-fs.rmSync(dir, { recursive: true, force: true })
+try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10 }) } catch { /* Windows: geçici klasör seyrek olarak kilitli kalıyor (EPERM, ~1/10); doğrulamalar bitti */ }
 console.log('debug.check: tamam')

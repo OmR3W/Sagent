@@ -128,6 +128,12 @@ function resolveLlm(status: (t: string) => void): Promise<{ llm: LlmConfig; ctx:
 }
 
 async function prepareLlm(status: (t: string) => void): Promise<{ llm: LlmConfig; ctx: number }> {
+  const r = await providerLlm(status)
+  const { toolFormat, toolTemperature } = settings
+  return { ...r, llm: { ...r.llm, toolFormat, toolTemperature: r.llm.temperature === undefined ? undefined : toolTemperature } }
+}
+
+async function providerLlm(status: (t: string) => void): Promise<{ llm: LlmConfig; ctx: number }> {
   const s = settings
   const temperature = s.temperature ?? 0.3
   const effort = s.reasoningMode && s.reasoningMode !== 'off' ? s.reasoningMode : undefined
@@ -175,7 +181,7 @@ async function prepareLlm(status: (t: string) => void): Promise<{ llm: LlmConfig
       const { id, ctx } = await prepareLocalModel(status)
       return {
         ctx,
-        llm: { kind: 'openai', url: `${localBaseUrl()}/v1/chat/completions`, model: id, temperature, maxTokens: out(ctx), streamUsage: true, reasoningEffort: effort },
+        llm: { kind: 'openai', url: `${localBaseUrl()}/v1/chat/completions`, model: id, temperature, maxTokens: out(ctx), streamUsage: true, reasoningEffort: s.reasoningMode === 'off' ? 'none' : effort },
       }
     }
   }
@@ -571,6 +577,7 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
       sessionId: chatId,
       lsp: settings.lsp === false ? undefined : lspAccess(root, lspServers(settings.lspServers).servers, (settings.lspWaitSec || 10) * 1000),
       drain: () => queue.splice(0),
+      compact: settings.promptProfile === 'compact',
     })
     return { messages: result, queued: queue } // eklenemeden kalanlar (durdurma vb.) giriş kutusuna döner
   } catch (err) {

@@ -280,6 +280,58 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
 
         <div className="settings-checkbox-group">
           <label>
+            <input
+              type="checkbox"
+              checked={settings.toolTemperature !== undefined}
+              onChange={(e) => onUpdate('toolTemperature', e.target.checked ? 0.2 : undefined)}
+            />
+            Araç turlarında ayrı temperature
+          </label>
+        </div>
+        <div className="settings-group">
+          {settings.toolTemperature !== undefined && (
+            <>
+              <input
+                type="range"
+                min="0" max="1" step="0.05"
+                className="settings-slider"
+                value={settings.toolTemperature}
+                onChange={(e) => onUpdate('toolTemperature', parseFloat(e.target.value))}
+              />
+              <span className="settings-slider-val">{settings.toolTemperature}</span>
+            </>
+          )}
+          <span className="settings-hint">Model bir araç sonucunu işlerken (iş ortasında) bu değer kullanılır; düşük değer daha tutarlı araç çağrısı demek. Kapalıyken üstteki değer geçerli. Qwen gibi bazı modeller 0'a yakın değerde kendini tekrar eder.</span>
+        </div>
+
+        <div className="settings-group">
+          <label>Ajan profili</label>
+          <select
+            className="settings-input"
+            value={settings.promptProfile ?? 'full'}
+            onChange={(e) => onUpdate('promptProfile', e.target.value as SagentSettings['promptProfile'])}
+          >
+            <option value="full">Tam — bütün araçlar ve ayrıntılı talimat</option>
+            <option value="compact">Kompakt — kısa talimat, 8 temel araç (küçük modeller için)</option>
+          </select>
+          <span className="settings-hint">Kompakt: read/edit/write, glob, grep, bash, bash_output, todo_write (+ MCP araçları). Alt ajan, web, LSP ve skill aracı kapanır; /skill komutları yine çalışır.</span>
+        </div>
+
+        <div className="settings-group">
+          <label>Araç çağrı biçimi</label>
+          <select
+            className="settings-input"
+            value={settings.toolFormat ?? 'native'}
+            onChange={(e) => onUpdate('toolFormat', e.target.value as SagentSettings['toolFormat'])}
+          >
+            <option value="native">Yerel tool calling (sağlayıcının kendi biçimi)</option>
+            <option value="json">Katı JSON — şemayla kısıtlı çıktı</option>
+          </select>
+          <span className="settings-hint">Katı JSON: araçlar talimata yazılır, model her turda tek bir JSON nesnesiyle ya bir araç çağırır ya da yanıt verir. LM Studio / llama.cpp'de çıktı şemaya zorlanır (response_format): bozuk JSON ve eksik parametre üretilemez; düşünme (reasoning) bu modda kapatılır. Ollama'da şema gönderilmez (dönüştürücüsü argümanları bozuyor), biçim talimatla istenir; hatalı çağrı düzeltme turuyla onarılır. Her turda tek araç çalıştığı için yerel biçimden yavaştır; araç çağırmayı beceremeyen modeller için. Anthropic'te etkisiz.</span>
+        </div>
+
+        <div className="settings-checkbox-group">
+          <label>
             <input 
               type="checkbox" 
               checked={settings.notificationsEnabled} 
