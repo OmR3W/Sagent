@@ -449,14 +449,18 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
         nudge = undefined;
       }
 
-      const complete = (messages: Message[], note?: string) => {
+      const complete = async (messages: Message[], note?: string) => {
         emit({ type: 'turn_start' });
         if (note) emit({ type: 'status', text: note });
         streamed = { text: '', reasoning: '' };
         let lastProgress = 0;
-        return llmChat(llm, {
+        // İlk token süresi: prompt önbellekten gelirse (önek aynı) prefill atlanır ve bu süre düşer.
+        const t0 = Date.now();
+        let ttftMs: number | undefined;
+        const res = await llmChat(llm, {
           system, messages, tools, signal,
           onDelta: d => {
+            if (d.text || d.reasoning || d.toolProgress) ttftMs ??= Date.now() - t0;
             if (d.text) { streamed.text += d.text; emit({ type: 'text', delta: d.text }); }
             if (d.reasoning) { streamed.reasoning += d.reasoning; emit({ type: 'reasoning', delta: d.reasoning }); }
             if (d.status) emit({ type: 'status', text: d.status });
@@ -466,13 +470,14 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
             }
           },
         });
+        emit({ type: 'usage', promptTokens: res.promptTokens, cachedTokens: res.cachedTokens, contextTokens: o.ctx, ttftMs: ttftMs ?? Date.now() - t0 });
+        return res;
       };
       let res = await complete(view);
 
       if (res.promptTokens) {
         const sent = fixedChars + view.reduce((n, m) => n + charsOf(m), 0);
         chat.cpt = Math.min(6, Math.max(2, sent / res.promptTokens));
-        emit({ type: 'usage', promptTokens: res.promptTokens, contextTokens: o.ctx });
       }
 
       // Düzeltme: bozuk JSON / eksik parametre / olmayan araç çalıştırılmaz ve tur sayılmaz; model hatayı görüp

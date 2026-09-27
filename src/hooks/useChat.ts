@@ -8,7 +8,7 @@ export const MODES: { value: PermissionMode; label: string; hint: string }[] = [
   { value: 'bypass', label: 'Tümüne izin ver', hint: 'Hiçbir şey için onay istemez. Dikkatli kullan' },
 ];
 
-export interface Usage { promptTokens: number; contextTokens: number }
+export interface Usage { promptTokens?: number; cachedTokens?: number; contextTokens: number; ttftMs?: number }
 export interface Notice { kind: 'error' | 'info'; text: string }
 
 interface Options {
@@ -82,7 +82,8 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
           patch(id, v => ({ asks: [...v.asks, ev.request] }));
           notify(`Onay bekleniyor: ${ev.request.title}`, id !== chatIdRef.current);
           break;
-        case 'usage': patch(id, () => ({ usage: { promptTokens: ev.promptTokens, contextTokens: ev.contextTokens } })); break;
+        // Token sayısını bildirmeyen sunucuda son bilinen doluluk kalır; önbellek sayısı yalnız bu isteğe aittir.
+        case 'usage': patch(id, v => ({ usage: { contextTokens: ev.contextTokens, ttftMs: ev.ttftMs, cachedTokens: ev.cachedTokens, promptTokens: ev.promptTokens ?? v.usage?.promptTokens } })); break;
         case 'error': patch(id, () => ({ notice: { kind: 'error', text: ev.message } })); break;
         case 'info': patch(id, () => ({ notice: { kind: 'info', text: ev.message } })); break;
       }

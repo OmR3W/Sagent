@@ -472,6 +472,18 @@ fs.rmSync(ap, { recursive: true });
         if (last.content.startsWith('Error: The arguments were not valid JSON')) return chunks(res, [{ tool_calls: [{ index: 0, id: 'good', function: { name: 'glob', arguments: '{"pattern":"*.md"}' } }] }]);
         return chunks(res, [{ content: 'tamam' }]);
       }
+      if (first === 'prefix') { // ilk parça 120 ms sonra, bitiş 250 ms daha sonra; usage önbellek sayısıyla
+        const n = msgs.filter(m => m.role === 'tool').length;
+        const d = n === 0 ? { tool_calls: [{ index: 0, id: 'p0', function: { name: 'glob', arguments: '{"pattern":"*.md"}' } }] }
+          : n === 1 ? { tool_calls: [{ index: 0, id: 'p1', function: { name: 'read_file', arguments: '{"path":"a.md"}' } }] }
+          : { content: 'bitti' };
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        setTimeout(() => {
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: d }] })}\n\n`);
+          setTimeout(() => res.end(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 100, prompt_tokens_details: { cached_tokens: 80 * n } } })}\n\ndata: [DONE]\n\n`), 250);
+        }, 120);
+        return;
+      }
       if (last.content.includes('cut off')) return chunks(res, [{ content: 'nya.' }]);
       return chunks(res, [{ content: 'Merhaba dü' }], 'length');
     });
@@ -530,6 +542,21 @@ fs.rmSync(ap, { recursive: true });
   assert.match(lreqs[1].messages.at(-1).content, /^think\n\n\[Your reasoning used up/, 'not son kullanıcı mesajına eklenir (rol sırası bozulmaz)');
   assert.equal(out.at(-1)!.content, 'kısa cevap');
   assert.deepEqual(errors(), []);
+
+  // KV önbelleği: sistem + araçlar turlar arasında aynı, her istek bir öncekinin mesajlarıyla başlar (sunucu önceki
+  // hesabı kullanabilsin). İlk token süresi ilk parçaya kadar ölçülür; önbellek sayısı sağlayıcıdan geçer.
+  lreqs.length = 0;
+  events.length = 0;
+  out = await run2('prefix', {}, { maxTurns: 4 });
+  assert.equal(out.at(-1)!.content, 'bitti');
+  assert.equal(lreqs.length, 3);
+  for (let i = 1; i < lreqs.length; i++) {
+    assert.deepEqual(lreqs[i].tools, lreqs[0].tools, 'araçlar turlar arasında aynı');
+    assert.deepEqual(lreqs[i].messages.slice(0, lreqs[i - 1].messages.length), lreqs[i - 1].messages, `istek ${i} öncekinin devamı`);
+  }
+  const us = events.filter((e): e is Extract<AgentEvent, { type: 'usage' }> => e.type === 'usage');
+  assert.deepEqual(us.map(u => [u.promptTokens, u.cachedTokens]), [[100, 0], [100, 80], [100, 160]]);
+  assert.ok(us.every(u => u.ttftMs >= 100 && u.ttftMs < 300), `ilk token süresi ilk parçaya kadar: ${us.map(u => u.ttftMs)}`);
   srv2.close();
   fs.rmSync(lp2, { recursive: true });
 }

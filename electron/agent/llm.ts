@@ -48,6 +48,8 @@ export interface LlmResult {
   reasoning: string;
   toolCalls: ToolCall[];
   promptTokens?: number;
+  /** Sunucunun önbellekten okuduğu prompt token'ı (yalnız bildiren sağlayıcılar: OpenAI, Anthropic). */
+  cachedTokens?: number;
   finish?: string;
 }
 
@@ -218,7 +220,7 @@ async function openaiChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult> {
 
   const res = await post(cfg.url, cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}, body, req);
   const think = thinkStream(req.onDelta);
-  let reasoning = '', promptTokens: number | undefined, finish: string | undefined;
+  let reasoning = '', promptTokens: number | undefined, cachedTokens: number | undefined, finish: string | undefined;
   const acc: { id: string; name: string; json: string }[] = [];
 
   for await (const data of sseData(res.body!)) {
@@ -226,7 +228,7 @@ async function openaiChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult> {
     let j: any;
     try { j = JSON.parse(data); } catch { continue; }
     if (j.error) throw new Error(j.error.message || JSON.stringify(j.error));
-    if (j.usage?.prompt_tokens) promptTokens = j.usage.prompt_tokens;
+    if (j.usage?.prompt_tokens) { promptTokens = j.usage.prompt_tokens; cachedTokens = j.usage.prompt_tokens_details?.cached_tokens; }
     const ch = j.choices?.[0];
     if (!ch) continue;
     const d = ch.delta ?? {};
@@ -251,6 +253,7 @@ async function openaiChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult> {
     reasoning: reasoning + split.reasoning,
     toolCalls: acc.filter(Boolean).map(a => ({ id: a.id || newId(), name: a.name, args: parseArgs(a.json) })),
     promptTokens,
+    cachedTokens,
     finish,
   };
 }
@@ -378,7 +381,7 @@ async function anthropicChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult
   if (req.tools.length) body.tools = req.tools.map(t => ({ name: t.name, description: t.description, input_schema: t.parameters }));
 
   const res = await post(cfg.url, { 'x-api-key': cfg.apiKey ?? '', 'anthropic-version': '2023-06-01' }, body, req);
-  let text = '', reasoning = '', promptTokens: number | undefined, finish: string | undefined;
+  let text = '', reasoning = '', promptTokens: number | undefined, cachedTokens: number | undefined, finish: string | undefined;
   const blocks: Record<number, { id: string; name: string; json: string }> = {};
 
   for await (const data of sseData(res.body!)) {
@@ -388,6 +391,7 @@ async function anthropicChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult
     if (j.type === 'message_start') {
       const u = j.message?.usage ?? {};
       promptTokens = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+      cachedTokens = u.cache_read_input_tokens;
     } else if (j.type === 'content_block_start' && j.content_block?.type === 'tool_use') {
       blocks[j.index] = { id: j.content_block.id, name: j.content_block.name, json: '' };
     } else if (j.type === 'content_block_delta') {
@@ -408,6 +412,7 @@ async function anthropicChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult
     reasoning,
     toolCalls: Object.values(blocks).map(b => ({ id: b.id, name: b.name, args: parseArgs(b.json) })),
     promptTokens,
+    cachedTokens,
     finish,
   };
 }

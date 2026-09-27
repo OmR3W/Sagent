@@ -188,7 +188,7 @@ export type AgentEvent =
   | { type: 'reasoning'; delta: string }
   | { type: 'status'; text: string }
   | { type: 'permission'; request: PermissionRequest }
-  | { type: 'usage'; promptTokens: number; contextTokens: number }
+  | { type: 'usage'; promptTokens?: number; cachedTokens?: number; contextTokens: number; ttftMs: number }
   | { type: 'error'; message: string }
   | { type: 'info'; message: string }
   | { type: 'mode'; mode: PermissionMode };

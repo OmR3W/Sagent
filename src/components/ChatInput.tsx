@@ -155,7 +155,13 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     }
   };
 
-  const pct = usage && usage.contextTokens ? Math.round((usage.promptTokens / usage.contextTokens) * 100) : null;
+  const pct = usage?.promptTokens && usage.contextTokens ? Math.round((usage.promptTokens / usage.contextTokens) * 100) : null;
+  const ttft = usage?.ttftMs !== undefined ? `${(usage.ttftMs / 1000).toFixed(1)} sn` : null;
+  const usageTitle = [
+    pct !== null && `Bağlam: ${usage!.promptTokens!.toLocaleString()} / ${usage!.contextTokens.toLocaleString()} token`,
+    ttft && `İlk token: ${ttft}. Konuşmanın başı değişmedikçe sunucu önceki hesabı (KV önbelleği) kullanır ve bu süre kısa kalır.`,
+    usage?.cachedTokens !== undefined && `Önbellekten: ${usage.cachedTokens.toLocaleString()} token`,
+  ].filter(Boolean).join('\n');
 
   return (
     <div className="chat-input-container">
@@ -240,9 +246,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             >
               {MODES.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
             </select>
-            {pct !== null && (
-              <span className={`context-usage ${pct >= 80 ? 'context-usage--high' : ''}`} title={`${usage!.promptTokens.toLocaleString()} / ${usage!.contextTokens.toLocaleString()} token`}>
-                Bağlam %{pct}
+            {usageTitle && (
+              <span className={`context-usage ${pct !== null && pct >= 80 ? 'context-usage--high' : ''}`} title={usageTitle}>
+                {pct !== null ? `Bağlam %${pct}${ttft ? ` · ${ttft}` : ''}` : `İlk token ${ttft}`}
               </span>
             )}
           </div>
