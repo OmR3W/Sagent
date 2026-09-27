@@ -10,6 +10,7 @@ import type { ToolDef } from './llm.ts';
 import { splitLeadingCd, andToPowerShell } from '../shell.ts';
 import { mcpTool, mcpToolDefs } from './mcp.ts';
 import { skillPrompt, type AgentDef, type Skill } from './skills.ts';
+import type { InstructionRule } from './memory.ts';
 import type { LspAccess } from './lsp.ts';
 
 export type Shell = 'bash' | 'powershell';
@@ -29,6 +30,8 @@ export interface ChatState {
   env?: string;
   /** Otomatik hafıza dizini (env ile birlikte belirlenir); okuma/yazma sormadan yapılır. */
   memoryDir?: string;
+  /** .claude/rules kuralları (env ile birlikte yüklenir); paths: olanlar dosyaya dokunulunca eklenir. */
+  rules?: InstructionRule[];
   /** Sohbet başında bulunan skill'ler (env ile birlikte sabit kalır). */
   skills?: Skill[];
   /** Alt ajan türleri (yerleşik + .claude/agents); skill'ler gibi sohbet başında yüklenir. */
@@ -102,7 +105,7 @@ export const isInside = (root: string, abs: string) => {
 const relOf = (ctx: ToolContext, abs: string) => (isInside(ctx.chat.root, abs) ? toPosix(path.relative(ctx.chat.root, abs)) || '.' : abs);
 
 /** Git Bash'in /c/Users/... biçimini de kabul eder. */
-function resolvePath(ctx: ToolContext, p: string): string {
+export function resolvePath(ctx: ToolContext, p: string): string {
   let s = String(p).trim();
   if (process.platform === 'win32') s = s.replace(/^\/([a-zA-Z])(\/|$)/, '$1:/');
   return path.resolve(ctx.chat.root, s);

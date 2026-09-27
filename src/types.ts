@@ -170,6 +170,8 @@ export interface Message {
   element?: PickedElement;
   /** Bu mesajdan önce "#" ile hafızaya eklenen notlar ("CLAUDE.md: …"); model bu sohbette de uysun. */
   notes?: string[];
+  /** Araç sonucu: dokunulan dosyaya ait yola bağlı talimatlar (modele içerikle birlikte gider, kırpılmaz). */
+  rules?: { files: string[]; text: string };
 }
 
 /** Tarayıcıda "Öğe seç" ile tıklanan öğe. */

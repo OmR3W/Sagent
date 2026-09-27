@@ -1,10 +1,12 @@
 // Hafıza: Claude Code ile aynı dosyalar. Talimatlar (CLAUDE.md ailesi) + ajanın kendi yazdığı otomatik hafıza
-// (~/.claude/projects/<proje>/memory, MEMORY.md dizini her sohbette yüklenir) + kullanıcının "#" notları.
+// (~/.claude/projects/<proje>/memory, MEMORY.md dizini her sohbette yüklenir) + kullanıcının "#" notları
+// + .claude/rules (paths: olanlar ve alt klasör CLAUDE.md'leri, ajan o dosyaya dokununca araç sonucuna eklenir).
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { parseFrontmatter } from './skills.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -34,6 +36,45 @@ export async function instructionDocs(root: string, home = os.homedir()): Promis
   await add(path.join(home, '.claude', 'CLAUDE.md'), '~/.claude/CLAUDE.md (the user\'s instructions for all projects)');
   for (const f of PROJECT_FILES) await add(path.join(root, f), f);
   return docs;
+}
+
+export interface InstructionRule { label: string; paths?: string[]; text: string }
+
+/** paths: YAML listesi ("- a" satırları), ["a", "b"] ya da "a, b"; süslü parantez içindeki virgül bölmez. */
+export function patternList(v: string): string[] {
+  return v.replace(/^\s*\[|\]\s*$/g, '').split(/,(?![^{]*\})|\s+-\s+|^\s*-\s+/).map(s => s.trim().replace(/^(['"])(.*)\1$/, '$2')).filter(Boolean);
+}
+
+/** Kural dosyaları (alt klasörler dahil): ~/.claude/rules, <proje>/.claude/rules, eski .sagentrules. paths: olanlar yalnız eşleşen dosyaya dokunulunca yüklenir. */
+export async function loadRules(root: string, home = os.homedir()): Promise<InstructionRule[]> {
+  const out: InstructionRule[] = [];
+  const dirs: [string, string][] = [[path.join(home, '.claude', 'rules'), '~/.claude/rules/'], [path.join(root, '.claude', 'rules'), '.claude/rules/'], [path.join(root, '.sagentrules'), '.sagentrules/']];
+  for (const [dir, prefix] of dirs) {
+    const files = (await fs.readdir(dir, { recursive: true }).catch(() => [] as string[])).filter(f => f.endsWith('.md')).sort();
+    for (const f of files) {
+      const { data, body } = parseFrontmatter(await fs.readFile(path.join(dir, f), 'utf8').catch(() => ''));
+      const paths = data.paths ? patternList(data.paths) : [];
+      if (body.trim()) out.push({ label: prefix + f.split(path.sep).join('/'), paths: paths.length ? paths : undefined, text: body.trim().slice(0, 20_000) });
+    }
+  }
+  return out;
+}
+
+/** Bir dosyaya dokunulunca gelen talimatlar: paths: kalıbı eşleşen kurallar + kökle dosya arasındaki klasörlerin talimat dosyaları (dıştan içe). */
+export async function scopedInstructions(root: string, abs: string, rules: InstructionRule[]): Promise<{ label: string; text: string }[]> {
+  const rel = path.relative(root, abs);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return [];
+  const posix = rel.split(path.sep).join('/');
+  const out = rules.filter(r => r.paths?.some(p => path.matchesGlob(posix, p))).map(({ label, text }) => ({ label, text }));
+  const parts = posix.split('/').slice(0, -1);
+  for (let i = 1; i <= parts.length; i++) {
+    const dir = parts.slice(0, i).join('/');
+    for (const f of ['SAGENT.md', 'AGENTS.md', 'CLAUDE.md']) {
+      const text = await fs.readFile(path.join(root, dir, f), 'utf8').catch(() => '');
+      if (text.trim()) out.push({ label: `${dir}/${f}`, text: text.trim().slice(0, 20_000) });
+    }
+  }
+  return out;
 }
 
 /** Otomatik hafıza talimatı + MEMORY.md dizininin başı. */

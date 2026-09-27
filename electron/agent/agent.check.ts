@@ -13,7 +13,7 @@ import { loadAgents, loadSkills, parseFrontmatter, skillList, skillPrompt } from
 import { cleanCompletion, cleanNextEdit, fimPrompt, stripFence } from './assist.ts';
 import { editPermission, hookToolName, interpret, loadHooks, matches, runHooks, settingsPath, type HookOutcome } from './hooks.ts';
 import { closeLsp, lspAccess, lspServers, lspStatus } from './lsp.ts';
-import { appendNote, instructionDocs, memoryDir, memorySection, noteFile } from './memory.ts';
+import { appendNote, instructionDocs, loadRules, memoryDir, memorySection, noteFile, patternList, scopedInstructions } from './memory.ts';
 
 // applyEdit
 const ok = (r: ReturnType<typeof applyEdit>) => { assert.ok(!('error' in r), JSON.stringify(r)); return r as Exclude<typeof r, { error: string }>; };
@@ -749,6 +749,70 @@ fs.rmSync(ap, { recursive: true });
   assert.equal(asked, 0, 'hafızaya yazmak sorulmadı');
   assert.ok(fs.readFileSync(path.join(dir, 'pnpm.md'), 'utf8').includes('name: pnpm'));
   g('worktree', 'remove', '--force', path.join(tmp, 'wt'));
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+// Yola bağlı kurallar: paths: olmayan kural prompt'ta; olanlar ve alt klasör CLAUDE.md'si dosyaya ilk dokunuşta araç sonucuna eklenir.
+{
+  assert.deepEqual(patternList('src/**/*.{ts,tsx}, lib/*.js'), ['src/**/*.{ts,tsx}', 'lib/*.js']);
+  assert.deepEqual(patternList('["a/**", \'b.md\']'), ['a/**', 'b.md']);
+  assert.deepEqual(patternList('- "src/**/*.ts" - lib/*.js'), ['src/**/*.ts', 'lib/*.js'], 'çok satırlı YAML listesi');
+  assert.deepEqual(patternList('**/*.py'), ['**/*.py']);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rules-')), home = path.join(tmp, 'home'), repo = path.join(tmp, 'repo');
+  const put = (f: string, s: string) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, s); };
+  put(path.join(home, '.claude', 'rules', 'ben.md'), 'BENİM KURALIM');
+  put(path.join(repo, '.claude', 'rules', 'genel.md'), 'GENEL KURAL');
+  put(path.join(repo, '.claude', 'rules', 'dil', 'ts.md'), '---\npaths:\n  - "src/**/*.ts"\n  - lib/*.js\n---\nTS KURALI');
+  put(path.join(repo, '.claude', 'rules', 'bos.md'), '---\npaths: x/**\n---\n');
+  put(path.join(repo, '.sagentrules', 'eski.md'), 'ESKİ KURAL');
+  put(path.join(repo, 'src', 'CLAUDE.md'), 'SRC TALİMAT');
+  put(path.join(repo, 'src', 'ui', 'AGENTS.md'), 'UI TALİMAT');
+  put(path.join(repo, 'src', 'ui', 'b.ts'), 'export const b = 1;\n');
+  put(path.join(repo, 'src', 'a.ts'), 'export const a = 1;\n');
+  put(path.join(repo, 'docs', 'x.md'), 'belge\n');
+  const rules = await loadRules(repo, home);
+  assert.deepEqual(rules.map(r => [r.label, r.paths]), [['~/.claude/rules/ben.md', undefined], ['.claude/rules/dil/ts.md', ['src/**/*.ts', 'lib/*.js']], ['.claude/rules/genel.md', undefined], ['.sagentrules/eski.md', undefined]], 'boş gövde atlanır, alt klasör dahil');
+  const scoped = async (f: string) => (await scopedInstructions(repo, path.join(repo, f), rules)).map(x => x.label);
+  assert.deepEqual(await scoped('src/ui/b.ts'), ['.claude/rules/dil/ts.md', 'src/CLAUDE.md', 'src/ui/AGENTS.md'], 'kural + dıştan içe klasör talimatları');
+  assert.deepEqual(await scoped('lib/c.js'), ['.claude/rules/dil/ts.md']);
+  assert.deepEqual(await scoped('docs/x.md'), []);
+  assert.deepEqual(await scoped('CLAUDE.md'), [], 'kökteki talimat zaten prompt\'ta');
+  assert.deepEqual((await scopedInstructions(repo, path.join(tmp, 'dis.ts'), rules)), [], 'proje dışı');
+
+  // Kırpılmış eski araç sonucunda da talimat kalır.
+  const kept = modelView([{ role: 'user', content: 'x' }, { role: 'tool', toolCallId: 't1', content: 'uzun çıktı', trimmed: true, rules: { files: ['a'], text: 'KURAL' } }]);
+  assert.equal(kept.at(-1)!.content, '[Old tool output removed to save context. Run the tool again if you need it.]\n\nKURAL');
+
+  // Uçtan uca: ikinci okumada tekrar eklenmez, eşleşmeyen dosyada eklenmez.
+  const reqs: any[] = [];
+  const steps = [['read_file', 'src/ui/b.ts'], ['read_file', 'src/ui/b.ts'], ['read_file', 'docs/x.md'], ['read_file', 'src/a.ts']];
+  const srv = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', c => (body += c));
+    req.on('end', () => {
+      const j = JSON.parse(body), step = steps[reqs.length];
+      reqs.push(j);
+      if (step) return sse(res, { tool_calls: [{ index: 0, id: 'r' + reqs.length, function: { name: step[0], arguments: JSON.stringify({ path: step[1] }) } }] });
+      return sse(res, { content: 'bitti' });
+    });
+  }).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  const tr = await runAgent({
+    chat: newChat(repo), llm: { kind: 'openai', url: `http://127.0.0.1:${(srv.address() as any).port}/v1/chat/completions`, model: 'fake', maxTokens: 512 },
+    ctx: 32_000, shell: 'bash', maxTurns: 8, timeoutSec: 10, transcript: [], userMessage: { role: 'user', content: 'oku' },
+    signal: sig, emit: () => {}, ask: async () => ({ allow: true }), getMode: () => 'default', setMode: () => {}, describeError: e => String(e), hooks: [], sessionId: 's',
+  });
+  srv.close();
+  const sys = reqs[0].messages[0].content as string;
+  assert.ok(sys.includes('## .claude/rules/genel.md\nGENEL KURAL') && sys.includes('## .sagentrules/eski.md\nESKİ KURAL') && !sys.includes('TS KURALI') && !sys.includes('SRC TALİMAT'), 'yalnız koşulsuz kurallar prompt\'ta');
+  const lastTool = (i: number) => String(reqs[i].messages.at(-1).content);
+  assert.ok(lastTool(1).includes('# Instructions for src/ui/b.ts') && lastTool(1).includes('## .claude/rules/dil/ts.md\nTS KURALI') && lastTool(1).includes('## src/CLAUDE.md\nSRC TALİMAT') && lastTool(1).includes('UI TALİMAT'), lastTool(1));
+  assert.ok(!lastTool(2).includes('# Instructions'), 'ikinci okumada tekrar yok');
+  assert.ok(!lastTool(3).includes('# Instructions'), 'eşleşmeyen dosya');
+  assert.ok(!lastTool(4).includes('# Instructions'), 'src/a.ts kuralları zaten yüklü');
+  assert.ok(reqs[4].messages.some((m: any) => m.role === 'tool' && String(m.content).includes('TS KURALI')), 'sonraki isteklerde de görünür');
+  assert.deepEqual(tr.filter(m => m.rules).map(m => m.rules!.files), [['.claude/rules/dil/ts.md', 'src/CLAUDE.md', 'src/ui/AGENTS.md']]);
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 

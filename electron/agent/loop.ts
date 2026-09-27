@@ -1,6 +1,4 @@
 // Ajan döngüsü: model → araçlar → model… Bağlam penceresini yönetir, izinleri sorar.
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { AgentEvent, Goal, Message, PermissionDecision, PermissionMode, PermissionRequest, ToolCall } from '../../src/types.ts';
@@ -10,8 +8,8 @@ import { hookToolInput, hookToolName, runHooks, type Hook, type HookEvent } from
 import type { LspAccess } from './lsp.ts';
 import type { BrowserAccess } from './tools.ts';
 import { decide, toolDenied, type Check, type Rule } from './rules.ts';
-import { instructionDocs, memorySection } from './memory.ts';
-import { callProblem, clipMiddle, isInside, runCommand, runTool, shellLabel, skillText, toolDefs, type ChatState, type PermAsk, type Shell, type ToolContext, type ToolResult } from './tools.ts';
+import { instructionDocs, loadRules, memorySection, scopedInstructions, type InstructionRule } from './memory.ts';
+import { callProblem, clipMiddle, isInside, resolvePath, runCommand, runTool, shellLabel, skillText, toolDefs, type ChatState, type PermAsk, type Shell, type ToolContext, type ToolResult } from './tools.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -55,7 +53,7 @@ const SUBAGENT_PROMPT = `# You are a subagent
 The main agent gave you the task in the user message. Work on it autonomously with your tools; you cannot ask the user anything, so if something blocks you, say so in your report. When you are done, reply with a concise final report: what you found or changed, with file paths (path:line) and the key facts. The report is the only thing the main agent sees.`;
 
 /** Ortam + proje talimatları. Sohbet başına bir kez hesaplanır ki prompt öneki sabit kalsın. */
-async function environment(root: string, shell: Shell, memoryDir?: string): Promise<string> {
+async function environment(root: string, shell: Shell, memoryDir?: string, rules?: InstructionRule[]): Promise<string> {
   const git = async (...args: string[]) => {
     try { return (await execFileAsync('git', args, { cwd: root, timeout: 5000, windowsHide: true })).stdout.trim(); } catch { return ''; }
   };
@@ -71,11 +69,7 @@ Date: ${new Date().toISOString().slice(0, 10)}`;
   if (log) env += `\nRecent commits:\n${log}`;
 
   const docs = await instructionDocs(root);
-  const rulesDir = path.join(root, '.sagentrules');
-  for (const f of (await fs.readdir(rulesDir).catch(() => [])).filter(f => f.endsWith('.md')).sort()) {
-    const text = await fs.readFile(path.join(rulesDir, f), 'utf8').catch(() => '');
-    if (text.trim()) docs.push(`## .sagentrules/${f}\n${text.trim().slice(0, 20_000)}`);
-  }
+  for (const r of rules ?? await loadRules(root)) if (!r.paths) docs.push(`## ${r.label}\n${r.text}`);
   if (docs.length) env += `\n\n# Project instructions\nThe user wrote these instructions for this project. Follow them.\n\n${docs.join('\n\n')}`;
   if (memoryDir) env += `\n\n${await memorySection(memoryDir)}`;
   return env;
@@ -133,6 +127,7 @@ export function alwaysRule(ask: PermAsk): string | undefined {
 
 const TRIGGER = 0.8, TRIM_TARGET = 0.6, TAIL = 0.3;
 const TRIMMED_STUB = '[Old tool output removed to save context. Run the tool again if you need it.]';
+const FILE_TOOLS = new Set(['read_file', 'edit_file', 'write_file']);
 
 const charsOf = (m: Message) =>
   (m.content?.length ?? 0) + (m.attached?.length ?? 0) + (m.toolCalls ? JSON.stringify(m.toolCalls).length : 0)
@@ -146,10 +141,12 @@ export function modelView(transcript: Message[]): Message[] {
   const lastShot = view.findLastIndex(m => m.role === 'tool' && m.images?.length);
   return view.map((m, i) => {
     if (m.role === 'tool' && !m.toolCallId) return { role: 'user', content: m.content }; // eski oturum formatı
-    if (m.trimmed) return { ...m, content: TRIMMED_STUB };
+    // Yola bağlı talimatlar araç çıktısından ayrı tutulur: eski çıktı kırpılsa da kalır.
+    const rules = m.rules ? `\n\n${m.rules.text}` : '';
+    if (m.trimmed) return { ...m, content: TRIMMED_STUB + rules };
     // ponytail: yalnız son ekran görüntüsü modele gider (her biri binlerce token); yenisi gelince önek değişir, önbellek bir kez bozulur.
-    if (m.role === 'tool' && m.images?.length && i !== lastShot) return { ...m, images: undefined, content: `${m.content}\n[older screenshot omitted]` };
-    return m;
+    if (m.role === 'tool' && m.images?.length && i !== lastShot) return { ...m, images: undefined, content: `${m.content}\n[older screenshot omitted]${rules}` };
+    return rules ? { ...m, content: m.content + rules } : m;
   });
 }
 
@@ -432,7 +429,8 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
     const start = await hook('SessionStart', { source: 'startup' }, ['startup']);
     const startContext = start.context.length ? `# Session start context\n${start.context.join('\n\n')}` : '';
     chat.memoryDir = o.memoryDir;
-    chat.env = [await environment(chat.root, o.shell, o.memoryDir), skillList(chat.skills), startContext].filter(Boolean).join('\n\n');
+    chat.rules = await loadRules(chat.root);
+    chat.env = [await environment(chat.root, o.shell, o.memoryDir, chat.rules), skillList(chat.skills), startContext].filter(Boolean).join('\n\n');
   }
   publish();
 
@@ -644,6 +642,13 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
       }
 
       let stop = false;
+      /** Dokunulan dosyanın kuralları ve alt klasör talimatları; görünümde zaten olanlar (özetten sonra) tekrar eklenmez. */
+      const scopedRules = async (call: ToolCall): Promise<Message['rules']> => {
+        if (!FILE_TOOLS.has(call.name) || typeof call.args.path !== 'string' || !chat.rules) return undefined;
+        const loaded = new Set(transcript.slice(viewStart(transcript)).flatMap(m => m.rules?.files ?? []));
+        const found = (await scopedInstructions(chat.root, resolvePath(toolCtx, call.args.path), chat.rules)).filter(x => !loaded.has(x.label));
+        return found.length ? { files: found.map(x => x.label), text: `# Instructions for ${call.args.path}\nThese instruction files apply to the file you just accessed. Follow them while working on it.\n\n${found.map(x => `## ${x.label}\n${x.text}`).join('\n\n')}` } : undefined;
+      };
       const handle = async (call: ToolCall): Promise<Message> => {
         const reply = (content: string, meta?: Message['meta']): Message => ({ role: 'tool', toolCallId: call.id, name: call.name, content, meta });
         if (stop || signal.aborted) return reply('Skipped: the run was stopped before this call.', { isError: true, summary: 'Atlandı' });
@@ -673,7 +678,7 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
         }
         if (seen === 3) content += '\n\n[Note: you have made this exact call 3 times. Its result will not change; try a different approach.]';
         if (r.rejected) stop = true;
-        return { ...reply(content, r.meta), images: r.images };
+        return { ...reply(content, r.meta), images: r.images, rules: r.meta?.isError ? undefined : await scopedRules(call) };
       };
       // Arka arkaya gelen agent çağrıları aynı anda çalışır; sonuçlar çağrı sırasıyla eklenir.
       const parallel: Promise<Message>[] = [];
