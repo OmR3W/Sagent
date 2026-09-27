@@ -45,11 +45,12 @@ interface Props {
   results: Map<string, Message>;
   running: boolean;
   onRewind?: (id: string) => void;
+  onFork?: (id: string) => void;
   onApplyCode?: (code: string) => void;
   onRunCommand?: (cmd: string) => void;
 }
 
-export const MessageBubble: React.FC<Props> = ({ msg, results, running, onRewind, onApplyCode, onRunCommand }) => {
+export const MessageBubble: React.FC<Props> = ({ msg, results, running, onRewind, onFork, onApplyCode, onRunCommand }) => {
   if (msg.summary) {
     return (
       <details className="summary-divider">
@@ -75,6 +76,9 @@ export const MessageBubble: React.FC<Props> = ({ msg, results, running, onRewind
           <div className="message-text">{msg.content}</div>
           {msg.id && onRewind && !running && (
             <button className="rewind-btn" onClick={() => onRewind(msg.id!)} title="Bu mesaja geri dön (sonraki dosya değişikliklerini geri alır)">↩</button>
+          )}
+          {msg.id && onFork && (
+            <button className="rewind-btn fork-btn" onClick={() => onFork(msg.id!)} title="Buradan dallandır (yeni sohbet; asıl sohbet ve dosyalar değişmez)">⎇</button>
           )}
         </div>
       </div>

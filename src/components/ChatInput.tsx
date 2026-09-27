@@ -32,6 +32,8 @@ interface ChatInputProps {
   sessions: SessionSummary[];
   contextChats: ChatRef[];
   onToggleContextChat: (c: ChatRef) => void;
+  /** Esc Esc (boştayken): zaman çizelgesi. */
+  onTimeline: () => void;
 }
 
 type AtItem = { file: string } | { chat: SessionSummary };
@@ -48,7 +50,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   input, onInputChange, onSend, onStop, running, isConnected,
   contextFiles, onToggleContextFile, attachedImage, onImageAttach,
   root, ide, onDismissIde, mode, onModeChange, onCycleMode, usage, queued, btw, onCloseBtw,
-  sessions, contextChats, onToggleContextChat,
+  sessions, contextChats, onToggleContextChat, onTimeline,
 }) => {
   const [projectFiles, setProjectFiles] = useState<string[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -62,16 +64,21 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
   const [skills, setSkills] = useState<Command[]>([]);
 
-  // Esc: önce açık /btw yanıtını kapatır, yoksa çalışan ajanı her yerden durdurur (menüler kendi Esc'lerini preventDefault ile yutar)
+  // Esc: önce açık /btw yanıtını kapatır, yoksa çalışan ajanı her yerden durdurur (menüler kendi Esc'lerini preventDefault ile yutar).
+  // Boştayken sohbet panelinde iki kez Esc: zaman çizelgesi.
+  const lastEsc = useRef(0);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       if (btw) onCloseBtw();
       else if (running) onStop();
+      else if (e.target === document.body || (e.target as Element).closest?.('.chat-panel')) {
+        if (Date.now() - lastEsc.current < 500) { lastEsc.current = 0; onTimeline(); } else lastEsc.current = Date.now();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [running, onStop, btw, onCloseBtw]);
+  }, [running, onStop, btw, onCloseBtw, onTimeline]);
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];

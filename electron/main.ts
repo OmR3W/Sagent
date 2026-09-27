@@ -15,7 +15,7 @@ import { editPermission, loadHooks, settingsPath as claudeSettings, type Hook, t
 import { parseRules, type Rule } from './agent/rules.ts'
 import { closeLsp, closeLspDocs, lspAccess, lspRequest, lspServers, lspStatus, lspSync, setApplyEditListener, setDiagnosticsListener } from './agent/lsp.ts'
 import { loadSkills } from './agent/skills.ts'
-import { decode, encode, isBinary, isInside, killAllBackground, newChat, resolveShell, rewind, toPosix, type ChatState } from './agent/tools.ts'
+import { checkpointFiles, decode, encode, isBinary, isInside, killAllBackground, loadCheckpoints, newChat, resolveShell, rewind, saveCheckpoints, toPosix, type ChatState } from './agent/tools.ts'
 import { git } from './git.ts'
 import { killTerminals, registerIde } from './ide.ts'
 
@@ -313,14 +313,23 @@ type Run = { controller: AbortController; queue?: Message[] }
 const runs = new Map<string, Run>()
 const pendingAsks = new Map<string, (d: PermissionDecision) => void>()
 
-function getChat(chatId: string, root: string): ChatState {
+const chatLoads = new Map<string, Promise<void>>()
+const checkpointFile = (chatId: string) => path.join(app.getPath('userData'), 'checkpoints', `${String(chatId).replace(/[^\w-]/g, '')}.json`)
+
+/** Sohbet durumu; ilk kullanımda diskteki kontrol noktaları yüklenir (uygulama yeniden açılınca da kod geri alınabilsin). */
+async function getChat(chatId: string, root: string): Promise<ChatState> {
   let chat = chats.get(chatId)
   if (!chat || chat.root !== root) {
     chat = newChat(root)
     chats.set(chatId, chat)
+    chatLoads.set(chatId, loadCheckpoints(chat, checkpointFile(chatId)))
   }
+  await chatLoads.get(chatId)
   return chat
 }
+
+const persistCheckpoints = (chatId: string, chat: ChatState) =>
+  saveCheckpoints(chat, checkpointFile(chatId)).catch(err => console.error('Kontrol noktaları kaydedilemedi:', err))
 
 function setMode(mode: PermissionMode) {
   settings.permissionMode = mode
@@ -572,7 +581,7 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
     controller.signal.addEventListener('abort', () => { pendingAsks.delete(req.id); resolve({ allow: false }) }, { once: true })
     emit({ type: 'permission', request: req })
   })
-  const chat = getChat(chatId, root)
+  const chat = await getChat(chatId, root)
   try {
     const user = await expandAttachments(userMessage, chat)
     emit({ type: 'status', text: 'MCP sunucuları hazırlanıyor…' })
@@ -612,6 +621,7 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
     return { messages: [...messages, userMessage], queued: queue }
   } finally {
     endRun(chatId, run)
+    await persistCheckpoints(chatId, chat)
   }
 })
 
@@ -621,7 +631,7 @@ ipcMain.on('agent-stop', (_e, chatId: string) => runs.get(chatId)?.controller.ab
 ipcMain.handle('agent-queue', async (_e, chatId: string, root: string, msg: Message) => {
   const run = runs.get(chatId)
   if (!run?.queue) return false
-  const m = await expandAttachments(msg, getChat(chatId, root))
+  const m = await expandAttachments(msg, await getChat(chatId, root))
   if (runs.get(chatId) !== run) return false
   run.queue.push(m)
   return true
@@ -632,17 +642,22 @@ ipcMain.on('agent-permission', (_e, id: string, decision: PermissionDecision) =>
   pendingAsks.delete(id)
 })
 
-ipcMain.handle('agent-rewind', async (_e, chatId: string, messageId: string) => {
-  const chat = chats.get(chatId)
-  return { restored: chat ? await rewind(chat, messageId) : [] }
+ipcMain.handle('agent-rewind', async (_e, chatId: string, root: string, messageId: string) => {
+  const chat = await getChat(chatId, root)
+  const restored = await rewind(chat, messageId)
+  await persistCheckpoints(chatId, chat)
+  return { restored }
 })
+
+/** Zaman çizelgesi: kullanıcı mesajı başına ajanın değiştirdiği dosyalar. */
+ipcMain.handle('agent-checkpoints', async (_e, chatId: string, root: string) => checkpointFiles(await getChat(chatId, root)))
 
 ipcMain.handle('agent-compact', async (_e, chatId: string, root: string, messages: Message[], focus?: string) => {
   const run = startRun(chatId)
   const { signal } = run.controller
   try {
     const { llm, ctx } = (await roleLlm('summary', () => {})) ?? await resolveLlm(() => {})
-    return { messages: await compactNow(messages, llm, ctx, getChat(chatId, root).cpt, signal, focus) }
+    return { messages: await compactNow(messages, llm, ctx, (await getChat(chatId, root)).cpt, signal, focus) }
   } catch (err) {
     return { error: signal.aborted ? 'Durduruldu.' : describeError(err) }
   } finally {
@@ -661,7 +676,7 @@ ipcMain.handle('agent-btw', async (e, { chatId, root, project = root, messages, 
   try {
     const { llm } = await resolveLlm(() => {})
     const text = await sideQuestion({
-      chat: getChat(chatId, root), llm,
+      chat: await getChat(chatId, root), llm,
       shell: resolveShell(settings.shell),
       timeoutSec: settings.commandTimeoutSec || 120,
       lsp: settings.lsp !== false,
@@ -910,7 +925,9 @@ ipcMain.handle('save-session', async (_e, session: { id?: string }) => {
 ipcMain.handle('delete-session', async (_e, id: string) => {
   try {
     await fs.rm(sessionFile(id), { force: true })
+    await fs.rm(checkpointFile(id), { force: true })
     chats.delete(id)
+    chatLoads.delete(id)
     return { success: true }
   } catch (error) {
     return { error: String(error) }

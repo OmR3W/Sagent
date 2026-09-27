@@ -15,6 +15,7 @@ interface Props {
   onDismissNotice: () => void;
   onRespond: (d: PermissionDecision) => void;
   onRewind: (id: string) => void;
+  onFork: (id: string) => void;
   onApplyCode: (code: string) => void;
   onRunCommand: (cmd: string) => void;
   /** Sohbet aramasından gelindi: index'teki mesaja kaydır, sorguyu vurgula (n her açılışta değişir). */
@@ -49,6 +50,7 @@ export const ChatArea: React.FC<Props> = (p) => {
     for (const m of p.messages) if (m.role === 'tool' && m.toolCallId) results.set(m.toolCallId, m);
     const handlers = {
       onRewind: (id: string) => cb.current.onRewind(id),
+      onFork: (id: string) => cb.current.onFork(id),
       onApplyCode: (c: string) => cb.current.onApplyCode(c),
       onRunCommand: (c: string) => cb.current.onRunCommand(c),
     };
@@ -104,7 +106,7 @@ export const ChatArea: React.FC<Props> = (p) => {
           <div className="chat-empty">
             <div className="chat-empty-title">Sagent</div>
             <div>Projende ne yapmak istediğini yaz. Dosya eklemek için <b>@</b>, konuşmayı özetlemek için <b>/compact</b>, temizlemek için <b>/clear</b>.</div>
-            <div className="chat-empty-hint">Shift+Tab ile izin modunu değiştir · Esc ile durdur</div>
+            <div className="chat-empty-hint">Shift+Tab ile izin modunu değiştir · Esc ile durdur · Esc Esc zaman çizelgesi</div>
           </div>
         )}
         {list}

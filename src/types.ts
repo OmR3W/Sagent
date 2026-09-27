@@ -244,6 +244,8 @@ export interface SessionSummary {
 }
 
 export interface ChatRef { id: string; title: string }
+/** Kullanıcı mesajı başına ajanın değiştirdiği dosyalar (kronolojik). */
+export interface Checkpoint { messageId: string; files: string[] }
 
 /** Sohbet geçmişinde arama sonucu: oturum başına ilk birkaç eşleşme. */
 export interface SessionHit {

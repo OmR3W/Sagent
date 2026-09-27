@@ -738,6 +738,26 @@ kbd { font-family: var(--font-mono); font-size: 11px; padding: 2px 6px; border-r
 }
 .message-bubble--user:hover .rewind-btn { opacity: 1; }
 .rewind-btn:hover { color: var(--accent); border-color: var(--accent-border); }
+.fork-btn { left: 18px; }
+
+/* Zaman çizelgesi (Esc Esc): başlığın hemen altında, sohbetin üstünde */
+.timeline-anchor { position: relative; height: 0; z-index: 30; }
+.timeline { position: absolute; top: 6px; left: 8px; right: 8px; max-height: 60vh; display: flex; flex-direction: column; background: var(--bg-panel); border: 1px solid var(--border-color); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.35); outline: none; font-size: 13px; }
+.timeline-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border-color); font-weight: 600; color: var(--text-primary); }
+.timeline-head button { margin-left: auto; background: none; border: none; color: var(--text-secondary); cursor: pointer; }
+.timeline-hint { font-weight: 400; font-size: 11.5px; color: var(--text-secondary); }
+.timeline-empty { padding: 12px; color: var(--text-secondary); }
+.timeline-list { overflow-y: auto; padding: 4px; }
+.timeline-item { padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+.timeline-item--active { background: var(--accent-bg); }
+.timeline-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.timeline-n { color: var(--text-secondary); font-family: var(--font-mono); font-size: 11.5px; }
+.timeline-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
+.timeline-files { font-size: 11px; color: var(--accent); white-space: nowrap; }
+.timeline-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.timeline-actions button { background: none; border: 1px solid var(--border-color); color: var(--text-secondary); border-radius: 6px; padding: 3px 8px; font-size: 12px; cursor: pointer; }
+.timeline-actions button:hover:not(:disabled) { color: var(--text-primary); border-color: var(--accent-border); }
+.timeline-actions button:disabled { opacity: 0.4; cursor: default; }
 
 .message-attached { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
 .file-chip {

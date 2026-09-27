@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import type { AgentEvent, Message } from '../../src/types.ts';
 import { actionSchema, extractTextToolCalls, parseAction, partialString, roleModel, splitThink, toAnthropic, toOllama, toOpenAI, type LlmConfig } from './llm.ts';
-import { applyEdit, bashKey, htmlToText, listProjectFiles, newChat, parseDuckDuckGo, skillText } from './tools.ts';
+import { applyEdit, bashKey, checkpointFiles, htmlToText, listProjectFiles, loadCheckpoints, newChat, parseDuckDuckGo, rewind, saveCheckpoints, skillText } from './tools.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import http from 'node:http';
@@ -418,6 +418,27 @@ assert.deepEqual(tr.map(m => `${m.role}:${m.content.slice(0, 30)}`), [
 assert.equal(tr[2].meta?.summary, 'Explore · 1 araç çağrısı');
 assert.deepEqual(aChat.checkpoints.map(c => c.messageId), ['u1', 'q1', 'q2'], 'sıradaki mesajlara da geri dönülebilir');
 fs.rmSync(ap, { recursive: true });
+
+// Kontrol noktaları diske yazılır, yeni oturumda okunup geri alınabilir (yeni dosya silinir, ikili içerik aynen döner).
+{
+  const cp = fs.mkdtempSync(path.join(os.tmpdir(), 'sagent-cp-'));
+  const a = path.join(cp, 'a.bin'), b = path.join(cp, 'src', 'b.ts'), file = path.join(cp, 'store', 'chat.json');
+  const bin = Buffer.from([0, 255, 10, 13, 128]);
+  fs.writeFileSync(a, 'değişti'); fs.mkdirSync(path.dirname(b)); fs.writeFileSync(b, 'yeni');
+  const c1 = newChat(cp);
+  c1.checkpoints.push({ messageId: 'm1', files: new Map([[a, bin]]) }, { messageId: 'm2', files: new Map([[b, null]]) }, { messageId: 'm3', files: new Map() });
+  await saveCheckpoints(c1, file);
+  const c2 = newChat(cp);
+  await loadCheckpoints(c2, file);
+  assert.deepEqual(checkpointFiles(c2), [{ messageId: 'm1', files: ['a.bin'] }, { messageId: 'm2', files: ['src/b.ts'] }, { messageId: 'm3', files: [] }], 'mesaj başına dosyalar, sırayla, köke göre');
+  assert.deepEqual((await rewind(c2, 'm1')).sort(), ['a.bin', 'src/b.ts']);
+  assert.ok(fs.readFileSync(a).equals(bin) && !fs.existsSync(b), 'ikili içerik geri geldi, yeni dosya silindi');
+  await saveCheckpoints(c2, file);
+  assert.ok(!fs.existsSync(file), 'geri alınacak bir şey kalmayınca dosya silinir');
+  await loadCheckpoints(c2, path.join(cp, 'yok.json'));
+  assert.deepEqual(c2.checkpoints, [], 'dosya yoksa boş kalır');
+  fs.rmSync(cp, { recursive: true });
+}
 
 // Yerel model güvenilirliği: katı JSON araç çağrısı, düzeltme turu, çıktı sınırında devam, araç turu sıcaklığı, kompakt profil
 {

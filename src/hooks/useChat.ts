@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useReducer } from 'react';
-import type { AgentEvent, ChatRef, IdeContext, Message, PermissionDecision, PermissionMode, PermissionRequest, Worktree } from '../types';
+import type { AgentEvent, ChatRef, Checkpoint, IdeContext, Message, PermissionDecision, PermissionMode, PermissionRequest, Worktree } from '../types';
 
 export const MODES: { value: PermissionMode; label: string; hint: string }[] = [
   { value: 'default', label: 'Varsayılan', hint: 'Düzenleme ve komutlarda onay ister' },
@@ -12,6 +12,13 @@ export interface Usage { promptTokens?: number; cachedTokens?: number; contextTo
 export interface Notice { kind: 'error' | 'info'; text: string }
 /** /btw: konuşmaya eklenmeyen, araçsız yan soru. */
 export interface Btw { id: string; question: string; text: string; done: boolean; error?: string }
+/** Geri alma: konuşma + kod, yalnız konuşma ya da yalnız kod. */
+export type RewindMode = 'both' | 'conversation' | 'code';
+const REWIND_ASK: Record<RewindMode, string> = {
+  both: 'Bu mesaja geri dönülsün mü?\n\nSonraki konuşma silinir ve ajanın bu mesajdan sonra dosyalarda yaptığı değişiklikler geri alınır (komutlarla yapılanlar hariç).',
+  conversation: 'Konuşma bu mesaja geri alınsın mı?\n\nSonraki konuşma silinir; dosyalar olduğu gibi kalır.',
+  code: 'Kod bu mesajdan önceki haline döndürülsün mü?\n\nAjanın bu mesajdan sonra dosyalarda yaptığı değişiklikler geri alınır (komutlarla yapılanlar hariç); konuşma kalır.',
+};
 
 interface Options {
   currentPath: string | null;
@@ -19,7 +26,7 @@ interface Options {
   clearContextFiles: () => void;
   mode: PermissionMode;
   onModeChange: (m: PermissionMode) => void;
-  saveSession: (id: string, messages: Message[], worktree?: Worktree) => void;
+  saveSession: (id: string, messages: Message[], worktree?: Worktree, forkOf?: string) => void;
   /** Gönderim anındaki editör bağlamı (açık dosya / seçim). */
   getIdeContext: () => IdeContext | null;
   /** /permissions: Ayarlar'ı izin kuralları bölümünde açar. */
@@ -43,6 +50,10 @@ interface View {
   /** Varsa sohbet projenin ayrı bir kopyasında (git worktree) çalışır. */
   worktree?: Worktree;
   btw: Btw | null;
+  /** Yeni açılmış, henüz mesaj gönderilmemiş worktree sohbeti: boş bırakılırsa worktree silinir. */
+  fresh?: boolean;
+  /** Dallandırılan sohbet (başlık için). */
+  forkOf?: string;
 }
 const blank = (messages: Message[] = [], worktree?: Worktree): View =>
   ({ messages, running: false, streaming: EMPTY, status: '', asks: [], notice: null, usage: null, queued: [], worktree, btw: null });
@@ -69,7 +80,7 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     views.current.set(id, { ...v, ...p });
     if (id === chatIdRef.current || 'running' in p || 'asks' in p) render();
   };
-  const save = (id: string, msgs: Message[]) => saveSession(id, msgs, get(id).worktree);
+  const save = (id: string, msgs: Message[]) => saveSession(id, msgs, get(id).worktree, get(id).forkOf);
   const notify = (body: string, always = false) => {
     if (always || !document.hasFocus()) window.sagentAPI.showNotification('Sagent', body);
   };
@@ -107,7 +118,7 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     if (!old.running) {
       if (old.btw && !old.btw.done) window.sagentAPI.agentBtwStop(prev);
       views.current.delete(prev);
-      if (old.worktree && !old.messages.length && prev !== id) window.sagentAPI.worktreeRemove(old.worktree); // hiç kullanılmadı
+      if (old.fresh && old.worktree && !old.messages.length && prev !== id) window.sagentAPI.worktreeRemove(old.worktree); // hiç kullanılmadı
     }
     const next = id ?? crypto.randomUUID();
     if (!views.current.has(next)) views.current.set(next, blank(msgs, worktree));
@@ -130,7 +141,7 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     const wt = await window.sagentAPI.worktreeAdd(currentPath, id.slice(0, 8));
     if (wt.error) { setNotice({ kind: 'error', text: `Worktree açılamadı: ${wt.error}` }); return; }
     loadChat(id, [], wt);
-    patch(id, () => ({ notice: { kind: 'info', text: `Bu sohbet ${wt.branch} dalındaki ayrı bir kopyada çalışır; proje klasörüne dokunmaz. Bitince "Birleştir" ile değişiklikleri projeye al.` } }));
+    patch(id, () => ({ fresh: true, notice: { kind: 'info', text: `Bu sohbet ${wt.branch} dalındaki ayrı bir kopyada çalışır; proje klasörüne dokunmaz. Bitince "Birleştir" ile değişiklikleri projeye al.` } }));
   };
 
   const mergeWorktree = async () => {
@@ -223,7 +234,7 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
       return;
     }
     const history = v.messages;
-    patch(id, () => ({ messages: [...history, userMessage], running: true }));
+    patch(id, () => ({ messages: [...history, userMessage], running: true, fresh: false }));
     save(id, [...history, userMessage]); // yeni sohbet de hemen listede görünsün (arka planda çalışırken geri dönülebilsin)
     try {
       const res = await window.sagentAPI.agentRun({ chatId: id, root, project, messages: history, userMessage });
@@ -256,21 +267,39 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     onModeChange(order[(order.indexOf(mode) + 1) % order.length]);
   };
 
-  /** Bu mesaja geri dön: sonrası silinir, ajanın o andan sonraki dosya değişiklikleri geri alınır. */
-  const rewind = async (messageId: string) => {
-    const id = chatIdRef.current, { running, messages } = get(id);
+  /** Bu mesaja geri dön: konuşmada sonrası silinir ve/veya ajanın o andan sonraki dosya değişiklikleri geri alınır. */
+  const rewind = async (messageId: string, how: RewindMode = 'both') => {
+    const id = chatIdRef.current, v = get(id), { running, messages } = v;
     if (running) return;
     const idx = messages.findIndex(m => m.id === messageId);
     if (idx < 0) return;
-    if (!window.confirm('Bu mesaja geri dönülsün mü?\n\nSonraki konuşma silinir ve ajanın bu mesajdan sonra dosyalarda yaptığı değişiklikler geri alınır (komutlarla yapılanlar hariç).')) return;
-    const { restored } = await window.sagentAPI.agentRewind(id, messageId);
+    if (!window.confirm(REWIND_ASK[how])) return;
+    const root = v.worktree?.path ?? currentPath;
+    const restored: string[] = how !== 'conversation' && root ? (await window.sagentAPI.agentRewind(id, root, messageId)).restored : [];
+    const files = restored.length ? `Geri alınan dosyalar: ${restored.join(', ')}` : 'Geri alınacak dosya değişikliği bulunamadı.';
+    if (how === 'code') { patch(id, () => ({ notice: { kind: 'info', text: files } })); return; }
     const next = messages.slice(0, idx);
     setInput(messages[idx].content);
-    patch(id, () => ({
-      messages: next,
-      notice: { kind: 'info', text: restored.length ? `Geri alınan dosyalar: ${restored.join(', ')}` : 'Geri alınacak dosya değişikliği bulunamadı.' },
-    }));
+    patch(id, () => ({ messages: next, notice: { kind: 'info', text: how === 'both' ? files : 'Konuşma geri alındı; dosyalar değişmedi.' } }));
     save(id, next);
+  };
+
+  /** Bu mesajdan öncesiyle yeni sohbet; mesaj düzenlenmek üzere giriş kutusuna gelir. Asıl sohbet ve dosyalar değişmez. */
+  const fork = (messageId: string) => {
+    const id = chatIdRef.current, v = get(id);
+    const idx = v.messages.findIndex(m => m.id === messageId);
+    if (idx < 0) return;
+    const next = crypto.randomUUID(), history = v.messages.slice(0, idx);
+    loadChat(next, history, v.worktree);
+    patch(next, () => ({ forkOf: id, notice: { kind: 'info', text: 'Yeni dal: mesajı düzenleyip gönderebilirsin. Asıl sohbet ve dosyalar değişmedi.' } }));
+    setInput(v.messages[idx].content);
+    if (history.length) save(next, history);
+  };
+
+  /** Zaman çizelgesi için ajanın mesaj başına değiştirdiği dosyalar. */
+  const checkpoints = async (): Promise<Checkpoint[]> => {
+    const id = chatIdRef.current, root = get(id).worktree?.path ?? currentPath;
+    return root ? window.sagentAPI.agentCheckpoints(id, root) : [];
   };
 
   const view = get(chatId);
@@ -283,6 +312,6 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     notice: view.notice, usage: view.usage, queued: view.queued, worktree: view.worktree, btw: view.btw, closeBtw,
     /** Proje klasöründe (worktree dışında) çalışan ajan var mı: editör dosya değişikliklerini izlesin. */
     projectRunning: [...views.current.values()].some(v => v.running && !v.worktree),
-    send, stop, respond, rewind, cycleMode, loadChat, discard, newWorktreeChat, mergeWorktree, removeWorktree,
+    send, stop, respond, rewind, fork, checkpoints, cycleMode, loadChat, discard, newWorktreeChat, mergeWorktree, removeWorktree,
   };
 }

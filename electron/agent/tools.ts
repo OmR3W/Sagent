@@ -877,6 +877,25 @@ export async function runTool(call: ToolCall, ctx: ToolContext, available: ToolD
   }
 }
 
+/** Kontrol noktaları diske: uygulama yeniden açılınca da kod geri alınabilsin. Boşsa dosya silinir. */
+// ponytail: dosyaların özgün hali base64 JSON'da; çok büyük/ikili dosyalarda ayrı blob deposu gerekir.
+export async function saveCheckpoints(chat: ChatState, file: string): Promise<void> {
+  if (!chat.checkpoints.some(c => c.files.size)) { await fs.rm(file, { force: true }); return; }
+  const data = chat.checkpoints.map(c => ({ messageId: c.messageId, files: [...c.files].map(([abs, b]) => [abs, b?.toString('base64') ?? null]) }));
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, JSON.stringify(data));
+}
+
+export async function loadCheckpoints(chat: ChatState, file: string): Promise<void> {
+  let data: { messageId: string; files: [string, string | null][] }[];
+  try { data = JSON.parse(await fs.readFile(file, 'utf-8')); } catch { return; } // yok ya da bozuk
+  chat.checkpoints = data.map(c => ({ messageId: c.messageId, files: new Map(c.files.map(([abs, b]) => [abs, b === null ? null : Buffer.from(b, 'base64')])) }));
+}
+
+/** Zaman çizelgesi: kullanıcı mesajı başına (sırayla) ajanın değiştirdiği dosyalar, köke göre. */
+export const checkpointFiles = (chat: ChatState): { messageId: string; files: string[] }[] => chat.checkpoints
+  .map(c => ({ messageId: c.messageId, files: [...c.files.keys()].map(abs => (isInside(chat.root, abs) ? toPosix(path.relative(chat.root, abs)) : abs)) }));
+
 /** Seçilen kullanıcı mesajından itibaren yapılan dosya değişikliklerini geri alır. */
 export async function rewind(chat: ChatState, messageId: string): Promise<string[]> {
   const i = chat.checkpoints.findIndex(c => c.messageId === messageId);

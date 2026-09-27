@@ -6,6 +6,7 @@ import '@fontsource/inter/700.css';
 import { Sidebar, type SideTab } from './components/Sidebar';
 import { ChatArea } from './components/ChatArea';
 import { ChatInput } from './components/ChatInput';
+import { Timeline } from './components/Timeline';
 import { SettingsModal } from './components/SettingsModal';
 import { PreviewCanvas } from './components/PreviewCanvas';
 import { Editor, type EditorHandle } from './components/Editor';
@@ -25,7 +26,7 @@ import { useSettings } from './hooks/useSettings';
 import { useSession } from './hooks/useSession';
 import { useProject } from './hooks/useProject';
 import { useChat } from './hooks/useChat';
-import type { IdeContext } from './types';
+import type { Checkpoint, IdeContext } from './types';
 import { baseName } from './paths';
 
 type Panel = 'terminal' | 'problems' | 'debug';
@@ -78,6 +79,8 @@ function App() {
   const [searchFocus, setSearchFocus] = useState(0);
   const [diff, setDiff] = useState<DiffSpec | null>(null);
   const [focusMsg, setFocusMsg] = useState<{ index: number; query: string; n: number } | null>(null);
+  /** Zaman çizelgesi: false = kapalı, null = yükleniyor. */
+  const [timeline, setTimeline] = useState<Checkpoint[] | null | false>(false);
   const problems = useProblems(project.root);
   const counts = countProblems(problems);
   const git = useGit(project.root);
@@ -112,6 +115,16 @@ function App() {
 
   /** Başka sohbetlerde çalışan ajanların durumu. */
   const background = Object.entries(chat.busy).filter(([id]) => id !== chat.chatId).map(([, s]) => s);
+
+  useEffect(() => setTimeline(false), [chat.chatId]);
+  const openTimeline = () => {
+    setTimeline(null);
+    chat.checkpoints().then(f => setTimeline(t => (t === false ? t : f))); // bu arada kapandıysa açma
+  };
+  const closeTimeline = () => {
+    setTimeline(false);
+    requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.chat-textarea')?.focus());
+  };
 
   const resize = (key: keyof Layout, delta: number) =>
     setLayout(l => ({ ...l, [key]: Math.min(LIMITS[key][1], Math.max(LIMITS[key][0], l[key] + delta)) }));
@@ -266,8 +279,20 @@ Projeye birleştirilmemiş değişiklikler kaybolur.`)) await window.sagentAPI.w
               </>
             )}
             <button className="chat-panel-new" onClick={chat.newWorktreeChat} title="Projenin ayrı bir kopyasında (git worktree) yeni sohbet: aynı anda çalışan ajanlar birbirinin dosyasına dokunmaz">+ Worktree</button>
+            <button className="chat-panel-new" onClick={openTimeline} title="Zaman çizelgesi: önceki mesaja git, oradan dallan ya da geri al (Esc Esc)" aria-label="Zaman çizelgesi">⟲</button>
             <button className="chat-panel-new" onClick={() => chat.loadChat(null, [])} title="Yeni sohbet">+ Yeni sohbet</button>
           </div>
+          {timeline !== false && (
+            <Timeline
+              messages={chat.messages}
+              files={timeline}
+              running={chat.running}
+              onGo={index => { closeTimeline(); setFocusMsg({ index, query: '', n: Date.now() }); }}
+              onFork={id => { closeTimeline(); chat.fork(id); }}
+              onRewind={(id, how) => { closeTimeline(); chat.rewind(id, how); }}
+              onClose={closeTimeline}
+            />
+          )}
           <ChatArea
             messages={chat.messages}
             running={chat.running}
@@ -278,6 +303,7 @@ Projeye birleştirilmemiş değişiklikler kaybolur.`)) await window.sagentAPI.w
             onDismissNotice={() => chat.setNotice(null)}
             onRespond={chat.respond}
             onRewind={chat.rewind}
+            onFork={chat.fork}
             onApplyCode={handleApplyCode}
             onRunCommand={runInTerminal}
             focus={focusMsg}
@@ -306,6 +332,7 @@ Projeye birleştirilmemiş değişiklikler kaybolur.`)) await window.sagentAPI.w
             sessions={sessions.filter(s => s.id !== chat.chatId)}
             contextChats={chat.contextChats}
             onToggleContextChat={chat.toggleContextChat}
+            onTimeline={openTimeline}
           />
         </div>
       </div>
