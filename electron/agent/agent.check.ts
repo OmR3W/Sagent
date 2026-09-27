@@ -674,6 +674,80 @@ fs.rmSync(ap, { recursive: true });
   fs.rmSync(gp, { recursive: true });
 }
 
+// browser aracı: bayrakla sunulur (ekran görüntüsü yalnız vision), yerel olmayan sitede izin sorar, görsel sonuç modele gider.
+{
+  const names = (d: ReturnType<typeof toolDefs>) => d.map(t => t.name);
+  assert.ok(!names(toolDefs('bash', 'default', 10)).includes('browser'));
+  const actions = (b: 'text' | 'vision') => { const d = toolDefs('bash', 'default', 10, false, false, undefined, b).find(t => t.name === 'browser')!; return { enum: (d.parameters as any).properties.action.enum as string[], desc: d.description }; };
+  assert.ok(!actions('text').enum.includes('screenshot') && !actions('text').desc.includes('screenshot') && !actions('text').desc.includes('{screenshot}'));
+  assert.ok(actions('vision').enum.includes('screenshot') && actions('vision').desc.includes('- screenshot:'));
+  assert.ok(!names(toolDefs('bash', 'plan', 10, false, false, undefined, 'vision')).includes('browser'), 'plan modunda yok');
+  const calls: string[] = [], asks: string[] = [];
+  const IMG = 'data:image/jpeg;base64,QUJD';
+  const bctx = {
+    chat: newChat(os.tmpdir()), shell: 'bash' as const, timeoutSec: 10, signal: sig, resultCap: 10_000, setMode: () => {},
+    permit: async (a: any) => { asks.push(a.key); return { allow: true }; },
+    browser: { vision: true, run: async (a: any) => { calls.push(a.action + (a.url ? ' ' + a.url : '')); return a.action === 'screenshot' ? { text: 'shot', image: IMG } : { text: 'URL: x' }; } },
+  };
+  const defs = toolDefs('bash', 'default', 10, false, false, undefined, 'vision');
+  const tool = (args: Record<string, unknown>, ctx: any = bctx) => runTool({ id: 'b', name: 'browser', args }, ctx, defs);
+  await tool({ action: 'open', url: 'http://localhost:5173/x' });
+  await tool({ action: 'open', url: 'http://127.0.0.1:3000' });
+  assert.deepEqual(asks, [], 'yerel adreste izin yok');
+  await tool({ action: 'open', url: 'https://example.com/a' });
+  assert.deepEqual(asks, ['fetch:example.com']);
+  assert.match((await tool({ action: 'open', url: 'file:///C:/x' })).content, /Only http and https/);
+  assert.deepEqual((await tool({ action: 'screenshot' })).images, [IMG]);
+  assert.deepEqual(calls, ['open http://localhost:5173/x', 'open http://127.0.0.1:3000', 'open https://example.com/a', 'screenshot']);
+  assert.match((await tool({ action: 'snapshot' }, { ...bctx, browser: undefined })).content, /not available/);
+
+  // Sağlayıcı eşlemesi: OpenAI/Ollama'da görseller son araç sonucundan sonra kullanıcı mesajı; Anthropic'te tool_result içinde.
+  const tc = (id: string) => ({ id, name: 'browser', args: { action: 'screenshot' } });
+  const msgs: Message[] = [
+    { role: 'user', content: 'bak' },
+    { role: 'assistant', content: '', toolCalls: [tc('1'), tc('2')] },
+    { role: 'tool', toolCallId: '1', name: 'browser', content: 'shot', images: [IMG] },
+    { role: 'tool', toolCallId: '2', name: 'browser', content: 'shot2' },
+  ];
+  const oa = toOpenAI('s', msgs) as any[];
+  assert.deepEqual(oa.map(m => m.role), ['system', 'user', 'assistant', 'tool', 'tool', 'user']);
+  assert.deepEqual(oa[5].content[1], { type: 'image_url', image_url: { url: IMG } });
+  const ol = toOllama('s', [...msgs, { role: 'user', content: 'devam' }]) as any[];
+  assert.deepEqual(ol.map(m => m.role), ['system', 'user', 'assistant', 'tool', 'tool', 'user', 'user']);
+  assert.deepEqual(ol[5].images, ['QUJD']);
+  const an = toAnthropic(msgs);
+  assert.deepEqual(an[2].content[0].content[1], { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'QUJD' } });
+  assert.equal(an[2].content[1].content, 'shot2');
+  // Bağlamda yalnız son ekran görüntüsü kalır.
+  const mv = modelView([...msgs, { role: 'assistant', content: '', toolCalls: [tc('3')] }, { role: 'tool', toolCallId: '3', name: 'browser', content: 'shot3', images: [IMG] }]);
+  assert.deepEqual(mv.map(m => m.images?.length ?? 0), [0, 0, 0, 0, 0, 1]);
+  assert.match(mv[2].content, /older screenshot omitted/);
+
+  // Uçtan uca: araç görseli bir sonraki istekte modele gider.
+  const breqs: any[] = [];
+  const bsrv = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', c => (body += c));
+    req.on('end', () => {
+      const j = JSON.parse(body);
+      breqs.push(j);
+      if (j.messages.length === 2) return sse(res, { tool_calls: [{ index: 0, id: 'c1', function: { name: 'browser', arguments: '{"action":"screenshot"}' } }] });
+      return sse(res, { content: 'gördüm' });
+    });
+  }).listen(0);
+  await new Promise(r => bsrv.once('listening', r));
+  const out = await runAgent({
+    chat: newChat(os.tmpdir()), llm: { kind: 'openai', url: `http://127.0.0.1:${(bsrv.address() as any).port}/v1/chat/completions`, model: 'fake', maxTokens: 512 },
+    ctx: 32_000, shell: 'bash', maxTurns: 5, timeoutSec: 10, transcript: [], userMessage: { role: 'user', content: 'ekrana bak' },
+    signal: sig, emit: () => {}, ask: async () => ({ allow: true }), getMode: () => 'default', setMode: () => {}, describeError: e => String(e), hooks: [], sessionId: 's',
+    browser: bctx.browser,
+  });
+  bsrv.close();
+  assert.ok(breqs[0].tools.some((t: any) => t.function.name === 'browser'), 'browser aracı sunuldu');
+  assert.deepEqual(out.find(m => m.role === 'tool')?.images, [IMG], 'görsel transkriptte');
+  assert.deepEqual(breqs[1].messages.at(-1).content[1], { type: 'image_url', image_url: { url: IMG } }, 'görsel modele gitti');
+}
+
 // bash_output bekleme (Await): çıktı eşleşene, süreç bitene ya da süre dolana kadar; ilk okumada görülmüş çıktı sayılmaz.
 {
   const bctx = { chat: newChat(os.tmpdir()), shell: 'bash' as const, timeoutSec: 10, signal: sig, resultCap: 10_000, permit: async () => ({ allow: true }), setMode: () => {} };

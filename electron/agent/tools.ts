@@ -62,11 +62,21 @@ export interface ToolContext {
   lsp?: LspAccess;
   /** agent aracı: alt ajanı çalıştırıp son raporunu döndürür. Alt ajanlarda yok (iç içe ajan yok). */
   subagent?: (type: string, prompt: string, description: string) => Promise<ToolResult>;
+  /** Gömülü tarayıcı (Electron main); yoksa browser aracı hata döner. */
+  browser?: BrowserAccess;
+}
+
+/** browser aracının eylemlerini çalıştıran taraf (electron/browser.ts). cap: sonuç metninin karakter sınırı. */
+export interface BrowserAccess {
+  vision: boolean;
+  run(args: Record<string, any>, signal: AbortSignal, cap: number): Promise<{ text: string; image?: string; isError?: boolean; summary?: string }>;
 }
 
 export interface ToolResult {
   content: string;
   meta?: ToolMeta;
+  /** data: URL görseller (tarayıcı ekran görüntüsü); modele araç sonucuyla gider. */
+  images?: string[];
   /** Kullanıcı gerekçe yazmadan reddetti: çalışma durur. */
   rejected?: boolean;
 }
@@ -82,6 +92,7 @@ function denied(d: PermissionDecision): ToolResult {
 // ---------- Yardımcılar ----------
 
 export const toPosix = (p: string) => p.split(path.sep).join('/');
+export const isLocalHost = (host: string) => /^(localhost|127(\.\d+){3}|\[::1\]|::1|0\.0\.0\.0)$/i.test(host) || host.endsWith('.localhost');
 export const isInside = (root: string, abs: string) => {
   const r = path.relative(root, abs);
   return !r.startsWith('..') && !path.isAbsolute(r);
@@ -725,6 +736,44 @@ const TOOLS: Record<string, Tool> = {
     },
   },
 
+  browser: {
+    mutating: true, // tıklama/yazma sayfada iş yapabilir (form gönderme)
+    def: {
+      name: 'browser',
+      description: `Control the built-in browser panel (the user sees it), e.g. to check a web UI on the dev server you started. Actions:
+- open: load url and return a snapshot
+- snapshot: URL, title, numbered interactive elements and the visible page text
+- click: click element ref from the latest snapshot
+- type: replace the value of element ref with text; submit=true presses Enter
+- console: console messages and load errors since the last check
+- eval: run JavaScript in the page and return the value of the last expression (promises are awaited)
+{screenshot}click and type return the new snapshot. Refs change when the page changes; take a new snapshot if a ref is not found.`,
+      parameters: obj({
+        action: { type: 'string', enum: ['open', 'snapshot', 'click', 'type', 'console', 'eval', 'screenshot'], description: 'What to do' },
+        url: str('open: full http(s) URL, e.g. http://localhost:5173'),
+        ref: int('click/type: element number from the snapshot'),
+        text: str('type: text to enter'),
+        submit: bool('type: press Enter after typing'),
+        script: str('eval: JavaScript to run in the page'),
+      }, ['action']),
+    },
+    async run(a, ctx) {
+      if (!ctx.browser) return err('The browser is not available here.');
+      if (a.action === 'open') {
+        let url: URL;
+        try { url = new URL(String(a.url)); } catch { return err('open needs a full http(s) URL.'); }
+        if (!/^https?:$/.test(url.protocol)) return err('Only http and https URLs are supported.');
+        // ponytail: izin yalnız open'da; sayfadaki bağlantıyla başka siteye geçilirse sorulmaz.
+        if (!isLocalHost(url.hostname)) {
+          const d = await ctx.permit({ kind: 'fetch', key: `fetch:${url.hostname}`, request: { tool: 'browser', title: `Tarayıcı: ${url.hostname}`, url: url.href } });
+          if (!d.allow) return denied(d);
+        }
+      }
+      const r = await ctx.browser.run(a, ctx.signal, ctx.resultCap);
+      return { content: r.isError ? `Error: ${r.text}` : r.text, images: r.image ? [r.image] : undefined, meta: { isError: r.isError, summary: r.summary } };
+    },
+  },
+
   web_search: {
     def: {
       name: 'web_search',
@@ -862,12 +911,14 @@ export async function skillText(s: Skill, args: string, ctx: ToolContext): Promi
   return text.replace(SKILL_CMD, (_, pre) => pre + outputs[i++]);
 }
 
-/** agents: agent aracı ve açıklamasındaki liste; verilmezse (alt ajanlarda) araç yok. */
-export function toolDefs(shell: Shell, mode: PermissionMode, timeoutSec: number, skills = false, lsp = false, agents?: AgentDef[]): ToolDef[] {
+/** agents: agent aracı ve açıklamasındaki liste; verilmezse (alt ajanlarda) araç yok.
+ * browser: 'vision' ekran görüntüsü eylemini de açar (model görsel anlıyorsa). */
+export function toolDefs(shell: Shell, mode: PermissionMode, timeoutSec: number, skills = false, lsp = false, agents?: AgentDef[], browser: false | 'text' | 'vision' = false): ToolDef[] {
   return [
     ...Object.values(TOOLS)
-      .filter(t => (mode === 'plan' ? !t.mutating : t.def.name !== 'exit_plan_mode') && (skills || t.def.name !== 'skill') && (lsp || t.def.name !== 'lsp') && (agents?.length || t.def.name !== 'agent'))
+      .filter(t => (mode === 'plan' ? !t.mutating : t.def.name !== 'exit_plan_mode') && (skills || t.def.name !== 'skill') && (lsp || t.def.name !== 'lsp') && (agents?.length || t.def.name !== 'agent') && (browser || t.def.name !== 'browser'))
       .map(t => t.def.name === 'agent' ? { ...t.def, description: t.def.description.replace('{agents}', agents!.map(a => `- ${a.name}: ${a.description}`).join('\n')) }
+        : t.def.name === 'browser' ? browserDef(t.def, browser === 'vision')
         : t.def.name !== 'bash' && t.def.name !== 'bash_output' ? t.def : {
         ...t.def,
         description: t.def.description.replace('{shell}', shellLabel(shell)),
@@ -875,6 +926,12 @@ export function toolDefs(shell: Shell, mode: PermissionMode, timeoutSec: number,
       }),
     ...mcpToolDefs(mode),
   ];
+}
+
+function browserDef(def: ToolDef, vision: boolean): ToolDef {
+  const p = JSON.parse(JSON.stringify(def.parameters));
+  if (!vision) p.properties.action.enum = p.properties.action.enum.filter((x: string) => x !== 'screenshot');
+  return { ...def, parameters: p, description: def.description.replace('{screenshot}', vision ? '- screenshot: image of the visible page (layout, colors, visual bugs)\n' : '') };
 }
 
 /** MCP aracı: her çağrı onaylanır ("oturum boyunca" izni araç bazında). */

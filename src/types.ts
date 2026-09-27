@@ -47,6 +47,8 @@ export interface SagentSettings {
   nextEdit?: boolean;
   /** Ctrl+S önce belgeyi biçimlendirir (dil sunucusu ya da Monaco'nun biçimlendiricisi). */
   formatOnSave?: boolean;
+  /** Model görselleri anlar: tarayıcı ekran görüntüsü ve seçilen öğenin görüntüsü modele gider. */
+  vision?: boolean;
   /** Dil sunucuları: editörde hatalar, ajana düzenleme sonrası tanılar ve `lsp` aracı. */
   lsp?: boolean;
   /** Ek/değiştirilen sunucular, Claude Code .lsp.json biçiminde JSON metni. */
@@ -99,6 +101,7 @@ export const DEFAULT_SETTINGS: SagentSettings = {
   summaryModel: '',
   commitModel: '',
   nextEdit: false,
+  vision: false,
   formatOnSave: false,
   lsp: true,
   lspServers: '',
@@ -160,6 +163,22 @@ export interface Message {
   attachedChats?: ChatRef[];
   /** Gönderilirken editörde açık olan dosya / seçim. */
   ide?: IdeContext;
+  /** Tasarım modu: tarayıcıda seçilen öğe (görüntüsü varsa images'a eklenir). */
+  element?: PickedElement;
+}
+
+/** Tarayıcıda "Öğe seç" ile tıklanan öğe. */
+export interface PickedElement {
+  url: string;
+  selector: string;
+  tag: string;
+  text: string;
+  /** outerHTML (kırpılmış). */
+  html: string;
+  styles: Record<string, string>;
+  rect: { x: number; y: number; width: number; height: number };
+  /** vision açıksa öğenin ekran görüntüsü (data: URL). */
+  image?: string;
 }
 
 /** Sohbete giden editör bağlamı: açık dosya ve (varsa) seçili satırlar. */

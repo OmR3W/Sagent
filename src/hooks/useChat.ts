@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useReducer } from 'react';
 import { cutTitle } from './useSession';
-import type { AgentEvent, ChatRef, Checkpoint, Goal, IdeContext, Message, PermissionDecision, PermissionMode, PermissionRequest, Worktree } from '../types';
+import type { AgentEvent, ChatRef, Checkpoint, Goal, IdeContext, Message, PermissionDecision, PermissionMode, PermissionRequest, PickedElement, Worktree } from '../types';
 
 export const MODES: { value: PermissionMode; label: string; hint: string }[] = [
   { value: 'default', label: 'Varsayılan', hint: 'Düzenleme ve komutlarda onay ister' },
@@ -68,6 +68,7 @@ const blank = (messages: Message[] = [], worktree?: Worktree): View =>
 export function useChat({ currentPath, contextFiles, clearContextFiles, mode, onModeChange, saveSession, deleteSession, getIdeContext, openPermissions }: Options) {
   const [input, setInput] = useState('');
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
+  const [element, setElement] = useState<PickedElement | null>(null);
   /** @ ile eklenen geçmiş sohbetler (bir sonraki mesajla gider). */
   const [contextChats, setContextChats] = useState<ChatRef[]>([]);
   const toggleContextChat = (c: ChatRef) => setContextChats(cs => (cs.some(x => x.id === c.id) ? cs.filter(x => x.id !== c.id) : [...cs, c]));
@@ -234,13 +235,15 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
       id: crypto.randomUUID(),
       role: 'user',
       content: goal ? goalText : text,
-      images: attachedImage ? [attachedImage] : undefined,
+      images: attachedImage || element?.image ? [attachedImage, element?.image].filter((x): x is string => !!x) : undefined,
+      element: element ? { ...element, image: undefined } : undefined,
       attachedFiles: contextFiles.length ? [...contextFiles] : undefined,
       attachedChats: contextChats.length ? [...contextChats] : undefined,
       ide: getIdeContext() ?? undefined,
     };
     setInput('');
     setAttachedImage(null);
+    setElement(null);
     clearContextFiles();
     setContextChats([]);
     setNotice(null);
@@ -399,7 +402,7 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
   const busy: Record<string, 'run' | 'ask'> = {};
   for (const [id, v] of views.current) if (v.running) busy[id] = v.asks.length ? 'ask' : 'run';
   return {
-    chatId, input, setInput, attachedImage, setAttachedImage, setNotice, busy, contextChats, toggleContextChat,
+    chatId, input, setInput, attachedImage, setAttachedImage, element, setElement, setNotice, busy, contextChats, toggleContextChat,
     messages: view.messages, running: view.running, streaming: view.streaming, status: view.status, permission: view.asks[0] ?? null,
     notice: view.notice, usage: view.usage, queued: view.queued, worktree: view.worktree, btw: view.btw, closeBtw,
     /** Proje klasöründe (worktree dışında) çalışan ajan var mı: editör dosya değişikliklerini izlesin. */

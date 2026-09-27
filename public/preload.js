@@ -52,9 +52,11 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   ptyWrite: (id, data) => ipcRenderer.send('pty-write', id, data),
   ptyResize: (id, cols, rows) => ipcRenderer.send('pty-resize', id, cols, rows),
   ptyKill: (id) => ipcRenderer.send('pty-kill', id),
-  /** pty-data / pty-exit / fs-changed / git-changed / lsp-diagnostics / lsp-apply-edit / debug-event dinler; dinlemeyi bırakan fonksiyonu döndürür. */
+  browserPick: () => ipcRenderer.invoke('browser-pick'),
+  browserPickCancel: () => ipcRenderer.send('browser-pick-cancel'),
+  /** pty-data / pty-exit / fs-changed / git-changed / lsp-diagnostics / lsp-apply-edit / debug-event / browser-show dinler; dinlemeyi bırakan fonksiyonu döndürür. */
   on: (channel, callback) => {
-    if (!['pty-data', 'pty-exit', 'fs-changed', 'git-changed', 'lsp-diagnostics', 'lsp-apply-edit', 'debug-event'].includes(channel)) throw new Error(`Bilinmeyen kanal: ${channel}`);
+    if (!['pty-data', 'pty-exit', 'fs-changed', 'git-changed', 'lsp-diagnostics', 'lsp-apply-edit', 'debug-event', 'browser-show'].includes(channel)) throw new Error(`Bilinmeyen kanal: ${channel}`);
     const listener = (_event, ...args) => callback(...args);
     ipcRenderer.on(channel, listener);
     return () => ipcRenderer.removeListener(channel, listener);

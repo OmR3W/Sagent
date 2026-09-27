@@ -70,6 +70,7 @@ export function toolLabel(call: ToolCall): [string, string] {
     case 'edit_file': return ['Update', clip(a.path)];
     case 'write_file': return ['Write', clip(a.path)];
     case 'bash': return [a.run_in_background ? 'Bash (arka plan)' : 'Bash', clip(a.command, 120)];
+    case 'browser': return ['Browser', a.action + (a.url ? ` ${clip(a.url, 80)}` : a.ref !== undefined ? ` [${a.ref}]` : '') + (a.text ? ` "${clip(a.text, 40)}"` : '') + (a.script ? ` ${clip(a.script, 60)}` : '')];
     case 'bash_output': return [a.wait_for || a.timeout ? 'Await' : 'BashOutput', clip(a.id) + (a.wait_for ? ` · /${clip(a.wait_for, 60)}/` : '') + (a.timeout ? ` · ${a.timeout} sn` : '')];
     case 'kill_shell': return ['KillShell', clip(a.id)];
     case 'glob': return ['Glob', clip(a.pattern) + (a.path ? ` · ${clip(a.path, 40)}` : '')];

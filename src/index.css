@@ -75,7 +75,7 @@ body {
 
 .app-main { flex: 1; display: flex; min-height: 0; }
 .sidebar-wrap { flex: 0 0 auto; min-width: 0; display: flex; }
-.workbench { flex: 1; min-width: 200px; display: flex; flex-direction: column; background: #131418; }
+.workbench { flex: 1; min-width: 200px; display: flex; flex-direction: column; background: #131418; position: relative; }
 .workbench-editor { flex: 1; min-height: 0; flex-direction: column; }
 
 .splitter { flex: 0 0 auto; background: var(--border-color); position: relative; z-index: 5; }
@@ -719,8 +719,9 @@ kbd { font-family: var(--font-mono); font-size: 11px; padding: 2px 6px; border-r
 .preview-input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(224, 164, 88, 0.1); }
 .preview-close-btn { cursor: pointer; background: none; border: none; color: var(--text-secondary); font-size: 16px; padding: 4px; border-radius: 4px; transition: 0.2s; }
 .preview-close-btn:hover { background: var(--bg-input); color: var(--text-primary); }
-.preview-iframe { flex: 1; border: none; background: #ffffff; }
 .preview-iframe { flex: 1; border: none; width: 100%; height: 100%; background: white; }
+/* Gizli tarayıcı boyutunu korur: ajan sayfayı okuyup tıklayabilsin (sıfır boyutta öğeler görünmez sayılır). */
+.preview-canvas--hidden { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
 
 /* --- Ajan transkripti (Claude Code tarzı) --- */
 .message-bubble--user { position: relative; }

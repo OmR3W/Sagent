@@ -13,6 +13,7 @@ import { fold, searchChat } from '../src/text.ts'
 import { closeMcp, syncMcp } from './agent/mcp.ts'
 import { editPermission, loadHooks, settingsPath as claudeSettings, type Hook, type SettingsScope } from './agent/hooks.ts'
 import { parseRules, type Rule } from './agent/rules.ts'
+import { browserAccess, cancelPick, pickElement, setupBrowser } from './browser.ts'
 import { closeLsp, closeLspDocs, lspAccess, lspRequest, lspServers, lspStatus, lspSync, setApplyEditListener, setDiagnosticsListener } from './agent/lsp.ts'
 import { loadSkills } from './agent/skills.ts'
 import { checkpointFiles, decode, encode, isBinary, isInside, killAllBackground, loadCheckpoints, newChat, resolveShell, rewind, saveCheckpoints, toPosix, type ChatState } from './agent/tools.ts'
@@ -273,8 +274,10 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      webviewTag: true, // tarayıcı paneli; misafir ayarları browser.ts'te sıkılaştırılır
     },
   })
+  setupBrowser(mainWindow)
   if (process.env.VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL)
     mainWindow.webContents.openDevTools()
@@ -387,6 +390,17 @@ async function expandAttachments(msg: Message, chat: ChatState): Promise<Message
     out.push(ide.text
       ? `The user selected lines ${ide.startLine}-${ide.endLine} of ${file} in the editor (may include unsaved changes):\n<selection>\n${ide.text}\n</selection>`
       : `The user has ${file} open in the editor. This may or may not be related to the current task.`)
+  }
+  const el = msg.element
+  if (el) {
+    out.push(`The user picked this element in the browser panel (${el.url}):
+selector: ${el.selector}
+box: ${el.rect.width}×${el.rect.height} at (${el.rect.x}, ${el.rect.y})${el.text ? `\ntext: ${el.text}` : ''}
+computed style: ${Object.entries(el.styles).map(([k, v]) => `${k}: ${v}`).join('; ')}
+<html>
+${el.html}
+</html>
+Find the source that renders it before changing it.`)
   }
   return out.length ? { ...msg, attached: out.join('\n\n') } : msg
 }
@@ -622,6 +636,7 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
       compact: settings.promptProfile === 'compact',
       roleLlm: (role, model) => roleLlm(role, text => emit({ type: 'status', text }), model),
       goal: goal && { ...goal, maxChecks: settings.goalMaxChecks || 10 },
+      browser: browserAccess(!!settings.vision),
     })
     return { messages: result, queued: queue } // eklenemeden kalanlar (durdurma vb.) giriş kutusuna döner
   } catch (err) {
@@ -634,6 +649,10 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
 })
 
 ipcMain.on('agent-stop', (_e, chatId: string) => runs.get(chatId)?.controller.abort())
+
+/** Tasarım modu: tarayıcıda tıklanan öğe (Esc ya da iptal = null). */
+ipcMain.handle('browser-pick', () => pickElement(!!settings.vision))
+ipcMain.on('browser-pick-cancel', () => cancelPick())
 
 /** Çalışırken yazılan mesaj sıraya girer; false = bu sohbette çalışan ajan yok. */
 ipcMain.handle('agent-queue', async (_e, chatId: string, root: string, msg: Message) => {
@@ -688,6 +707,7 @@ ipcMain.handle('agent-btw', async (e, { chatId, root, project = root, messages, 
       shell: resolveShell(settings.shell),
       timeoutSec: settings.commandTimeoutSec || 120,
       lsp: settings.lsp !== false,
+      browser: settings.vision ? 'vision' : 'text',
       compact: settings.promptProfile === 'compact',
       rules: (await loadHooks(project)).rules, // araç listesini yalnız deny kuralları daraltır; onay gerekmez
       mode: settings.permissionMode ?? 'default',

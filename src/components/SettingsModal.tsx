@@ -439,6 +439,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
           <span className="settings-hint">Her yazma arasında ajan modeline bir istek gider; yavaş yerel modelde kapalı tut.</span>
         </div>
 
+        <div className="settings-checkbox-group">
+          <label>
+            <input
+              type="checkbox"
+              checked={settings.vision ?? false}
+              onChange={(e) => onUpdate('vision', e.target.checked)}
+            />
+            Model görselleri anlar
+          </label>
+          <span className="settings-hint">Açıksa ajan tarayıcıdan ekran görüntüsü alabilir ve "Öğe seç" ile seçilen öğenin görüntüsü de gider. Görsel desteklemeyen modelde kapalı tut (istek hata verir).</span>
+        </div>
+
         <div className="settings-group">
           <label>Tamamlama modeli</label>
           <input

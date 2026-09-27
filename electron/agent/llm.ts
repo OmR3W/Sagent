@@ -179,11 +179,20 @@ async function post(url: string, headers: Record<string, string>, body: unknown,
 
 // ---------- OpenAI-uyumlu (LM Studio, OpenAI, Gemini, özel) ----------
 
+const TOOL_IMAGES = '[Images from the tool results above]';
+
 export function toOpenAI(system: string, messages: Message[]): unknown[] {
   const out: unknown[] = [{ role: 'system', content: system }];
+  let shots: string[] = [];
+  const flush = () => {
+    if (shots.length) out.push({ role: 'user', content: [{ type: 'text', text: TOOL_IMAGES }, ...shots.map(url => ({ type: 'image_url', image_url: { url } }))] });
+    shots = [];
+  };
   for (const m of messages) {
+    if (m.role !== 'tool') flush();
     if (m.role === 'tool') {
       out.push({ role: 'tool', tool_call_id: m.toolCallId, content: m.content });
+      shots.push(...imagesOf(m));
     } else if (m.role === 'assistant') {
       out.push({
         role: 'assistant',
@@ -202,6 +211,7 @@ export function toOpenAI(system: string, messages: Message[]): unknown[] {
       });
     }
   }
+  flush();
   return out;
 }
 
@@ -262,9 +272,16 @@ async function openaiChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult> {
 
 export function toOllama(system: string, messages: Message[]): unknown[] {
   const out: unknown[] = [{ role: 'system', content: system }];
+  let shots: string[] = [];
+  const flush = () => {
+    if (shots.length) out.push({ role: 'user', content: TOOL_IMAGES, images: shots.map(u => u.replace(/^data:[^,]*,/, '')) });
+    shots = [];
+  };
   for (const m of messages) {
+    if (m.role !== 'tool') flush();
     if (m.role === 'tool') {
       out.push({ role: 'tool', content: m.content, tool_name: m.name });
+      shots.push(...imagesOf(m));
     } else if (m.role === 'assistant') {
       out.push({
         role: 'assistant',
@@ -276,6 +293,7 @@ export function toOllama(system: string, messages: Message[]): unknown[] {
       out.push({ role: 'user', content: textOf(m), ...(imgs.length ? { images: imgs } : {}) });
     }
   }
+  flush();
   return out;
 }
 
@@ -346,7 +364,12 @@ export function toAnthropic(messages: Message[]): { role: string; content: any[]
   };
   for (const m of messages) {
     if (m.role === 'tool') {
-      push('user', [{ type: 'tool_result', tool_use_id: m.toolCallId, content: m.content || '(boş)', ...(m.meta?.isError ? { is_error: true } : {}) }]);
+      const shots = imagesOf(m).flatMap(url => {
+        const im = /^data:(image\/[\w+.-]+);base64,(.+)$/.exec(url);
+        return im ? [{ type: 'image', source: { type: 'base64', media_type: im[1], data: im[2] } }] : [];
+      });
+      const content = shots.length ? [{ type: 'text', text: m.content || '(boş)' }, ...shots] : m.content || '(boş)';
+      push('user', [{ type: 'tool_result', tool_use_id: m.toolCallId, content, ...(m.meta?.isError ? { is_error: true } : {}) }]);
     } else if (m.role === 'assistant') {
       const blocks: any[] = m.content ? [{ type: 'text', text: m.content }] : [];
       for (const c of m.toolCalls ?? []) blocks.push({ type: 'tool_use', id: c.id, name: c.name, input: c.args });

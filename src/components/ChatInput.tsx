@@ -1,5 +1,5 @@
 import React, { useRef, useState, useMemo, useEffect } from 'react';
-import type { ChatRef, IdeContext, Message, PermissionMode, SessionSummary } from '../types';
+import type { ChatRef, IdeContext, Message, PermissionMode, PickedElement, SessionSummary } from '../types';
 import { MODES, type Btw, type Usage } from '../hooks/useChat';
 import { Markdown } from './MessageBubble';
 import { baseName, dirName, ideLabel, joinPath, rankFiles, samePath } from '../paths';
@@ -15,6 +15,9 @@ interface ChatInputProps {
   contextFiles: string[];
   onToggleContextFile: (path: string) => void;
   attachedImage: string | null;
+  /** Tarayıcıda seçilen öğe (tasarım modu). */
+  element?: PickedElement | null;
+  onDismissElement?: () => void;
   onImageAttach: (img: string | null) => void;
   root: string | null;
   /** Mesajla birlikte gidecek editör bağlamı; null = gönderilmez. */
@@ -51,7 +54,7 @@ const BUILTIN: Command[] = [
 
 export const ChatInput: React.FC<ChatInputProps> = ({
   input, onInputChange, onSend, onStop, running, isConnected,
-  contextFiles, onToggleContextFile, attachedImage, onImageAttach,
+  contextFiles, onToggleContextFile, attachedImage, onImageAttach, element, onDismissElement,
   root, ide, onDismissIde, mode, onModeChange, onCycleMode, usage, queued, btw, onCloseBtw,
   sessions, contextChats, onToggleContextChat, onTimeline,
 }) => {
@@ -207,8 +210,13 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           </div>
         )}
 
-        {(contextFiles.length > 0 || contextChats.length > 0 || ide) && (
+        {(contextFiles.length > 0 || contextChats.length > 0 || ide || element) && (
           <div className="message-attached">
+            {element && (
+              <span className="file-chip" title={`${element.url}\n${element.selector}\nMesajla birlikte seçilen öğe olarak gider`}>
+                ◎ {element.selector.split(' > ').pop()} <button onClick={onDismissElement} title="Bu mesajda gönderme">✕</button>
+              </span>
+            )}
             {ide && (
               <span className="file-chip file-chip--ide" title={`${ide.path}\nMesajla birlikte editör bağlamı olarak gider`}>
                 ⧉ {ideLabel(ide)} <button onClick={onDismissIde} title="Bu mesajda gönderme">✕</button>

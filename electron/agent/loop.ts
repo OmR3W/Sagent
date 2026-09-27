@@ -8,6 +8,7 @@ import { chat as llmChat, type LlmConfig, type ToolDef } from './llm.ts';
 import { loadAgents, loadSkills, skillList, type AgentDef } from './skills.ts';
 import { hookToolInput, hookToolName, runHooks, type Hook, type HookEvent } from './hooks.ts';
 import type { LspAccess } from './lsp.ts';
+import type { BrowserAccess } from './tools.ts';
 import { decide, toolDenied, type Check, type Rule } from './rules.ts';
 import { callProblem, clipMiddle, isInside, runCommand, runTool, shellLabel, skillText, toolDefs, type ChatState, type PermAsk, type Shell, type ToolContext, type ToolResult } from './tools.ts';
 
@@ -144,9 +145,14 @@ const charsOf = (m: Message) =>
 export function modelView(transcript: Message[]): Message[] {
   let start = 0;
   for (let i = transcript.length - 1; i >= 0; i--) if (transcript[i].summary) { start = i; break; }
-  return transcript.slice(start).map(m => {
+  const view = transcript.slice(start);
+  const lastShot = view.findLastIndex(m => m.role === 'tool' && m.images?.length);
+  return view.map((m, i) => {
     if (m.role === 'tool' && !m.toolCallId) return { role: 'user', content: m.content }; // eski oturum formatı
-    return m.trimmed ? { ...m, content: TRIMMED_STUB } : m;
+    if (m.trimmed) return { ...m, content: TRIMMED_STUB };
+    // ponytail: yalnız son ekran görüntüsü modele gider (her biri binlerce token); yenisi gelince önek değişir, önbellek bir kez bozulur.
+    if (m.role === 'tool' && m.images?.length && i !== lastShot) return { ...m, images: undefined, content: `${m.content}\n[older screenshot omitted]` };
+    return m;
   });
 }
 
@@ -298,6 +304,8 @@ export interface RunOptions {
   hooks: Hook[];
   sessionId: string;
   lsp?: LspAccess;
+  /** Gömülü tarayıcı; yoksa browser aracı sunulmaz. */
+  browser?: BrowserAccess;
   /** Alt ajan olarak çalış: kendi talimatı ve araç kısıtı; UserPromptSubmit/Stop yerine SubagentStop. */
   agent?: AgentDef;
   /** settings.json izin kuralları (onaysız proje allow'ları çıkarılmış). */
@@ -314,12 +322,13 @@ export interface RunOptions {
   roleLlm?: (role: 'subagent' | 'summary', model?: string) => Promise<Model | undefined>;
 }
 
-type Setup = Pick<RunOptions, 'chat' | 'shell' | 'timeoutSec' | 'compact' | 'rules' | 'agent'> & { lsp: boolean; mode: PermissionMode; env: string };
+type Setup = Pick<RunOptions, 'chat' | 'shell' | 'timeoutSec' | 'compact' | 'rules' | 'agent'> & { lsp: boolean; browser?: false | 'text' | 'vision'; mode: PermissionMode; env: string };
+const browserFlag = (b?: BrowserAccess) => (b ? (b.vision ? 'vision' : 'text') : false) as Setup['browser'];
 
 /** Turun sistem talimatı ve araçları. /btw de bunu kullanır: önek ana ajanınkiyle aynı kalır, sunucu önbelleği paylaşılır. */
 function turnSetup(o: Setup): { system: string; tools: ToolDef[] } {
   const a = o.agent, chat = o.chat;
-  let tools: ToolDef[] = toolDefs(o.shell, a?.readOnly ? 'plan' : o.mode, o.timeoutSec, !!chat.skills?.some(s => s.model), o.lsp, a ? undefined : chat.agents);
+  let tools: ToolDef[] = toolDefs(o.shell, a?.readOnly ? 'plan' : o.mode, o.timeoutSec, !!chat.skills?.some(s => s.model), o.lsp, a ? undefined : chat.agents, o.browser);
   if (o.compact) tools = tools.filter(t => COMPACT_TOOLS.has(t.name) || t.name.startsWith('mcp__'));
   if (a) tools = tools.filter(t => t.name !== 'exit_plan_mode' && (!a.tools || a.tools.some(n => n === t.name || n === hookToolName(t.name))));
   if (o.rules?.length) tools = tools.filter(t => !toolDenied(o.rules!, [t.name, hookToolName(t.name), ...(t.name === 'write_file' ? ['Edit'] : [])]));
@@ -444,7 +453,7 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
     return d;
   };
   const toolCtx: ToolContext = {
-    chat, shell: o.shell, timeoutSec: o.timeoutSec, signal, resultCap: resultCapFor(o.ctx), permit, setMode: o.setMode, lsp: o.lsp,
+    chat, shell: o.shell, timeoutSec: o.timeoutSec, signal, resultCap: resultCapFor(o.ctx), permit, setMode: o.setMode, lsp: o.lsp, browser: o.browser,
     subagent: o.agent ? undefined : (type, prompt, description) => runSubagent(o, type, prompt, description),
   };
 
@@ -528,7 +537,7 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
         break;
       }
       const mode = o.getMode();
-      const { system, tools } = turnSetup({ ...o, lsp: !!o.lsp, mode, env: chat.env! });
+      const { system, tools } = turnSetup({ ...o, lsp: !!o.lsp, browser: browserFlag(o.browser), mode, env: chat.env! });
       const fixedChars = system.length + JSON.stringify(tools).length;
       await fitContext(transcript, chat, { llm: o.llm, ctx: o.ctx, fixedChars, signal, status: text => emit({ type: 'status', text }), summary: summaryModel });
       const view = modelView(transcript);
@@ -664,7 +673,7 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
         }
         if (seen === 3) content += '\n\n[Note: you have made this exact call 3 times. Its result will not change; try a different approach.]';
         if (r.rejected) stop = true;
-        return reply(content, r.meta);
+        return { ...reply(content, r.meta), images: r.images };
       };
       // Arka arkaya gelen agent çağrıları aynı anda çalışır; sonuçlar çağrı sırasıyla eklenir.
       const parallel: Promise<Message>[] = [];

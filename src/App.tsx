@@ -9,7 +9,7 @@ import { ChatInput } from './components/ChatInput';
 import { Timeline } from './components/Timeline';
 import { BestOfPanel } from './components/BestOfPanel';
 import { SettingsModal } from './components/SettingsModal';
-import { PreviewCanvas } from './components/PreviewCanvas';
+import { BrowserPanel } from './components/BrowserPanel';
 import { Editor, type EditorHandle } from './components/Editor';
 import { TerminalPanel, type TerminalHandle } from './components/TerminalPanel';
 import { QuickOpen } from './components/QuickOpen';
@@ -191,6 +191,11 @@ function App() {
     terminalRef.current?.run(cmd);
   };
 
+  // Tarayıcı ilk açılışta kurulur, sonra kapatılsa da sayfası (ve ajanın erişimi) kalır.
+  const [browserMounted, setBrowserMounted] = useState(false);
+  if (showPreview && !browserMounted) setBrowserMounted(true);
+  useEffect(() => window.sagentAPI.on('browser-show', () => setShowPreview(true)), []);
+
   return (
     <div className="app-container">
       <div className="app-main">
@@ -252,7 +257,7 @@ Projeye birleştirilmemiş değişiklikler kaybolur.`)) await window.sagentAPI.w
               onBreakpoints={debug.setBreakpoints}
             />
           </div>
-          {showPreview && <PreviewCanvas onClose={() => setShowPreview(false)} />}
+          {browserMounted && <BrowserPanel visible={showPreview} onClose={() => setShowPreview(false)} onPick={chat.setElement} />}
           {diff && !showPreview && <DiffView spec={diff} onOpen={() => openFile(diff.path)} onClose={() => setDiff(null)} />}
           {panel && <Splitter axis="y" onDrag={d => resize('terminal', -d)} />}
           <TerminalPanel ref={terminalRef} root={project.root} visible={panel === 'terminal'} height={layout.terminal} onHide={() => setPanel(null)} />
@@ -336,6 +341,8 @@ Projeye birleştirilmemiş değişiklikler kaybolur.`)) await window.sagentAPI.w
             root={project.root}
             ide={ide}
             onDismissIde={() => setIde(null)}
+            element={chat.element}
+            onDismissElement={() => chat.setElement(null)}
             mode={mode}
             onModeChange={m => updateSetting('permissionMode', m)}
             onCycleMode={chat.cycleMode}
@@ -372,7 +379,7 @@ Projeye birleştirilmemiş değişiklikler kaybolur.`)) await window.sagentAPI.w
           Terminal
         </button>
         <button className={`statusbar-item ${showPreview ? 'statusbar-item--on' : ''}`} onClick={() => setShowPreview(p => !p)}>
-          Önizleme
+          Tarayıcı
         </button>
         <button className={`statusbar-item statusbar-model ${isConnected ? '' : 'statusbar-model--off'}`} onClick={() => setShowSettings(true)} title="Model ayarları">
           <span className="status-dot" /> {isConnected ? modelName : 'Model bağlı değil'}
