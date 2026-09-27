@@ -8,7 +8,7 @@ import { LMStudioClient } from '@lmstudio/sdk'
 import { DEFAULT_SETTINGS, type AgentEvent, type McpServerStatus, type Message, type PermissionDecision, type PermissionMode, type PermissionRequest, type SagentSettings } from '../src/types.ts'
 import { chat as llmChat, ollama, roleModel, type LlmConfig } from './agent/llm.ts'
 import { cleanCompletion, COMMIT_SYSTEM, commitPrompt, COMPLETE_SYSTEM, cleanNextEdit, EDIT_SYSTEM, editPrompt, FIM_STOP, fimPrompt, NEXT_EDIT_SYSTEM, nextEditPrompt, stripFence, type InlineEditRequest, type NextEditRequest } from './agent/assist.ts'
-import { compactNow, pastChatText, runAgent, sideQuestion } from './agent/loop.ts'
+import { compactNow, pastChatText, reviewText, runAgent, sideQuestion } from './agent/loop.ts'
 import { fold, searchChat } from '../src/text.ts'
 import { closeMcp, syncMcp } from './agent/mcp.ts'
 import { editPermission, loadHooks, settingsPath as claudeSettings, type Hook, type SettingsScope } from './agent/hooks.ts'
@@ -16,7 +16,7 @@ import { parseRules, type Rule } from './agent/rules.ts'
 import { closeLsp, closeLspDocs, lspAccess, lspRequest, lspServers, lspStatus, lspSync, setApplyEditListener, setDiagnosticsListener } from './agent/lsp.ts'
 import { loadSkills } from './agent/skills.ts'
 import { checkpointFiles, decode, encode, isBinary, isInside, killAllBackground, loadCheckpoints, newChat, resolveShell, rewind, saveCheckpoints, toPosix, type ChatState } from './agent/tools.ts'
-import { git } from './git.ts'
+import { git, reviewDiff } from './git.ts'
 import { killTerminals, registerIde } from './ide.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -374,6 +374,13 @@ async function expandAttachments(msg: Message, chat: ChatState): Promise<Message
     } catch { /* silinmiş sohbet: atla */ }
   }
   if (past.length) out.push(`The user referenced these earlier chats for context (they are not part of this conversation):\n${past.join('\n')}`)
+  const review = /^\/review(?:\s+([\s\S]*))?$/.exec(msg.content.trim())
+  if (review) {
+    const r = await reviewDiff(chat.root, review[1] ?? '')
+    if ('error' in r) throw new Error(`/review: ${r.error}`)
+    // ponytail: bağlamın ~%45'i (en çok 60k karakter); sığmayan dosyaları model kendisi okur.
+    out.push(reviewText(r, Math.round(Math.min(60_000, (settings.contextLength || 32_768) * 0.45 * 3.5))))
+  }
   const ide = msg.ide
   if (ide) {
     const file = rel(path.resolve(chat.root, ide.path))

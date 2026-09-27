@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import http from 'node:http';
 import { decide, parseRules, toolDenied } from './rules.ts';
-import { alwaysRule, autoAllowed, cutIndex, modelView, pastChatText, runAgent, sideQuestion, type RunOptions } from './loop.ts';
+import { alwaysRule, autoAllowed, cutIndex, modelView, pastChatText, reviewText, runAgent, sideQuestion, type RunOptions } from './loop.ts';
 import { loadAgents, loadSkills, parseFrontmatter, skillList, skillPrompt } from './skills.ts';
 import { cleanCompletion, cleanNextEdit, fimPrompt, stripFence } from './assist.ts';
 import { editPermission, hookToolName, interpret, loadHooks, matches, runHooks, settingsPath, type HookOutcome } from './hooks.ts';
@@ -418,6 +418,15 @@ assert.deepEqual(tr.map(m => `${m.role}:${m.content.slice(0, 30)}`), [
 assert.equal(tr[2].meta?.summary, 'Explore · 1 araç çağrısı');
 assert.deepEqual(aChat.checkpoints.map(c => c.messageId), ['u1', 'q1', 'q2'], 'sıradaki mesajlara da geri dönülebilir');
 fs.rmSync(ap, { recursive: true });
+
+// /review: sığmayan dosya atlanır ve adıyla listelenir, sonraki küçük dosya yine girer; odak metni eklenir.
+{
+  const files = [{ path: 'a.ts', patch: 'diff --git a/a.ts b/a.ts\n+a\n' }, { path: 'big.ts', patch: 'x'.repeat(500) }, { path: 'c.ts', patch: 'diff --git a/c.ts b/c.ts\n+c\n' }];
+  const t = reviewText({ target: 'uncommitted', focus: 'güvenlik', stat: ' 3 files changed', files }, 100);
+  assert.ok(t.includes('+a') && t.includes('+c') && !t.includes('xxx'), t);
+  assert.ok(t.includes('read these files yourself (read_file, or git diff -- <path>): big.ts') && t.includes('focus on: güvenlik'));
+  assert.ok(!reviewText({ target: 't', focus: '', stat: '', files }, 10).includes('<diff>'), 'hiçbiri sığmazsa boş diff bloğu yok');
+}
 
 // Kontrol noktaları diske yazılır, yeni oturumda okunup geri alınabilir (yeni dosya silinir, ikili içerik aynen döner).
 {

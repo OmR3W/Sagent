@@ -36,6 +36,48 @@ export async function mergeWorktree(wt: Worktree, message: string): Promise<{ ok
   return m.ok ? { ok: true, out: m.out.trim() } : { error: (m.err || m.out).trim() }
 }
 
+export interface ReviewDiff { target: string; focus: string; stat: string; files: { path: string; patch: string }[] }
+
+/** Yamayı dosyalara böler (bütçe dosya sınırında kesilsin; yarım dosya yanıltır). Boşluklu adlarda git sona TAB koyar. */
+const splitPatch = (out: string) => out.split(/^(?=diff --git )/m).filter(p => p.startsWith('diff --git '))
+  .map(patch => ({ path: /^\+\+\+ b\/(.+?)\t?$/m.exec(patch)?.[1] ?? /^diff --git a\/(.+) b\/\1$/m.exec(patch)?.[1] ?? patch.split('\n')[0].slice(11), patch }));
+
+const MAX_UNTRACKED = 100;
+
+/**
+ * /review: incelenecek değişiklik. İlk kelime dal/commit ya da "a..b" ise o (dal: ayrıldığı yerden beri, ref...HEAD),
+ * değilse commit edilmemiş değişiklikler (izlenmeyen dosyalar dahil), o da yoksa son commit. Kalan metin inceleme odağı.
+ */
+export async function reviewDiff(root: string, arg: string): Promise<ReviewDiff | { error: string }> {
+  const [first = '', ...rest] = arg.trim().split(/\s+/);
+  const isRef = !!first && (first.includes('..') || (await git(root, ['rev-parse', '--verify', '--quiet', `${first}^{commit}`])).ok);
+  const focus = (isRef ? rest.join(' ') : arg).trim();
+  const d = ['-c', 'core.quotepath=off', 'diff', '--no-color', '--no-ext-diff'];
+  // --no-index fark bulunca 1 ile çıkar: çıktı varsa hata sayılmaz.
+  const run = async (args: string[]) => { const r = await git(root, args); if (!r.ok && !r.out) throw new Error(r.err || `git ${args.join(' ')}`); return r.out; };
+  try {
+    if (isRef) {
+      const range = first.includes('..') ? first : `${first}...HEAD`;
+      const files = splitPatch(await run([...d, range]));
+      if (!files.length) return { error: `${range} aralığında değişiklik yok.` };
+      return { target: first.includes('..') ? range : `${first} dalından ayrıldığından beri HEAD (${range})`, focus, stat: await run([...d, '--stat', range]), files };
+    }
+    if (!(await git(root, ['rev-parse', '--verify', '--quiet', 'HEAD'])).ok) return { error: 'Git deposu değil ya da henüz commit yok.' };
+    const untracked = (await run(['ls-files', '--others', '--exclude-standard', '-z'])).split('\0').filter(Boolean);
+    const tracked = await run([...d, 'HEAD']);
+    if (tracked || untracked.length) {
+      // ponytail: ilk MAX_UNTRACKED yeni dosyanın yaması; fazlası yalnız adıyla listelenir (.gitignore'suz derleme çıktısı vb.)
+      const extra = await Promise.all(untracked.slice(0, MAX_UNTRACKED).map(f => run([...d, '--no-index', '--', '/dev/null', f])));
+      const stat = [tracked && await run([...d, '--stat', 'HEAD']), untracked.length && `untracked new files: ${untracked.join(', ')}`].filter(Boolean).join('\n');
+      return { target: 'uncommitted changes (working tree + staged + untracked, against HEAD)', focus, stat, files: splitPatch(tracked + extra.join('')) };
+    }
+    const show = ['-c', 'core.quotepath=off', 'show', '--no-color', '--no-ext-diff', '--format='];
+    return { target: `last commit ${(await run(['log', '-1', '--format=%h %s'])).trim()} (working tree is clean)`, focus, stat: await run([...show, '--stat', 'HEAD']), files: splitPatch(await run([...show, 'HEAD'])) };
+  } catch (e) {
+    return { error: (e as Error).message };
+  }
+}
+
 /** Worktree klasörünü ve dalını siler (commit'lenmemiş değişiklikler de gider). */
 export async function removeWorktree(wt: Worktree): Promise<{ ok: true } | { error: string }> {
   if (!ours(wt)) return NOT_OURS

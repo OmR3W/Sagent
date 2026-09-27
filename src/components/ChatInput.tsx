@@ -42,6 +42,7 @@ interface Command { name: string; description: string; hint?: string }
 const BUILTIN: Command[] = [
   { name: 'clear', description: 'Sohbeti temizle' },
   { name: 'compact', description: 'Konuşmayı özetle', hint: '[odak]' },
+  { name: 'review', description: 'Değişiklikleri incele: commit edilmemişler (yoksa son commit) ya da bir dal / a..b aralığı', hint: '[dal|a..b] [odak]' },
   { name: 'btw', description: 'Yan soru: konuşmaya eklenmez, araç kullanmaz; ajan çalışırken de sorulur', hint: '<soru>' },
   { name: 'permissions', description: 'İzin kurallarını düzenle (izin ver / sor / engelle)' },
 ];

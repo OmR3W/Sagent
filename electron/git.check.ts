@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { addWorktree, git, mergeWorktree, removeWorktree } from './git.ts'
+import { addWorktree, git, mergeWorktree, removeWorktree, reviewDiff, type ReviewDiff } from './git.ts'
 
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'sagent-wt-'))
 const g = async (args: string[], cwd = repo) => { const r = await git(cwd, args); assert.ok(r.ok, `git ${args.join(' ')}: ${r.err}`); return r.out }
@@ -33,6 +33,28 @@ assert.ok('ok' in await removeWorktree(wt))
 assert.ok(!fs.existsSync(wt.path))
 assert.equal((await g(['branch', '--list', 'sagent/*'])).trim(), '')
 assert.ok('error' in await addWorktree(os.tmpdir(), 'x'), 'git olmayan klasör')
+
+// /review: temiz ağaçta son commit; değişiklik + izlenmeyen dosya; dal aralığı ve odak metni; git olmayan klasör.
+{
+  await g(['commit', '-qm', 'birleşti'])
+  const names = (r: ReviewDiff | { error: string }) => ('error' in r ? r.error : r.files.map(f => f.path).sort().join(','))
+  const last = await reviewDiff(repo, '')
+  assert.ok(!('error' in last) && last.target.startsWith('last commit') && names(last) === 'a.txt,yeni.txt', JSON.stringify(last))
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'üç\n')
+  fs.writeFileSync(path.join(repo, 'boşluklu ad.txt'), 'x\n')
+  const wip = await reviewDiff(repo, 'güvenliğe bak')
+  assert.ok(!('error' in wip), JSON.stringify(wip))
+  assert.equal(names(wip), 'a.txt,boşluklu ad.txt', 'değişen + izlenmeyen (Türkçe/boşluklu ad bozulmadan)')
+  assert.equal(wip.focus, 'güvenliğe bak')
+  assert.ok(wip.files.find(f => f.path === 'a.txt')!.patch.includes('+üç') && wip.stat.includes('untracked new files: boşluklu ad.txt'))
+  await g(['checkout', '-qb', 'ozellik'])
+  await g(['add', '.'])
+  await g(['commit', '-qm', 'özellik'])
+  const br = await reviewDiff(repo, 'main hata yönetimi')
+  assert.ok(!('error' in br) && br.target.includes('main...HEAD') && br.focus === 'hata yönetimi' && names(br) === 'a.txt,boşluklu ad.txt', JSON.stringify(br))
+  assert.equal(names(await reviewDiff(repo, 'HEAD..HEAD')), 'HEAD..HEAD aralığında değişiklik yok.')
+  assert.ok('error' in await reviewDiff(os.tmpdir(), ''), 'git olmayan klasör')
+}
 
 fs.rmSync(repo, { recursive: true, force: true })
 console.log('git.check: tamam')

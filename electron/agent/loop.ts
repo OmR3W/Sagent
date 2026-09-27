@@ -186,6 +186,28 @@ const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0
 /** @ ile eklenen geçmiş sohbet: modelin o sohbette son gördüğü kısmın (son özetten sonrası) düz metni. */
 export const pastChatText = (transcript: Message[], maxChars: number) => clip(flatten(modelView(transcript)), maxChars);
 
+/** /review: değişiklik mesaja gömülür (yerel model bir araç turu kazanır); bütçe dosya sınırında kesilir, kalanı model okur. */
+export function reviewText(r: { target: string; focus: string; stat: string; files: { path: string; patch: string }[] }, maxChars: number): string {
+  let used = 0;
+  const kept: string[] = [], omitted: string[] = [];
+  for (const f of r.files) {
+    if (used + f.patch.length <= maxChars) { kept.push(f.patch); used += f.patch.length; } else omitted.push(f.path);
+  }
+  return [
+    `The user ran /review. Review these changes like a senior engineer.\n\n<review_target>${r.target}</review_target>\n<diffstat>\n${r.stat.trim()}\n</diffstat>`,
+    kept.length ? `<diff>\n${kept.join('').trim()}\n</diff>` : '',
+    omitted.length ? `Diffs omitted to fit the context; read these files yourself (read_file, or git diff -- <path>): ${omitted.join(', ')}` : '',
+    r.focus ? `The user asked you to focus on: ${r.focus}` : '',
+    `Instructions:
+- Look for real defects: bugs, wrong logic, unhandled errors and edge cases, security problems, race conditions, callers broken by the change, missing or wrong tests. Skip style and formatting nits.
+- Verify each finding by reading the surrounding code before reporting it; drop what you cannot confirm.
+- This is a read-only review: do not modify files.
+- Report findings most severe first. For each: \`path:line\` — what is wrong, a concrete input or scenario that breaks it, and a short fix.
+- If nothing is worth fixing, say so in one line. End with a one-line verdict.
+- Write the review in Turkish unless the user writes in another language.`,
+  ].filter(Boolean).join('\n\n');
+}
+
 async function summarize(llm: LlmConfig, messages: Message[], budgetChars: number, signal: AbortSignal, focus?: string): Promise<string> {
   const clipped = clip(flatten(messages), budgetChars);
   const res = await llmChat({ ...llm, temperature: 0.2 }, {
