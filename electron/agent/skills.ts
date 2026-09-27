@@ -104,6 +104,8 @@ export interface AgentDef {
   tools?: string[];
   /** Sadece plan modundaki (değiştirmeyen) araçlar. */
   readOnly?: boolean;
+  /** Frontmatter model: (model adı, Claude Code takma adı ya da inherit). */
+  model?: string;
 }
 
 const BUILTIN_AGENTS: AgentDef[] = [
@@ -116,7 +118,7 @@ const BUILTIN_AGENTS: AgentDef[] = [
 ];
 
 /** Claude Code uyumlu alt ajanlar: .claude/agents/<ad>.md; aynı ad: proje > kişisel > yerleşik. */
-// ponytail: `model` ve `disallowedTools` yok sayılır (tek model); gerekirse ajan başına LlmConfig.
+// ponytail: `disallowedTools` yok sayılır.
 export async function loadAgents(root: string | null): Promise<AgentDef[]> {
   const found = new Map<string, AgentDef>();
   for (const dir of [...(root ? [path.join(root, '.claude', 'agents')] : []), path.join(os.homedir(), '.claude', 'agents')]) {
@@ -126,7 +128,7 @@ export async function loadAgents(root: string | null): Promise<AgentDef[]> {
       const name = (data.name || f.slice(0, -3)).trim();
       if (!name || found.has(name) || !data.description) continue;
       const tools = data.tools?.split(',').map(t => t.trim()).filter(Boolean);
-      found.set(name, { name, description: data.description, prompt: body.trim(), tools: tools?.length ? tools : undefined });
+      found.set(name, { name, description: data.description, prompt: body.trim(), tools: tools?.length ? tools : undefined, model: data.model?.trim() || undefined });
     }
   }
   for (const a of BUILTIN_AGENTS) if (!found.has(a.name)) found.set(a.name, a);

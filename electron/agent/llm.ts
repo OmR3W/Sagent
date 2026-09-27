@@ -1,11 +1,25 @@
 // Sağlayıcı adaptörleri: tek bir mesaj formatını (src/types.ts Message) OpenAI-uyumlu,
 // Ollama (/api/chat) ve Anthropic akışlarına çevirir. Electron'a bağımlı değildir.
-import type { Message, ToolCall } from '../../src/types.ts';
+import type { Message, SagentSettings, ToolCall } from '../../src/types.ts';
 
 export interface ToolDef {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
+}
+
+const ROLE_KEY = { subagent: 'subagentModel', summary: 'summaryModel', commit: 'commitModel' } as const;
+/** Claude Code ajan dosyalarındaki takma adlar; Anthropic dışında anlamsız, rol ayarı geçerli olur. */
+const CLAUDE_ALIAS: Record<string, string> = { haiku: 'claude-haiku-4-5-20251001', sonnet: 'claude-sonnet-5', opus: 'claude-opus-5-5' };
+
+/** Görev modeli: ajan dosyasının model: alanı > rol ayarı; undefined = ana model (inherit de öyle). */
+export function roleModel(role: keyof typeof ROLE_KEY, fromAgent: string | undefined, s: Partial<SagentSettings>): string | undefined {
+  const a = fromAgent?.trim();
+  const m = a === 'inherit' ? undefined
+    : a && !(a in CLAUDE_ALIAS) ? a
+    : a && s.apiProvider === 'anthropic' ? CLAUDE_ALIAS[a]
+    : s[ROLE_KEY[role]]?.trim();
+  return m && m !== s.apiModel ? m : undefined;
 }
 
 export interface LlmConfig {

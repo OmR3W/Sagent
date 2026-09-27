@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import type { AgentEvent, Message } from '../../src/types.ts';
-import { actionSchema, extractTextToolCalls, parseAction, partialString, splitThink, toAnthropic, toOllama, toOpenAI, type LlmConfig } from './llm.ts';
+import { actionSchema, extractTextToolCalls, parseAction, partialString, roleModel, splitThink, toAnthropic, toOllama, toOpenAI, type LlmConfig } from './llm.ts';
 import { applyEdit, bashKey, htmlToText, listProjectFiles, newChat, parseDuckDuckGo, skillText } from './tools.ts';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -305,11 +305,24 @@ fs.rmSync(lp, { recursive: true, force: true, maxRetries: 5 });
 // Alt ajan + çalışırken yazılan mesajlar: sahte OpenAI sunucusuyla uçtan uca döngü
 const ap = fs.mkdtempSync(path.join(os.tmpdir(), 'sagent-agents-'));
 fs.mkdirSync(path.join(ap, '.claude', 'agents'), { recursive: true });
-fs.writeFileSync(path.join(ap, '.claude', 'agents', 'reviewer.md'), '---\nname: reviewer\ndescription: Reviews code\ntools: Read, Grep\n---\nBe strict.\n');
+fs.writeFileSync(path.join(ap, '.claude', 'agents', 'reviewer.md'), '---\nname: reviewer\ndescription: Reviews code\ntools: Read, Grep\nmodel: haiku\n---\nBe strict.\n');
 fs.writeFileSync(path.join(ap, '.claude', 'agents', 'nodesc.md'), 'no frontmatter');
 const agents = await loadAgents(ap);
 assert.deepEqual(agents.map(a => a.name).filter(n => n !== 'nodesc'), ['reviewer', 'general-purpose', 'Explore'], 'açıklamasız dosya atlanır, yerleşikler sonda');
 assert.deepEqual(agents[0].tools, ['Read', 'Grep']);
+assert.equal(agents[0].model, 'haiku');
+
+// Görev modelleri: ajan dosyasının model: alanı > rol ayarı > ana model
+{
+  const s = { apiProvider: 'ollama' as const, apiModel: 'big', subagentModel: 'small', summaryModel: ' ', commitModel: 'big' };
+  assert.equal(roleModel('subagent', undefined, s), 'small');
+  assert.equal(roleModel('subagent', 'qwen3:4b', s), 'qwen3:4b', 'ajan dosyasındaki model önce');
+  assert.equal(roleModel('subagent', 'inherit', s), undefined, 'inherit = ana model');
+  assert.equal(roleModel('subagent', 'haiku', s), 'small', 'Claude takma adı yerelde anlamsız: rol ayarı');
+  assert.equal(roleModel('subagent', 'haiku', { ...s, apiProvider: 'anthropic' }), 'claude-haiku-4-5-20251001');
+  assert.equal(roleModel('summary', undefined, s), undefined, 'boş ayar = ana model');
+  assert.equal(roleModel('commit', undefined, s), undefined, 'ana modelle aynıysa ayrıca hazırlanmaz');
+}
 
 const queue: Message[] = [];
 const reqs: any[] = [];
@@ -329,6 +342,7 @@ const srv = http.createServer((req, res) => {
     reqs.push(j);
     const sys: string = j.messages[0].content;
     const last = j.messages.at(-1);
+    if (sys.startsWith('You are summarizing')) return sse(res, { content: `ÖZET ${j.model}` });
     if (sys.includes('# You are a subagent')) {
       if (last.content === 'pa' || last.content === 'pb') { // paralel alt ajanlar: ikisi de yanıt beklerken buluşmalı
         waiting.push(() => sse(res, { content: `REPORT ${last.content}` }));
@@ -352,7 +366,30 @@ const tr = await runAgent({
   ctx: 32_000, shell: 'bash', maxTurns: 10, timeoutSec: 10, transcript: [], userMessage: { id: 'u1', role: 'user', content: 'go' },
   signal: sig, emit: () => {}, ask: async () => ({ allow: true }), getMode: () => 'default', setMode: () => {},
   describeError: e => String(e), hooks: [], sessionId: 's', drain: () => queue.splice(0), rules: parseRules({ deny: ['WebSearch'] }, 'user'),
+  roleLlm: async (role, model) => role === 'subagent' ? { llm: { kind: 'openai', url: `http://127.0.0.1:${(srv.address() as any).port}/v1/chat/completions`, model: `sub:${model ?? '-'}`, maxTokens: 512 }, ctx: 16_000 } : undefined,
 });
+// Bağlam dolunca özet, özet modeliyle ve onun context'ine sığacak kadar; hazırlanamazsa ana modelle.
+const sumReqs = () => reqs.filter(r => r.messages[0].content.startsWith('You are summarizing'));
+const bigChat = (c: string) => [{ role: 'user', content: c.repeat(30_000) }, { role: 'assistant', content: c.repeat(30_000) }, { role: 'user', content: c.repeat(30_000) }, { role: 'assistant', content: 'kısa' }] as Message[];
+const sumInfo: AgentEvent[] = [];
+const summed = await runAgent({
+  chat: newChat(ap), llm: { kind: 'openai', url: `http://127.0.0.1:${(srv.address() as any).port}/v1/chat/completions`, model: 'fake', maxTokens: 512 },
+  ctx: 32_000, shell: 'bash', maxTurns: 10, timeoutSec: 10, transcript: bigChat('x'), userMessage: { role: 'user', content: 'sum' },
+  signal: sig, emit: () => {}, ask: async () => ({ allow: true }), getMode: () => 'default', setMode: () => {}, describeError: e => String(e), hooks: [], sessionId: 's',
+  roleLlm: async role => role === 'summary' ? { llm: { kind: 'openai', url: `http://127.0.0.1:${(srv.address() as any).port}/v1/chat/completions`, model: 'sum-model', maxTokens: 512 }, ctx: 4_000 } : undefined,
+});
+assert.deepEqual(sumReqs().map(r => r.model), ['sum-model'], 'özet, özet modeliyle');
+assert.ok(sumReqs()[0].messages[1].content.length < (4_000 - 512) * 3.5 * 0.8 + 200, 'özet girdisi özet modelinin context\'ine kırpılır');
+assert.ok(summed.some(m => m.summary && m.content.endsWith('ÖZET sum-model')) && summed.at(-1)!.content === 'ok');
+await runAgent({
+  chat: newChat(ap), llm: { kind: 'openai', url: `http://127.0.0.1:${(srv.address() as any).port}/v1/chat/completions`, model: 'fake', maxTokens: 512 },
+  ctx: 32_000, shell: 'bash', maxTurns: 10, timeoutSec: 10, transcript: bigChat('z'), userMessage: { role: 'user', content: 'sum' },
+  signal: sig, emit: e => sumInfo.push(e), ask: async () => ({ allow: true }), getMode: () => 'default', setMode: () => {}, describeError: e => String(e), hooks: [], sessionId: 's',
+  roleLlm: async role => { if (role === 'summary') throw new Error('model yok'); return undefined; },
+});
+assert.deepEqual(sumReqs().map(r => r.model), ['sum-model', 'fake'], 'özet modeli yoksa ana model');
+assert.ok(sumInfo.some(e => e.type === 'info' && /Özet modeli hazırlanamadı.*model yok/.test(e.message)));
+reqs.splice(reqs.length - 4, 4); // özet testlerinin istekleri (2 özet + 2 ana) sonraki doğrulamaları kaydırmasın
 const par = await runAgent({
   chat: newChat(ap), llm: { kind: 'openai', url: `http://127.0.0.1:${(srv.address() as any).port}/v1/chat/completions`, model: 'fake', maxTokens: 512 },
   ctx: 32_000, shell: 'bash', maxTurns: 10, timeoutSec: 10, transcript: [], userMessage: { role: 'user', content: 'par' },
@@ -365,6 +402,7 @@ const names = (r: any) => r.tools.map((x: any) => x.function.name);
 assert.ok(!names(reqs[0]).includes('web_search') && !names(reqs[1]).includes('web_search'), 'deny kuralı aracı ana ve alt ajandan gizler');
 assert.match(reqs[0].tools.find((x: any) => x.function.name === 'agent').function.description, /- reviewer: Reviews code\n- general-purpose: .*\n- Explore: /,'agent aracı türleri listeler');
 const sub = reqs[1];
+assert.deepEqual([reqs[0].model, sub.model], ['fake', 'sub:-'], 'alt ajan, alt ajan modeliyle');
 assert.ok(sub.messages[0].content.includes('You are read-only'), 'Explore talimatı sistem promptunda');
 assert.deepEqual(sub.messages.slice(1), [{ role: 'user', content: 'look' }], 'alt ajan konuşmayı görmez');
 assert.ok(!names(sub).some((n: string) => ['agent', 'edit_file', 'write_file', 'exit_plan_mode'].includes(n)) && names(sub).includes('grep'), 'Explore: salt okunur, iç içe ajan yok');

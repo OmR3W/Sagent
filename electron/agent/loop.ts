@@ -201,7 +201,8 @@ const summaryMessage = (text: string): Message => ({
   content: `This session continues from an earlier conversation that was summarized to save context:\n\n${text}`,
 });
 
-interface Budget { llm: LlmConfig; ctx: number; fixedChars: number; signal: AbortSignal; status: (t: string) => void }
+type Model = { llm: LlmConfig; ctx: number };
+interface Budget extends Model { fixedChars: number; signal: AbortSignal; status: (t: string) => void; summary?: () => Promise<Model | undefined> }
 
 /** Gerekirse eski araç çıktılarını düşürür, yetmezse eski kısmı özetler. transcript yerinde değişir. */
 async function fitContext(transcript: Message[], chat: ChatState, b: Budget): Promise<void> {
@@ -224,7 +225,8 @@ async function fitContext(transcript: Message[], chat: ChatState, b: Budget): Pr
   if (k > from + 1 && k < transcript.length) {
     b.status('Bağlam doldu, eski konuşma özetleniyor…');
     try {
-      const text = await summarize(b.llm, modelView(transcript.slice(0, k)), budget * 0.8, b.signal);
+      const s = (await b.summary?.()) ?? b;
+      const text = await summarize(s.llm, modelView(transcript.slice(0, k)), Math.min(budget, (s.ctx - s.llm.maxTokens) * chat.cpt) * 0.8, b.signal);
       transcript.splice(k, 0, summaryMessage(text));
       if (size() <= budget) return;
     } catch (e) {
@@ -279,6 +281,8 @@ export interface RunOptions {
   drain?: () => Message[];
   /** Kısa sistem talimatı ve temel araçlar (küçük modeller). */
   compact?: boolean;
+  /** Görev modeli (alt ajan için ajan dosyasının model: alanı önce gelir); undefined = ana model. */
+  roleLlm?: (role: 'subagent' | 'summary', model?: string) => Promise<Model | undefined>;
 }
 
 /** agent aracı: aynı model, izinler ve geri alma noktalarıyla ama boş bir konuşmayla çalışır; sadece son raporu döner. */
@@ -288,8 +292,15 @@ async function runSubagent(o: RunOptions, type: string, prompt: string, descript
   if (!def) return { content: `Error: unknown agent "${type}". Available: ${o.chat.agents?.map(a => a.name).join(', ')}`, meta: { isError: true } };
   const errors: string[] = [];
   let calls = 0;
+  let model: Model | undefined;
+  try {
+    model = await o.roleLlm?.('subagent', def.model);
+  } catch (e) {
+    if (o.signal.aborted) throw e;
+    return { content: `Error: the model for subagent "${def.name}" could not be prepared: ${o.describeError(e)}`, meta: { isError: true, summary: 'Alt ajan modeli hazırlanamadı' } };
+  }
   const transcript = await runAgent({
-    ...o,
+    ...o, ...model,
     chat: { ...o.chat, todos: [] }, // okumalar, "hep izin ver"ler ve geri alma noktaları ortak; cwd ve todo'lar ayrı
     agent: def, transcript: [], userMessage: { role: 'user', content: prompt }, drain: undefined,
     emit: e => {
@@ -399,6 +410,12 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
   /** merge: yanıt bir önceki (kesilmiş) asistan mesajının devamı. */
   let nudge: { text: string; llm?: Partial<LlmConfig>; merge?: boolean } | undefined;
   let cutoffs = 0;
+  // Özet modeli hazırlanamazsa özet ana modelle yapılır: bağlam kaybolmasın.
+  const summaryModel = o.roleLlm && (() => o.roleLlm!('summary').catch(e => {
+    if (signal.aborted) throw e;
+    emit({ type: 'info', message: `Özet modeli hazırlanamadı, ana model kullanılıyor: ${o.describeError(e)}` });
+    return undefined;
+  }));
 
   try {
     for (let turn = 1; ; turn++) {
@@ -419,7 +436,7 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
         ? `${base}\n\n${SUBAGENT_PROMPT}${a.prompt ? `\n\n${a.prompt}` : ''}\n\n${chat.env}`
         : `${base}\n\n${chat.env}${mode === 'plan' ? `\n\n${PLAN_PROMPT}` : ''}`;
       const fixedChars = system.length + JSON.stringify(tools).length;
-      await fitContext(transcript, chat, { llm: o.llm, ctx: o.ctx, fixedChars, signal, status: text => emit({ type: 'status', text }) });
+      await fitContext(transcript, chat, { llm: o.llm, ctx: o.ctx, fixedChars, signal, status: text => emit({ type: 'status', text }), summary: summaryModel });
       const view = modelView(transcript);
       // Araç sonucundan sonra (model iş ortasında) düşük temperature; kullanıcıya ilk yanıtta ayardaki değer.
       const llm: LlmConfig = { ...o.llm, ...nudge?.llm };

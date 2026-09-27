@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import crypto from 'node:crypto'
 import { LMStudioClient } from '@lmstudio/sdk'
 import { DEFAULT_SETTINGS, type AgentEvent, type McpServerStatus, type Message, type PermissionDecision, type PermissionMode, type PermissionRequest, type SagentSettings } from '../src/types.ts'
-import { chat as llmChat, ollama, type LlmConfig } from './agent/llm.ts'
+import { chat as llmChat, ollama, roleModel, type LlmConfig } from './agent/llm.ts'
 import { cleanCompletion, COMMIT_SYSTEM, commitPrompt, COMPLETE_SYSTEM, cleanNextEdit, EDIT_SYSTEM, editPrompt, FIM_STOP, fimPrompt, NEXT_EDIT_SYSTEM, nextEditPrompt, stripFence, type InlineEditRequest, type NextEditRequest } from './agent/assist.ts'
 import { compactNow, runAgent } from './agent/loop.ts'
 import { closeMcp, syncMcp } from './agent/mcp.ts'
@@ -26,8 +26,9 @@ let mainWindow: BrowserWindow | null = null
 /** Ajanın son kullandığı model (LM Studio'da yüklü örneğin kimliği) ve Ollama seçenekleri: tamamlama aynı modeli yeniden yükletmesin. */
 let agentModel = ''
 let agentOllamaOptions: Record<string, unknown> = {}
-/** "Diğer modelleri boşalt" tamamlama modelini boşaltmasın. */
-const isAutocompleteModel = (name: string) => !!settings.autocompleteModel && (name === settings.autocompleteModel || name === `${settings.autocompleteModel}:latest`)
+/** "Diğer modelleri boşalt" tamamlama ve görev modellerini boşaltmasın. */
+const isKeptModel = (name: string) => [settings.autocompleteModel, settings.subagentModel, settings.summaryModel, settings.commitModel]
+  .some(k => !!k && (name === k || name === `${k}:latest`))
 
 const isLocalProvider = () => !settings.apiProvider || settings.apiProvider === 'local'
 
@@ -51,24 +52,27 @@ let localModelDirty = false
 // değeri "uyuşmazlık" sayıp her mesajda yeniden yüklememek için tutulur.
 const requestedCtx = new Map<string, number>()
 
-/** Yerel modeli ayarlardaki context/GPU tercihiyle hazırlar. Ayar "otomatik" ise LM Studio'da yüklü olana dokunulmaz. */
-async function prepareLocalModel(status: (t: string) => void): Promise<{ id: string; ctx: number }> {
+/**
+ * Yerel modeli ayarlardaki context/GPU tercihiyle hazırlar. Ayar "otomatik" ise LM Studio'da yüklü olana dokunulmaz.
+ * role: görev modeli; ana modelin yanına yüklenir, başka modeli boşaltmaz.
+ */
+async function prepareLocalModel(status: (t: string) => void, role?: string): Promise<{ id: string; ctx: number }> {
   const client = getLmsClient()
   const loaded = await client.llm.listLoaded()
-  const want = settings.apiModel || loaded[0]?.modelKey
+  const want = role || settings.apiModel || loaded[0]?.modelKey
     || (await client.system.listDownloadedModels('llm'))[0]?.modelKey
   if (!want) throw new Error('LM Studio\'da indirilmiş model yok. Önce LM Studio\'dan bir model indir.')
 
   let current = loaded.find(m => m.identifier === want || m.modelKey === want)
   const wantCtx = settings.contextLength || 0
   const ctxMismatch = async () => requestedCtx.get(current!.identifier) !== wantCtx && (await current!.getContextLength()) !== wantCtx
-  if (current && (localModelDirty || (wantCtx && (await ctxMismatch())))) {
+  if (current && ((localModelDirty && !role) || (wantCtx && (await ctxMismatch())))) {
     await current.unload()
     current = undefined
   }
-  if (settings.unloadOtherModels) {
+  if (settings.unloadOtherModels && !role) {
     for (const m of loaded) {
-      if (m.identifier !== want && m.modelKey !== want && !isAutocompleteModel(m.modelKey) && !isAutocompleteModel(m.identifier)) await m.unload().catch(() => {})
+      if (m.identifier !== want && m.modelKey !== want && !isKeptModel(m.modelKey) && !isKeptModel(m.identifier)) await m.unload().catch(() => {})
     }
   }
   if (!current) {
@@ -80,16 +84,18 @@ async function prepareLocalModel(status: (t: string) => void): Promise<{ id: str
     current = await client.llm.load(want, { config })
     requestedCtx.set(current.identifier, wantCtx)
   }
-  localModelDirty = false
-  agentModel = current.identifier
+  if (!role) {
+    localModelDirty = false
+    agentModel = current.identifier
+  }
   return { id: current.identifier, ctx: await current.getContextLength() }
 }
 
 // ---------- Ollama ----------
 
-async function prepareOllama(status: (t: string) => void): Promise<{ model: string; ctx: number; options: Record<string, unknown> }> {
+async function prepareOllama(status: (t: string) => void, role?: string): Promise<{ model: string; ctx: number; options: Record<string, unknown> }> {
   const base = localBaseUrl()
-  const model = settings.apiModel || (await ollama.models(base))[0]
+  const model = role || settings.apiModel || (await ollama.models(base))[0]
   if (!model) throw new Error('Ollama\'da model yok. Önce `ollama pull <model>` ile bir model indir.')
   const same = (name: string) => name === model || name === `${model}:latest`
 
@@ -104,15 +110,17 @@ async function prepareOllama(status: (t: string) => void): Promise<{ model: stri
   }
 
   const loaded = await ollama.loaded(base)
-  if (settings.unloadOtherModels) {
-    for (const m of loaded) if (!same(m.name) && !isAutocompleteModel(m.name)) await ollama.load(base, m.name, {}, 0).catch(() => {})
+  if (settings.unloadOtherModels && !role) {
+    for (const m of loaded) if (!same(m.name) && !isKeptModel(m.name)) await ollama.load(base, m.name, {}, 0).catch(() => {})
   }
   // Aynı ayarlarla yüklüyse Ollama dokunmaz; ayar farklıysa yeniden yükler.
   if (!loaded.some(m => same(m.name)) || localModelDirty) status(`Model yükleniyor: ${model}…`)
   await ollama.load(base, model, options)
-  localModelDirty = false
-  agentModel = model
-  agentOllamaOptions = options
+  if (!role) {
+    localModelDirty = false
+    agentModel = model
+    agentOllamaOptions = options
+  }
   const ctx = (await ollama.loaded(base)).find(m => same(m.name))?.context_length || settings.contextLength || 4096
   return { model, ctx, options }
 }
@@ -121,27 +129,28 @@ async function prepareOllama(status: (t: string) => void): Promise<{ model: stri
 
 /** Aynı anda çalışan sohbetler modeli iki kez yüklemesin / birbirinin altından boşaltmasın: hazırlık sırayla. */
 let llmLock: Promise<unknown> = Promise.resolve()
-function resolveLlm(status: (t: string) => void): Promise<{ llm: LlmConfig; ctx: number }> {
-  const p = llmLock.then(() => prepareLlm(status))
+function resolveLlm(status: (t: string) => void, model?: string): Promise<{ llm: LlmConfig; ctx: number }> {
+  const p = llmLock.then(() => prepareLlm(status, model))
   llmLock = p.catch(() => {})
   return p
 }
 
-async function prepareLlm(status: (t: string) => void): Promise<{ llm: LlmConfig; ctx: number }> {
-  const r = await providerLlm(status)
+async function prepareLlm(status: (t: string) => void, model?: string): Promise<{ llm: LlmConfig; ctx: number }> {
+  const r = await providerLlm(status, model)
   const { toolFormat, toolTemperature } = settings
   return { ...r, llm: { ...r.llm, toolFormat, toolTemperature: r.llm.temperature === undefined ? undefined : toolTemperature } }
 }
 
-async function providerLlm(status: (t: string) => void): Promise<{ llm: LlmConfig; ctx: number }> {
-  const s = settings
+/** model: görev modeli (aynı sağlayıcıda); yoksa ayardaki ana model. */
+async function providerLlm(status: (t: string) => void, role?: string): Promise<{ llm: LlmConfig; ctx: number }> {
+  const s = { ...settings, apiModel: role || settings.apiModel }
   const temperature = s.temperature ?? 0.3
   const effort = s.reasoningMode && s.reasoningMode !== 'off' ? s.reasoningMode : undefined
   const out = (ctx: number) => Math.min(s.maxOutputTokens || 8192, Math.floor(ctx / 2))
 
   switch (s.apiProvider) {
     case 'ollama': {
-      const { model, ctx, options } = await prepareOllama(status)
+      const { model, ctx, options } = await prepareOllama(status, role)
       return {
         ctx,
         llm: { kind: 'ollama', url: `${localBaseUrl()}/api/chat`, model, temperature, maxTokens: out(ctx), options, think: s.reasoningMode === 'off' ? false : undefined },
@@ -178,13 +187,19 @@ async function providerLlm(status: (t: string) => void): Promise<{ llm: LlmConfi
       return { ctx, llm: { kind: 'openai', url, apiKey: s.apiKey || undefined, model: s.apiModel || 'default', temperature, maxTokens: out(ctx) } }
     }
     default: {
-      const { id, ctx } = await prepareLocalModel(status)
+      const { id, ctx } = await prepareLocalModel(status, role)
       return {
         ctx,
         llm: { kind: 'openai', url: `${localBaseUrl()}/v1/chat/completions`, model: id, temperature, maxTokens: out(ctx), streamUsage: true, reasoningEffort: s.reasoningMode === 'off' ? 'none' : effort },
       }
     }
   }
+}
+
+/** undefined: görev için ayrı model yok, çağıran ana modeli kullanır. */
+async function roleLlm(role: 'subagent' | 'summary' | 'commit', status: (t: string) => void, fromAgent?: string): Promise<{ llm: LlmConfig; ctx: number } | undefined> {
+  const model = roleModel(role, fromAgent, settings)
+  return model ? resolveLlm(status, model) : undefined
 }
 
 function describeError(e: unknown): string {
@@ -442,7 +457,7 @@ ipcMain.handle('git-commit-message', async (_e, root: string) => {
   const status = (await git(root, staged.trim() ? ['diff', '--cached', '--name-status'] : ['status', '--short'])).out
   if (!status.trim()) return { error: 'Commit edilecek değişiklik yok.' }
   try {
-    const { llm } = await resolveLlm(() => {})
+    const { llm } = (await roleLlm('commit', () => {})) ?? await resolveLlm(() => {})
     const r = await llmChat(llm, {
       system: COMMIT_SYSTEM, messages: [{ role: 'user', content: commitPrompt(status, diff, (await git(root, ['log', '--format=%s', '-10'])).out) }],
       tools: [], signal: AbortSignal.timeout(180_000), onDelta() {},
@@ -578,6 +593,7 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
       lsp: settings.lsp === false ? undefined : lspAccess(root, lspServers(settings.lspServers).servers, (settings.lspWaitSec || 10) * 1000),
       drain: () => queue.splice(0),
       compact: settings.promptProfile === 'compact',
+      roleLlm: (role, model) => roleLlm(role, text => emit({ type: 'status', text }), model),
     })
     return { messages: result, queued: queue } // eklenemeden kalanlar (durdurma vb.) giriş kutusuna döner
   } catch (err) {
@@ -614,7 +630,7 @@ ipcMain.handle('agent-compact', async (_e, chatId: string, root: string, message
   const run = startRun(chatId)
   const { signal } = run.controller
   try {
-    const { llm, ctx } = await resolveLlm(() => {})
+    const { llm, ctx } = (await roleLlm('summary', () => {})) ?? await resolveLlm(() => {})
     return { messages: await compactNow(messages, llm, ctx, getChat(chatId, root).cpt, signal, focus) }
   } catch (err) {
     return { error: signal.aborted ? 'Durduruldu.' : describeError(err) }

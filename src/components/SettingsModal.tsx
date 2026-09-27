@@ -62,6 +62,12 @@ const LspSettings: React.FC<Pick<SettingsModalProps, 'settings' | 'onUpdate'>> =
   );
 };
 
+const ROLE_MODELS = [
+  ['subagentModel', 'Alt ajan modeli', 'agent aracıyla açılan alt ajanlar (Explore vb.). Ajan dosyasında model: yazıyorsa o geçerli.'],
+  ['summaryModel', 'Özet modeli', 'Bağlam dolunca ve /compact ile konuşmayı özetler. Hazırlanamazsa ana model özetler.'],
+  ['commitModel', 'Commit mesajı modeli', 'Git panelindeki ✨ (mesajı model yazsın) düğmesi.'],
+] as const
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate, onClose, root, section }) => {
   const [localModels, setLocalModels] = useState<{ id: string }[]>([]);
   const [modelMaxCtx, setModelMaxCtx] = useState(0);
@@ -239,6 +245,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
           {numberInput('maxOutputTokens', 8192, 256)}
           {isLocal && <span className="settings-hint">Context'in yarısını geçemez; geçerse otomatik kırpılır.</span>}
         </div>
+
+        <h4 className="settings-section-title">Görev modelleri</h4>
+        {ROLE_MODELS.map(([key, label, hint]) => (
+          <div className="settings-group" key={key}>
+            <label>{label}</label>
+            <input
+              list="modelList"
+              className="settings-input"
+              value={settings[key] ?? ''}
+              onChange={(e) => onUpdate(key, e.target.value)}
+              placeholder="Boş: ana model"
+            />
+            <span className="settings-hint">{hint}</span>
+          </div>
+        ))}
+        <span className="settings-hint">
+          Aynı sağlayıcıdan daha küçük/hızlı bir model seçersen bu işler hızlanır ve ana modelin context'i korunur.
+          {isLocal && ' Yerelde görev modeli ana modelin yanına yüklenir (ek VRAM/RAM gerekir); "diğer modelleri boşalt" onu boşaltmaz.'}
+        </span>
 
         <h4 className="settings-section-title">Ajan</h4>
 

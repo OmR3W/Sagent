@@ -36,6 +36,10 @@ export interface SagentSettings {
   autocomplete?: boolean;
   /** Tamamlama modeli; boş = sohbet modeli. */
   autocompleteModel?: string;
+  /** Görev modelleri (aynı sağlayıcıda); boş: ana model. */
+  subagentModel?: string;
+  summaryModel?: string;
+  commitModel?: string;
   nextEdit?: boolean;
   /** Ctrl+S önce belgeyi biçimlendirir (dil sunucusu ya da Monaco'nun biçimlendiricisi). */
   formatOnSave?: boolean;
@@ -86,6 +90,9 @@ export const DEFAULT_SETTINGS: SagentSettings = {
   hooksApproved: [],
   autocomplete: true,
   autocompleteModel: '',
+  subagentModel: '',
+  summaryModel: '',
+  commitModel: '',
   nextEdit: false,
   formatOnSave: false,
   lsp: true,
