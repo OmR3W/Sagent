@@ -26,6 +26,8 @@ export interface SagentSettings {
   /** Seçili model yüklenirken diğer modelleri boşalt (VRAM'i tek modele ver). */
   unloadOtherModels?: boolean;
   maxAgentTurns?: number;
+  /** /goal: hedef en fazla kaç kez denetlenip sürdürülür. */
+  goalMaxChecks?: number;
   commandTimeoutSec?: number;
   permissionMode?: PermissionMode;
   /** Ajanın komut kabuğu. 'auto' = Git Bash varsa o, yoksa PowerShell. */
@@ -85,6 +87,7 @@ export const DEFAULT_SETTINGS: SagentSettings = {
   maxOutputTokens: 8192,
   unloadOtherModels: true,
   maxAgentTurns: 50,
+  goalMaxChecks: 10,
   commandTimeoutSec: 120,
   permissionMode: 'default',
   shell: 'auto',
@@ -197,7 +200,16 @@ export type AgentEvent =
   | { type: 'btw'; text: string }
   | { type: 'error'; message: string }
   | { type: 'info'; message: string }
+  /** /goal denetimi geçti. */
+  | { type: 'goal_met' }
   | { type: 'mode'; mode: PermissionMode };
+
+/** /goal: ajan durmak istediğinde denetlenen bitiş ölçütü. */
+export interface Goal {
+  text: string;
+  /** Çıkış kodu 0 olunca hedef sağlanmış sayılır; yoksa model konuşmaya bakıp yargılar. */
+  check?: string;
+}
 
 /** Sohbetin ayrı çalışma kopyası: git worktree, sagent/<ad> dalı. */
 export interface Worktree { path: string; branch: string; project: string }

@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import type { Message, SessionSummary, Worktree } from '../types';
+import type { Goal, Message, SessionSummary, Worktree } from '../types';
 
 /** Kenar çubuğu başlığı: en çok 40 karakter. */
 export const cutTitle = (s: string) => (s.length > 40 ? s.slice(0, 40) + '…' : s);
@@ -19,7 +19,7 @@ export function useSession() {
   useEffect(() => { loadSessions(); }, []);
 
   /** title: yeni sohbetin başlığı (dal, best-of-n denemesi); yoksa ilk kullanıcı mesajı. */
-  const saveSession = async (id: string, messages: Message[], worktree?: Worktree, title?: string) => {
+  const saveSession = async (id: string, messages: Message[], worktree?: Worktree, title?: string, goal?: Goal) => {
     const existing = sessionsRef.current.find(s => s.id === id);
     if (!messages.length && !existing) return; // kayıtlı sohbet boşaltılabilir (ilk mesaja geri alma)
     const firstUser = messages.find(m => m.role === 'user' && !m.summary)?.content ?? 'Yeni Sohbet';
@@ -31,14 +31,15 @@ export function useSession() {
       totalTokens: Math.ceil(messages.reduce((n, m) => n + (m.content?.length || 0), 0) / 4),
       messages,
       worktree,
+      goal,
     });
     if (res?.error) console.error('Oturum kaydedilemedi:', res.error);
     loadSessions();
   };
 
-  const loadSession = async (id: string): Promise<{ messages: Message[]; worktree?: Worktree } | null> => {
+  const loadSession = async (id: string): Promise<{ messages: Message[]; worktree?: Worktree; goal?: Goal } | null> => {
     const session = await window.sagentAPI.getSession(id);
-    return session ? { messages: session.messages, worktree: session.worktree } : null;
+    return session ? { messages: session.messages, worktree: session.worktree, goal: session.goal } : null;
   };
 
   const deleteSession = async (id: string) => {

@@ -87,7 +87,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
     window.sagentAPI.getModelMaxContext(settings.apiModel).then(setModelMaxCtx).catch(() => setModelMaxCtx(0));
   }, [settings.apiProvider, settings.apiModel]);
 
-  const numberInput = (key: 'maxOutputTokens' | 'maxAgentTurns' | 'commandTimeoutSec' | 'lspWaitSec', fallback: number, min: number) => (
+  const numberInput = (key: 'maxOutputTokens' | 'maxAgentTurns' | 'goalMaxChecks' | 'commandTimeoutSec' | 'lspWaitSec', fallback: number, min: number) => (
     <input
       type="number"
       min={min}
@@ -283,6 +283,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
           <label>Tek görevde en fazla otomatik tur</label>
           {numberInput('maxAgentTurns', 50, 1)}
           <span className="settings-hint">Model bu kadar araç turu sonunda durur ve özet verir; kaldığı yerden "devam" diyebilirsin.</span>
+        </div>
+
+        <div className="settings-group">
+          <label>/goal: hedef en fazla kaç kez denetlensin</label>
+          {numberInput('goalMaxChecks', 10, 1)}
+          <span className="settings-hint">Ajan durmak istediğinde hedef denetlenir (verilen komut ya da model); sağlanmadıysa gerekçesiyle devam eder, tur sayacı her denetimde sıfırlanır. Bu kadar denetimden sonra durur.</span>
         </div>
 
         <div className="settings-group">

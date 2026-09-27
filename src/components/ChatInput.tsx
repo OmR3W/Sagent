@@ -42,6 +42,7 @@ interface Command { name: string; description: string; hint?: string }
 const BUILTIN: Command[] = [
   { name: 'clear', description: 'Sohbeti temizle' },
   { name: 'compact', description: 'Konuşmayı özetle', hint: '[odak]' },
+  { name: 'goal', description: 'Hedef sağlanana kadar çalış (`komut` 0 ile bitene kadar ya da model onaylayana kadar); clear kaldırır', hint: '<hedef> | clear' },
   { name: 'review', description: 'Değişiklikleri incele: commit edilmemişler (yoksa son commit) ya da bir dal / a..b aralığı', hint: '[dal|a..b] [odak]' },
   { name: 'best-of-n', description: "Aynı görevi N ayrı worktree'de paralel dene; sonuçları karşılaştırıp birini projeye al", hint: '<N> <görev>' },
   { name: 'btw', description: 'Yan soru: konuşmaya eklenmez, araç kullanmaz; ajan çalışırken de sorulur', hint: '<soru>' },

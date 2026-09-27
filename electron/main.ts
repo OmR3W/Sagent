@@ -5,7 +5,7 @@ import fsSync from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import crypto from 'node:crypto'
 import { LMStudioClient } from '@lmstudio/sdk'
-import { DEFAULT_SETTINGS, type AgentEvent, type McpServerStatus, type Message, type PermissionDecision, type PermissionMode, type PermissionRequest, type SagentSettings } from '../src/types.ts'
+import { DEFAULT_SETTINGS, type AgentEvent, type Goal, type McpServerStatus, type Message, type PermissionDecision, type PermissionMode, type PermissionRequest, type SagentSettings } from '../src/types.ts'
 import { chat as llmChat, ollama, roleModel, type LlmConfig } from './agent/llm.ts'
 import { cleanCompletion, COMMIT_SYSTEM, commitPrompt, COMPLETE_SYSTEM, cleanNextEdit, EDIT_SYSTEM, editPrompt, FIM_STOP, fimPrompt, NEXT_EDIT_SYSTEM, nextEditPrompt, stripFence, type InlineEditRequest, type NextEditRequest } from './agent/assist.ts'
 import { compactNow, pastChatText, reviewText, runAgent, sideQuestion } from './agent/loop.ts'
@@ -576,7 +576,7 @@ ipcMain.handle('permissions-edit', async (_e, root: string | null, scope: Settin
 })
 
 /** root: sohbetin çalıştığı klasör (worktree olabilir); project: açık proje (MCP ve hook onayı onun adına). */
-ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, userMessage }: { chatId: string; root: string; project?: string; messages: Message[]; userMessage: Message }) => {
+ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, userMessage, goal }: { chatId: string; root: string; project?: string; messages: Message[]; userMessage: Message; goal?: Goal }) => {
   const run = startRun(chatId)
   const { controller } = run
   const queue: Message[] = run.queue = []
@@ -621,6 +621,7 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
       drain: () => queue.splice(0),
       compact: settings.promptProfile === 'compact',
       roleLlm: (role, model) => roleLlm(role, text => emit({ type: 'status', text }), model),
+      goal: goal && { ...goal, maxChecks: settings.goalMaxChecks || 10 },
     })
     return { messages: result, queued: queue } // eklenemeden kalanlar (durdurma vb.) giriş kutusuna döner
   } catch (err) {

@@ -121,7 +121,7 @@ function App() {
   useEffect(() => setTimeline(false), [chat.chatId]);
   const openSession = async (id: string) => {
     const s = await loadSession(id);
-    if (s) chat.loadChat(id, s.messages, s.worktree);
+    if (s) chat.loadChat(id, s.messages, s.worktree, s.goal);
   };
   const openTimeline = () => {
     setTimeline(null);
@@ -218,7 +218,7 @@ function App() {
             onOpenHit={async (id, index, query) => {
               const s = await loadSession(id);
               if (!s) return;
-              chat.loadChat(id, s.messages, s.worktree);
+              chat.loadChat(id, s.messages, s.worktree, s.goal);
               setFocusMsg({ index, query, n: Date.now() });
             }}
             onDeleteSession={async id => {
@@ -314,6 +314,14 @@ Projeye birleştirilmemiş değişiklikler kaybolur.`)) await window.sagentAPI.w
           {chat.bestOf.map(g => (
             <BestOfPanel key={g.id} group={g} busy={chat.busy} current={chat.chatId} onOpen={openSession} onPick={aid => chat.pickBest(g.id, aid)} onCancel={() => chat.cancelBestOf(g.id)} />
           ))}
+          {chat.goal && (
+            <div className="chat-goal" title={chat.goal.text}>
+              <span>🎯</span>
+              <span className="chat-goal-text">{chat.goal.text}</span>
+              <span className="chat-goal-check">{chat.goal.check ? `denetim: ${chat.goal.check}` : 'model denetler'}</span>
+              <button onClick={chat.clearGoal} disabled={chat.running} title={chat.running ? 'Önce ajanı durdur' : 'Hedefi kaldır'} aria-label="Hedefi kaldır">✕</button>
+            </div>
+          )}
           <ChatInput
             input={chat.input}
             onInputChange={chat.setInput}

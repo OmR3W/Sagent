@@ -3,13 +3,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { AgentEvent, Message, PermissionDecision, PermissionMode, PermissionRequest, ToolCall } from '../../src/types.ts';
+import type { AgentEvent, Goal, Message, PermissionDecision, PermissionMode, PermissionRequest, ToolCall } from '../../src/types.ts';
 import { chat as llmChat, type LlmConfig, type ToolDef } from './llm.ts';
 import { loadAgents, loadSkills, skillList, type AgentDef } from './skills.ts';
 import { hookToolInput, hookToolName, runHooks, type Hook, type HookEvent } from './hooks.ts';
 import type { LspAccess } from './lsp.ts';
 import { decide, toolDenied, type Check, type Rule } from './rules.ts';
-import { callProblem, isInside, runTool, shellLabel, skillText, toolDefs, type ChatState, type PermAsk, type Shell, type ToolContext, type ToolResult } from './tools.ts';
+import { callProblem, clipMiddle, isInside, runCommand, runTool, shellLabel, skillText, toolDefs, type ChatState, type PermAsk, type Shell, type ToolContext, type ToolResult } from './tools.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -308,6 +308,8 @@ export interface RunOptions {
   drain?: () => Message[];
   /** Kısa sistem talimatı ve temel araçlar (küçük modeller). */
   compact?: boolean;
+  /** /goal: ajan durmak isteyince denetlenir; sağlanmadıysa gerekçesiyle sürer (en çok maxChecks kez). */
+  goal?: Goal & { maxChecks: number };
   /** Görev modeli (alt ajan için ajan dosyasının model: alanı önce gelir); undefined = ana model. */
   roleLlm?: (role: 'subagent' | 'summary', model?: string) => Promise<Model | undefined>;
 }
@@ -327,6 +329,11 @@ function turnSetup(o: Setup): { system: string; tools: ToolDef[] } {
     : `${base}\n\n${o.env}${o.mode === 'plan' ? `\n\n${PLAN_PROMPT}` : ''}`;
   return { system, tools };
 }
+
+const goalNote = (g: Goal) => `[Goal mode] Keep working autonomously until this goal is fully achieved: ${g.text}
+Whenever you stop, ${g.check ? `\`${g.check}\` is run, and the goal counts as achieved only when it exits with code 0` : 'the conversation is checked against the goal'}. If it is not achieved yet, you get the reason and continue. Ask the user only if you are truly blocked.`;
+const goalJudge = (g: Goal) => `[Goal check] Goal: ${g.text}
+Judge strictly from this conversation (tool results, command output, file contents) whether the goal is fully achieved now. Do not call tools. Reply with exactly one line: DONE, or CONTINUE: <what is still missing>.`;
 
 const BTW_NOTE = '[Side question (/btw) from the user. Answer briefly in plain text from what this conversation already shows. Do not call tools. Your answer is not added to the conversation.]';
 
@@ -471,15 +478,36 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
       const text = `The user invoked the /${invoked.name} skill. Follow its instructions:\n\n${await skillText(invoked, slash[2]?.trim() ?? '', toolCtx)}`;
       transcript[transcript.length - 1] = { ...o.userMessage, attached: [text, o.userMessage.attached].filter(Boolean).join('\n\n') };
     }
+    if (o.goal) {
+      const u = transcript[transcript.length - 1];
+      transcript[transcript.length - 1] = { ...u, attached: [u.attached, goalNote(o.goal)].filter(Boolean).join('\n\n') };
+    }
     const m = await submitted(transcript[transcript.length - 1]);
     if (!m) return [...o.transcript];
     transcript[transcript.length - 1] = m;
     publish();
   }
 
+  /** /goal denetimi: true ya da modelin göreceği gerekçe. Model yargısı ana ajanın önekiyle istenir (önbellek paylaşılır). */
+  const checkGoal = async (g: Goal, system: string, tools: ToolDef[]): Promise<true | string> => {
+    emit({ type: 'status', text: g.check ? `Hedef denetleniyor: ${g.check}` : 'Hedef denetleniyor…' });
+    if (g.check) {
+      const r = await runCommand(g.check, chat.root, o.shell, o.timeoutSec, signal);
+      if (r.code === 0 && !r.timedOut) return true;
+      return `[Goal check] \`${g.check}\` ${r.timedOut ? `timed out after ${o.timeoutSec}s` : `exited with code ${r.code}`}, so the goal is not met yet:\n${clipMiddle(r.output.trim(), 6000) || '(no output)'}\n\nKeep working until it passes. Goal: ${g.text}`;
+    }
+    const messages: Message[] = [...modelView(transcript), { role: 'user', content: goalJudge(g) }];
+    let res = await llmChat({ ...o.llm, temperature: 0 }, { system, messages, tools, signal, onDelta: () => {} });
+    if (!res.text.trim() && res.toolCalls.length) res = await llmChat({ ...o.llm, temperature: 0 }, { system, messages, tools: [], signal, onDelta: () => {} });
+    const t = res.text.trim();
+    if (/^\W*DONE\b/i.test(t)) return true;
+    return `[Goal check] The goal is not met yet: ${t.replace(/^\W*CONTINUE\W*/i, '') || 'no reason given'}\n\nKeep working toward the goal: ${g.text}`;
+  };
+
   const repeats = new Map<string, number>();
   let emptyRetried = false;
   let stopHookActive = false;
+  let goalChecks = 0;
   let streamed = { text: '', reasoning: '' };
   /** merge: yanıt bir önceki (kesilmiş) asistan mesajının devamı. */
   let nudge: { text: string; llm?: Partial<LlmConfig>; merge?: boolean } | undefined;
@@ -595,6 +623,12 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
             stopHookActive = true;
             push({ role: 'user', content: `Stop hook feedback:\n${st.block}` });
             continue;
+          }
+          if (o.goal && !o.agent) {
+            const verdict = await checkGoal(o.goal, system, tools);
+            if (verdict === true) emit({ type: 'goal_met' });
+            else if (++goalChecks < o.goal.maxChecks) { push({ role: 'user', content: verdict }); turn = 0; continue; } // her denetimden sonra tur sayacı baştan
+            else emit({ type: 'error', message: `Hedef ${goalChecks} denetimde sağlanamadı; "devam" yazarak sürdürebilir ya da hedefi kaldırabilirsin (sınır Ayarlar'da). Son denetim:\n${clipMiddle(verdict, 600)}` });
           }
         }
         break;

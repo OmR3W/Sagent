@@ -626,4 +626,52 @@ fs.rmSync(ap, { recursive: true });
   fs.rmSync(lp2, { recursive: true });
 }
 
+// /goal: durmak isteyince denetlenir; komut 0 dönene / model DONE diyene kadar gerekçesiyle sürer.
+{
+  const gp = fs.mkdtempSync(path.join(os.tmpdir(), 'sagent-goal-'));
+  const greqs: any[] = [];
+  let judged = 0;
+  const gsrv = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', c => (body += c));
+    req.on('end', () => {
+      const j = JSON.parse(body);
+      greqs.push(j);
+      const last = j.messages.at(-1);
+      if (last.content.startsWith('[Goal check] Goal:')) return sse(res, { content: ++judged < 2 ? 'CONTINUE: README eksik' : 'DONE' });
+      if (last.content.startsWith('[Goal check] `')) { fs.writeFileSync(path.join(gp, 'ok.txt'), ''); return sse(res, { content: 'düzelttim' }); }
+      return sse(res, { content: 'bitti' });
+    });
+  }).listen(0);
+  await new Promise(r => gsrv.once('listening', r));
+  const gev: AgentEvent[] = [];
+  const grun = (content: string, goal: RunOptions['goal']) => runAgent({
+    chat: newChat(gp), llm: { kind: 'openai', url: `http://127.0.0.1:${(gsrv.address() as any).port}/v1/chat/completions`, model: 'fake', maxTokens: 512 },
+    ctx: 32_000, shell: 'bash', maxTurns: 5, timeoutSec: 10, transcript: [], userMessage: { role: 'user', content },
+    signal: sig, emit: e => gev.push(e), ask: async () => ({ allow: true }), getMode: () => 'default', setMode: () => {}, describeError: e => String(e), hooks: [], sessionId: 's', goal,
+  });
+  // Komutla: ilk durmada `test -f ok.txt` 1 döner → çıktısıyla devam; ikincide 0 → tamam.
+  let out = await grun('yap', { text: 'ok.txt olsun', check: 'test -f ok.txt', maxChecks: 3 });
+  assert.match(greqs[0].messages[1].content, /\[Goal mode\] Keep working autonomously until this goal is fully achieved: ok\.txt olsun[\s\S]*`test -f ok\.txt` is run/, 'hedef notu ilk mesaja iliştirilir');
+  assert.deepEqual(out.map(m => [m.role, m.content.slice(0, 46)]), [['user', 'yap'], ['assistant', 'bitti'], ['user', '[Goal check] `test -f ok.txt` exited with code'], ['assistant', 'düzelttim']]);
+  assert.deepEqual(gev.filter(e => e.type === 'goal_met' || e.type === 'error').map(e => e.type), ['goal_met']);
+  // Model yargısı: ana ajanın önekiyle (aynı araçlar) istenir, konuşmaya girmez; CONTINUE gerekçesi modele döner.
+  greqs.length = 0;
+  gev.length = 0;
+  out = await grun('yaz', { text: 'README yazılsın', maxChecks: 3 });
+  const judges = greqs.filter(r => r.messages.at(-1).content.startsWith('[Goal check] Goal: README yazılsın'));
+  assert.equal(judges.length, 2);
+  assert.ok(judges[0].tools?.length && judges[0].messages[0].content === greqs[0].messages[0].content, 'yargı aynı önekle');
+  assert.deepEqual(out.map(m => m.content.split('\n')[0]), ['yaz', 'bitti', '[Goal check] The goal is not met yet: README eksik', 'bitti']);
+  assert.equal(gev.filter(e => e.type === 'goal_met').length, 1);
+  // Sınır: hep CONTINUE → maxChecks denetimden sonra son gerekçeyle hata (2 denetim = 1 devam).
+  judged = -100;
+  gev.length = 0;
+  out = await grun('yaz', { text: 'olmaz', maxChecks: 2 });
+  assert.equal(out.filter(m => m.content.startsWith('[Goal check]')).length, 1);
+  assert.ok(gev.some(e => e.type === 'error' && /Hedef 2 denetimde sağlanamadı[\s\S]*Son denetim:\n\[Goal check\] The goal is not met yet/.test(e.message)) && !gev.some(e => e.type === 'goal_met'));
+  gsrv.close();
+  fs.rmSync(gp, { recursive: true });
+}
+
 console.log('agent.check: tamam');
