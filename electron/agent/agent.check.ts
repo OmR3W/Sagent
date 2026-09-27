@@ -10,7 +10,7 @@ import http from 'node:http';
 import { decide, parseRules, toolDenied } from './rules.ts';
 import { autoAllowed, cutIndex, modelView, runAgent } from './loop.ts';
 import { loadAgents, loadSkills, parseFrontmatter, skillList, skillPrompt } from './skills.ts';
-import { cleanCompletion, fimPrompt, stripFence } from './assist.ts';
+import { cleanCompletion, cleanNextEdit, fimPrompt, stripFence } from './assist.ts';
 import { hookToolName, interpret, loadHooks, matches, runHooks, type HookOutcome } from './hooks.ts';
 import { closeLsp, lspAccess, lspServers, lspStatus } from './lsp.ts';
 
@@ -138,6 +138,8 @@ fs.rmSync(sp, { recursive: true });
 assert.equal(fimPrompt('qwen2.5-coder:7b', 'a', 'b'), '<|fim_prefix|>a<|fim_suffix|>b<|fim_middle|>');
 assert.equal(fimPrompt('deepseek-coder', 'a', 'b'), '<｜fim▁begin｜>a<｜fim▁hole｜>b<｜fim▁end｜>');
 assert.equal(cleanCompletion('x = 1;\n  return x;\nexport default f;', '\n\nexport default f;\n'), 'x = 1;\n  return x;', 'sonek tekrarı kesilir');
+assert.equal(cleanNextEdit('```ts\n<|region_start|>\nlet a<|cursor|> = 1;\n<|region_end|>\n```'), 'let a = 1;', 'tahmin çıktısı temizlenir');
+assert.equal(cleanNextEdit('  x();\n  y();'), '  x();\n  y();', 'girinti korunur');
 assert.equal(cleanCompletion('if (a) {\n  b();\n}', '\n}\n'), 'if (a) {\n  b();\n}', 'tek } satırı kesme sebebi değil');
 assert.equal(cleanCompletion('abc<|endoftext|>zzz  ', ''), 'abc');
 assert.equal(stripFence('```ts\n  const a = 1;\n```'), '  const a = 1;', 'çit soyulur, girinti kalır');

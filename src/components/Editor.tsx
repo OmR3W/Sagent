@@ -1,7 +1,7 @@
 import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { monaco } from '../monaco';
 import { baseName, relPath, samePath } from '../paths';
-import { diffLines, type LineHunk } from '../diff';
+import { diffLines, hunkText, minimalEdit, type LineHunk } from '../diff';
 import { disposePreviews, installLsp, isPreview } from '../lsp';
 import type { IdeContext } from '../types';
 
@@ -28,6 +28,7 @@ interface Props {
   trackChanges: boolean;
   autocomplete: boolean;
   formatOnSave: boolean;
+  nextEdit: boolean;
   /** Hata ayıklama: dosya → kesme noktası satırları; duraklanan satır. */
   breakpoints: Record<string, number[]>;
   pausedAt: { file: string; line: number } | null;
@@ -86,7 +87,7 @@ function hunkNode(removed: string[], font: monaco.editor.FontInfo, accept: () =>
   return node;
 }
 
-export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, trackChanges, autocomplete, formatOnSave, breakpoints, pausedAt, onBreakpoints }) => {
+export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, trackChanges, autocomplete, nextEdit, formatOnSave, breakpoints, pausedAt, onBreakpoints }) => {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const [diffCount, setDiffCount] = useState(0);
@@ -98,8 +99,8 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
   /** Diskteki son bilinen içerik ve kaydedildiği andaki sürüm: kirli mi, dışarıdan mı değişti? */
   const disk = useRef(new Map<string, { text: string; version: number }>());
   const views = useRef(new Map<string, monaco.editor.ICodeEditorViewState | null>());
-  const cb = useRef({ onContextChange, onError, root, trackChanges, autocomplete, formatOnSave, breakpoints, pausedAt, onBreakpoints });
-  cb.current = { onContextChange, onError, root, trackChanges, autocomplete, formatOnSave, breakpoints, pausedAt, onBreakpoints };
+  const cb = useRef({ onContextChange, onError, root, trackChanges, autocomplete, nextEdit, formatOnSave, breakpoints, pausedAt, onBreakpoints });
+  cb.current = { onContextChange, onError, root, trackChanges, autocomplete, nextEdit, formatOnSave, breakpoints, pausedAt, onBreakpoints };
   const lastReport = useRef('');
   /** Gözden geçirilmemiş değişikliklerin tabanı (satırlar); fark = taban → şimdiki içerik. */
   const bases = useRef(new Map<string, string[]>());
@@ -108,6 +109,8 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
   const closePrompt = useRef<(() => void) | null>(null);
   const trackEnded = useRef(0);
   const warned = useRef('');
+  /** Sonraki düzenleme tahmini için: etkin dosyanın bu düzenleme oturumundan önceki hâli (base), son hâli (prev). */
+  const hist = useRef({ path: '', base: '', prev: '', at: 0 });
   /** Git dizinindeki (index) hali, satırlar; null = depoda değil / izlenmiyor. Kenar çubuğu işaretleri buna göre. */
   const gitBase = useRef(new Map<string, string[] | null>());
   const gutter = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
@@ -309,6 +312,7 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
     const vs = p && views.current.get(p);
     if (vs) ed.restoreViewState(vs);
     activeRef.current = p;
+    if (p && hist.current.path !== p) hist.current = { path: p, base: '', prev: ed.getValue(), at: 0 };
     setActive(p);
     report();
     renderDiff();
@@ -449,6 +453,11 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
       ed.onDidChangeModelContent(() => {
         const p = activeRef.current;
         if (!p) return;
+        // ponytail: her değişiklikte tam metin kopyası; çok büyük dosyada yavaşlarsa değişiklik olaylarından fark biriktir
+        const h = hist.current, now = Date.now();
+        if (now - h.at > 60_000) h.base = h.prev; // bir dakika sessizlik = yeni düzenleme oturumu
+        h.prev = ed.getValue();
+        h.at = now;
         if (bases.current.has(p)) { clearTimeout(redraw); redraw = setTimeout(renderDiff, 150); }
         clearTimeout(regutter);
         regutter = setTimeout(renderGutter, 250);
@@ -466,18 +475,47 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
       })),
       ed.onDidChangeCursorSelection(report),
       // Tab önerisi: satır sonunda (ya da sadece kapanış karakterlerinden önce) yazmaya ara verince istenir.
+      // Öneri yoksa ve dosyada yakın zamanda düzenleme yapıldıysa sonraki düzenleme tahmini (Monaco satır içi düzenleme görünümü).
       monaco.languages.registerInlineCompletionsProvider('*', {
-        async provideInlineCompletions(m, pos, _ctx, token) {
-          if (!cb.current.autocomplete || closePrompt.current || /\w/.test(m.getLineContent(pos.lineNumber).slice(pos.column - 1))) return { items: [] };
+        async provideInlineCompletions(m, pos, ctx, token) {
+          const none = { items: [] };
+          if (closePrompt.current) return none;
+          const h = hist.current;
+          const fim = ctx.includeInlineCompletions && cb.current.autocomplete && !/\w/.test(m.getLineContent(pos.lineNumber).slice(pos.column - 1));
+          const nes = ctx.includeInlineEdits && cb.current.nextEdit && h.path === activeRef.current && m === editor.current?.getModel()
+            && !!h.base && h.base !== h.prev && Date.now() - h.at < 60_000;
+          if (!fim && !nes) return none;
           await new Promise(r => setTimeout(r, 300));
-          if (token.isCancellationRequested) return { items: [] };
-          const last = Math.min(m.getLineCount(), pos.lineNumber + 40);
-          const prefix = m.getValueInRange(new monaco.Range(Math.max(1, pos.lineNumber - 100), 1, pos.lineNumber, pos.column)).slice(-6000);
-          const suffix = m.getValueInRange(new monaco.Range(pos.lineNumber, pos.column, last, m.getLineMaxColumn(last))).slice(0, 2000);
-          const res: { text: string; error?: string } = await window.sagentAPI.complete(prefix, suffix);
+          if (token.isCancellationRequested) return none;
+          if (fim) {
+            const last = Math.min(m.getLineCount(), pos.lineNumber + 40);
+            const prefix = m.getValueInRange(new monaco.Range(Math.max(1, pos.lineNumber - 100), 1, pos.lineNumber, pos.column)).slice(-6000);
+            const suffix = m.getValueInRange(new monaco.Range(pos.lineNumber, pos.column, last, m.getLineMaxColumn(last))).slice(0, 2000);
+            const res: { text: string; error?: string } = await window.sagentAPI.complete(prefix, suffix);
+            if (res.error && res.error !== warned.current) { warned.current = res.error; cb.current.onError(res.error); }
+            if (token.isCancellationRequested) return none;
+            if (res.text) return { items: [{ insertText: res.text, range: monaco.Range.fromPositions(pos) }] };
+          }
+          if (!nes) return none;
+          // Bölge: imleç satırı ±10; bağlam: ±30 satır. Model yalnızca bölgeyi yeniden yazar.
+          const n = m.getLineCount(), r0 = Math.max(1, pos.lineNumber - 10), r1 = Math.min(n, pos.lineNumber + 10);
+          const c0 = Math.max(1, r0 - 20), c1 = Math.min(n, r1 + 20);
+          const at = m.getOffsetAt(pos), start = m.getOffsetAt({ lineNumber: r0, column: 1 }), end = m.getOffsetAt({ lineNumber: r1, column: m.getLineMaxColumn(r1) });
+          const text = m.getValue(), region = text.slice(start, end);
+          const res: { text: string | null; error?: string } = await window.sagentAPI.predictEdit({
+            path: relPath(cb.current.root, h.path), language: m.getLanguageId(),
+            history: hunkText(h.base.split('\n'), text.split('\n')).slice(-3000),
+            before: m.getValueInRange(new monaco.Range(c0, 1, r0, 1)),
+            region: `${text.slice(start, at)}<|cursor|>${text.slice(at, end)}`,
+            after: m.getValueInRange(new monaco.Range(r1, m.getLineMaxColumn(r1), c1, m.getLineMaxColumn(c1))),
+          });
           if (res.error && res.error !== warned.current) { warned.current = res.error; cb.current.onError(res.error); }
-          if (token.isCancellationRequested || !res.text) return { items: [] };
-          return { items: [{ insertText: res.text, range: monaco.Range.fromPositions(pos) }] };
+          if (token.isCancellationRequested || res.text == null) return none;
+          const e = minimalEdit(region.trimEnd(), res.text.trimEnd());
+          // ponytail: büyük yeniden yazımlar atılır (model bölgeyi bozmuş olabilir); sınır ayar olursa Ayarlar'a taşı
+          if (!e || e.text.length > 1500 || e.end - e.start > 1500 || e.text.split('\n').length > 15) return none;
+          const range = monaco.Range.fromPositions(m.getPositionAt(start + e.start), m.getPositionAt(start + e.end));
+          return { items: [{ insertText: e.text, range, isInlineEdit: true }] };
         },
         disposeInlineCompletions() {},
       }),

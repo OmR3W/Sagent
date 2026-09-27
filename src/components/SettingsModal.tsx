@@ -339,6 +339,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
           </label>
         </div>
 
+        <div className="settings-checkbox-group">
+          <label>
+            <input
+              type="checkbox"
+              checked={settings.nextEdit ?? false}
+              onChange={(e) => onUpdate('nextEdit', e.target.checked)}
+            />
+            Sonraki düzenleme tahmini (son değişikliklerine bakıp imleç çevresinde düzenleme önerir; Tab ile uygula)
+          </label>
+          <span className="settings-hint">Her yazma arasında ajan modeline bir istek gider; yavaş yerel modelde kapalı tut.</span>
+        </div>
+
         <div className="settings-group">
           <label>Tamamlama modeli</label>
           <input

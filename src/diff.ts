@@ -33,3 +33,17 @@ export function diffLines(a: string[], b: string[], cap = 4_000_000): LineHunk[]
   if (cur) out.push(cur);
   return out;
 }
+
+/** old → next arasındaki tek parça değişiklik (ortak baş/son kırpılır); fark yoksa null. */
+export function minimalEdit(old: string, next: string): { start: number; end: number; text: string } | null {
+  if (old === next) return null;
+  let s = 0;
+  while (s < old.length && s < next.length && old[s] === next[s]) s++;
+  let e = 0;
+  while (e < old.length - s && e < next.length - s && old[old.length - 1 - e] === next[next.length - 1 - e]) e++;
+  return { start: s, end: old.length - e, text: next.slice(s, next.length - e) };
+}
+
+/** Bağlamsız kısa fark metni: son düzenlemeleri modele göstermek için. */
+export const hunkText = (a: string[], b: string[]) => diffLines(a, b)
+  .map(h => [`@@ line ${h.b0 + 1}`, ...a.slice(h.a0, h.a1).map(l => `-${l}`), ...b.slice(h.b0, h.b1).map(l => `+${l}`)].join('\n')).join('\n');

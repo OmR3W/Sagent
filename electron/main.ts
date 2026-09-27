@@ -7,7 +7,7 @@ import crypto from 'node:crypto'
 import { LMStudioClient } from '@lmstudio/sdk'
 import { DEFAULT_SETTINGS, type AgentEvent, type McpServerStatus, type Message, type PermissionDecision, type PermissionMode, type PermissionRequest, type SagentSettings } from '../src/types.ts'
 import { chat as llmChat, ollama, type LlmConfig } from './agent/llm.ts'
-import { cleanCompletion, COMMIT_SYSTEM, commitPrompt, COMPLETE_SYSTEM, EDIT_SYSTEM, editPrompt, FIM_STOP, fimPrompt, stripFence, type InlineEditRequest } from './agent/assist.ts'
+import { cleanCompletion, COMMIT_SYSTEM, commitPrompt, COMPLETE_SYSTEM, cleanNextEdit, EDIT_SYSTEM, editPrompt, FIM_STOP, fimPrompt, NEXT_EDIT_SYSTEM, nextEditPrompt, stripFence, type InlineEditRequest, type NextEditRequest } from './agent/assist.ts'
 import { compactNow, runAgent } from './agent/loop.ts'
 import { closeMcp, syncMcp } from './agent/mcp.ts'
 import { loadHooks, type Hook } from './agent/hooks.ts'
@@ -409,6 +409,25 @@ ipcMain.handle('inline-edit', async (_e, req: InlineEditRequest) => {
   }
 })
 ipcMain.on('inline-edit-stop', () => inlineEditing?.abort())
+
+/** Sonraki düzenleme tahmini: son düzenlemelere bakıp imleç çevresindeki bölgeyi yeniden yazar. */
+let predicting: AbortController | null = null
+ipcMain.handle('predict-edit', async (_e, req: NextEditRequest) => {
+  predicting?.abort()
+  if (!settings.nextEdit) return { text: null }
+  const ctl = predicting = new AbortController()
+  try {
+    const { llm } = await resolveLlm(() => {})
+    const r = await llmChat({ ...llm, temperature: 0.1, reasoningEffort: undefined }, {
+      system: NEXT_EDIT_SYSTEM, messages: [{ role: 'user', content: nextEditPrompt(req) }], tools: [], signal: ctl.signal, onDelta() {}, maxTokens: 600,
+    })
+    return { text: cleanNextEdit(r.text) }
+  } catch (err) {
+    return ctl.signal.aborted ? { text: null } : { text: null, error: describeError(err) }
+  } finally {
+    if (predicting === ctl) predicting = null
+  }
+})
 
 /** Git paneli: hazırlanan değişikliklerden (yoksa tümünden) commit mesajı. */
 ipcMain.handle('git-commit-message', async (_e, root: string) => {

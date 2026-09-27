@@ -1,6 +1,6 @@
 // Çalıştır: node electron/paths.check.ts
 import { dirName, ideLabel, joinPath, rankFiles, relPath } from '../src/paths.ts';
-import { diffLines } from '../src/diff.ts';
+import { diffLines, hunkText, minimalEdit } from '../src/diff.ts';
 import { applyTextEdits, parseGitStatus, replaceText, searchRegex } from '../src/text.ts';
 
 function eq(actual: unknown, expected: unknown, name: string) {
@@ -66,5 +66,10 @@ eq(st.files, [
 ], 'dosyalar, taşıma');
 eq(parseGitStatus('## No commits yet on master\0A  x\0').unborn, true, 'ilk commit öncesi');
 eq(parseGitStatus('## HEAD (no branch)\0').branch, 'HEAD (no branch)', 'ayrık HEAD');
+
+eq(minimalEdit('const foo = foo + 1;', 'const bar = bar + 1;'), { start: 6, end: 15, text: 'bar = bar' }, 'en küçük düzenleme');
+eq(minimalEdit('aa', 'aaa'), { start: 2, end: 2, text: 'a' }, 'tekrarlı ekleme');
+eq(minimalEdit('x', 'x'), null, 'değişiklik yok');
+eq(hunkText(['a', 'b', 'c'], ['a', 'B', 'c', 'd']), '@@ line 2\n-b\n+B\n@@ line 4\n+d', 'son düzenlemeler');
 
 console.log('paths: tamam');

@@ -221,6 +221,7 @@ Projeye birleştirilmemiş değişiklikler kaybolur.`)) await window.sagentAPI.w
               trackChanges={chat.projectRunning}
               autocomplete={settings.autocomplete ?? true}
               formatOnSave={settings.formatOnSave ?? false}
+              nextEdit={settings.nextEdit ?? false}
               breakpoints={debug.breakpoints}
               pausedAt={debug.pausedAt}
               onBreakpoints={debug.setBreakpoints}

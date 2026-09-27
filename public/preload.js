@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   listSkills: (root) => ipcRenderer.invoke('list-skills', root),
   complete: (prefix, suffix) => ipcRenderer.invoke('complete', prefix, suffix),
   inlineEdit: (req) => ipcRenderer.invoke('inline-edit', req),
+  predictEdit: (req) => ipcRenderer.invoke('predict-edit', req),
   inlineEditStop: () => ipcRenderer.send('inline-edit-stop'),
   watchRoot: (root) => ipcRenderer.invoke('watch-root', root),
   lspSync: (root, path, text) => ipcRenderer.send('lsp-sync', root, path, text),

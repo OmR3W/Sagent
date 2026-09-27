@@ -71,3 +71,23 @@ export function stripFence(s: string): string {
   if (f) t = f[1];
   return t.replace(/^<selection>\n?/, '').replace(/\n?<\/selection>$/, '');
 }
+
+export const NEXT_EDIT_SYSTEM = `You predict the developer's next edit inside an IDE. You are shown their recent edits as a diff and an excerpt of the current file.
+Rewrite ONLY the text between <|region_start|> and <|region_end|>, applying the edit the developer most likely makes next (e.g. finishing a rename, updating call sites, adding the matching change). <|cursor|> marks the cursor.
+Reply with the rewritten region only: no markers, no explanations, no markdown fences. If no edit is needed, reply with the region unchanged.`;
+
+export interface NextEditRequest { path: string; language: string; history: string; before: string; region: string; after: string }
+
+export const nextEditPrompt = (r: NextEditRequest) => `File: ${r.path} (${r.language})
+
+Recent edits:
+${r.history}
+
+Current file excerpt:
+${r.before}<|region_start|>
+${r.region}
+<|region_end|>${r.after}`;
+
+/** Tahmin çıktısından çit, işaret satırları ve imleç işaretini atar. */
+export const cleanNextEdit = (s: string) => stripFence(s)
+  .replace(/^[^\n]*<\|region_start\|>[^\n]*\n?/, '').replace(/\n?[^\n]*<\|region_end\|>[^\n]*$/, '').replaceAll('<|cursor|>', '');
