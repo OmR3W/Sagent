@@ -655,6 +655,7 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
       goal: goal && { ...goal, maxChecks: settings.goalMaxChecks || 10 },
       browser: browserAccess(!!settings.vision),
       memoryDir: settings.autoMemory === false ? undefined : await memoryDir(root),
+      repoMapTokens: settings.repoMapTokens ?? 1024,
     })
     return { messages: result, queued: queue } // eklenemeden kalanlar (durdurma vb.) giriş kutusuna döner
   } catch (err) {

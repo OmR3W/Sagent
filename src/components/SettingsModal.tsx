@@ -87,13 +87,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
     window.sagentAPI.getModelMaxContext(settings.apiModel).then(setModelMaxCtx).catch(() => setModelMaxCtx(0));
   }, [settings.apiProvider, settings.apiModel]);
 
-  const numberInput = (key: 'maxOutputTokens' | 'maxAgentTurns' | 'goalMaxChecks' | 'commandTimeoutSec' | 'lspWaitSec', fallback: number, min: number) => (
+  const numberInput = (key: 'maxOutputTokens' | 'maxAgentTurns' | 'goalMaxChecks' | 'commandTimeoutSec' | 'lspWaitSec' | 'repoMapTokens', fallback: number, min: number) => (
     <input
       type="number"
       min={min}
       className="settings-input"
       value={settings[key] ?? fallback}
-      onChange={(e) => onUpdate(key, Math.max(min, parseInt(e.target.value) || fallback))}
+      onChange={(e) => { const n = parseInt(e.target.value); onUpdate(key, Math.max(min, Number.isNaN(n) ? fallback : n)); }}
     />
   );
 
@@ -289,6 +289,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
           <label>/goal: hedef en fazla kaç kez denetlensin</label>
           {numberInput('goalMaxChecks', 10, 1)}
           <span className="settings-hint">Ajan durmak istediğinde hedef denetlenir (verilen komut ya da model); sağlanmadıysa gerekçesiyle devam eder, tur sayacı her denetimde sıfırlanır. Bu kadar denetimden sonra durur.</span>
+        </div>
+
+        <div className="settings-group">
+          <label>Repo haritası (token)</label>
+          {numberInput('repoMapTokens', 1024, 0)}
+          <span className="settings-hint">Sohbet başında dosyalar ve en çok kullanılan tanımları (fonksiyon, sınıf…) prompt'a eklenir; model projeyi daha az aramayla tanır. Bağlamın en fazla %5'i kullanılır. 0 = kapalı.</span>
         </div>
 
         <div className="settings-group">

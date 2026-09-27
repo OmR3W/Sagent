@@ -13,6 +13,7 @@ import { loadAgents, loadSkills, parseFrontmatter, skillList, skillPrompt } from
 import { cleanCompletion, cleanNextEdit, fimPrompt, stripFence } from './assist.ts';
 import { editPermission, hookToolName, interpret, loadHooks, matches, runHooks, settingsPath, type HookOutcome } from './hooks.ts';
 import { closeLsp, lspAccess, lspServers, lspStatus } from './lsp.ts';
+import { definitions, repoMap } from './repomap.ts';
 import { appendNote, instructionDocs, loadRules, memoryDir, memorySection, noteFile, patternList, scopedInstructions } from './memory.ts';
 
 // applyEdit
@@ -813,6 +814,61 @@ fs.rmSync(ap, { recursive: true });
   assert.ok(!lastTool(4).includes('# Instructions'), 'src/a.ts kuralları zaten yüklü');
   assert.ok(reqs[4].messages.some((m: any) => m.role === 'tool' && String(m.content).includes('TS KURALI')), 'sonraki isteklerde de görünür');
   assert.deepEqual(tr.filter(m => m.rules).map(m => m.rules!.files), [['.claude/rules/dil/ts.md', 'src/CLAUDE.md', 'src/ui/AGENTS.md']]);
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+// Repo haritası: dillere göre tanımlar, yerel olanlar puansız, başka dosyalarda anılanlar önce, bütçe.
+{
+  const names = (f: string, s: string) => definitions(f, s).map(d => `${d.line}:${d.name}${d.local ? '*' : ''}`);
+  assert.deepEqual(names('a.ts', [
+    'export async function load(a: string): Promise<void> {', 'const helper = (x: number) => x * 2;', 'export class Store<T> extends Base {',
+    '  async get(key: string): Promise<T> {', '  private cache(k: string) {', '  if (x) {', 'export interface Opts {', 'export const LIMIT = 5;',
+    'function inner() {', '  describe("x", () => {', 'export default function App() {',
+  ].join('\n')), ['1:load', '2:helper*', '3:Store', '4:get', '5:cache*', '7:Opts', '8:LIMIT', '9:inner*', '11:App']);
+  assert.equal(definitions('a.ts', 'export const add = (a: number, b: number) => a + b;')[0].text, 'export const add = (a: number, b: number) =>', 'gövdesiz imza');
+  assert.equal(definitions('a.ts', 'export interface Opts {')[0].text, 'export interface Opts');
+  assert.deepEqual(names('m.py', 'class Repo:\n    def save(self, x):\n    def _tmp(self):\nasync def main():\n        def deep():'), ['1:Repo', '2:save', '3:_tmp*', '4:main']);
+  assert.deepEqual(names('m.go', 'package x\nfunc (s *Server) Start(ctx context.Context) error {\ntype Server struct {\nfunc helper() {'), ['2:Start', '3:Server', '4:helper']);
+  assert.deepEqual(names('m.rs', 'pub struct Db {\nimpl Display for Db {\n    pub async fn query(&self) -> R {\nfn main() {'), ['1:Db', '2:Db', '3:query', '4:main']);
+  assert.deepEqual(names('M.java', 'public class Main {\n    public static void main(String[] args) {\n        return foo(x);\n    private int count() {'), ['1:Main', '2:main', '4:count']);
+  assert.deepEqual(names('m.c', 'struct node {\nstatic int parse(const char *s) {\nint proto(int x);\n    return x(1);\nenum class Color {'), ['1:node', '2:parse', '5:Color']);
+  assert.deepEqual(names('x.txt', 'function a() {'), [], 'bilinmeyen dil');
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'map-'));
+  assert.equal(await repoMap(tmp, 4000), '', 'kaynak yoksa boş');
+  fs.writeFileSync(path.join(tmp, 'core.ts'), 'export function parseConfig(s: string) {\n  return s;\n}\nconst localThing = () => 1;\n');
+  fs.writeFileSync(path.join(tmp, 'util.ts'), 'export function rarelyUsed() {\n}\n');
+  for (const f of ['a', 'b', 'c']) fs.writeFileSync(path.join(tmp, `${f}.ts`), `import { parseConfig } from './core';\nexport function use_${f}() { return parseConfig('x'); }\n`);
+  fs.writeFileSync(path.join(tmp, 'd.ts'), `import { rarelyUsed } from './util';\nrarelyUsed();\n`);
+  fs.writeFileSync(path.join(tmp, 'big.bin.ts'), Buffer.from([0, 1, 2, 3]));
+  const map = await repoMap(tmp, 4000);
+  const order = [...map.matchAll(/^(\S+\.ts)$/gm)].map(m => m[1]);
+  assert.deepEqual(order.slice(0, 2), ['core.ts', 'util.ts'], map);
+  assert.ok(map.includes('core.ts\n  1: export function parseConfig(s: string)\n  4: const localThing = () =>'), map);
+  assert.ok(!map.includes('big.bin.ts') && !map.includes('more source files'), 'ikili dosya atlanır, hepsi sığdı');
+  const small = await repoMap(tmp, 360);
+  assert.ok(small.includes('core.ts') && !small.includes('util.ts') && /\((\d+) more source files not shown/.test(small) && small.length <= 360, small);
+
+  // Uçtan uca: ayarla prompt'a girer, 0 ise girmez.
+  const sysOf = async (tokens: number) => {
+    let sys = '';
+    const srv = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', c => (body += c));
+      req.on('end', () => { sys = JSON.parse(body).messages[0].content; sse(res, { content: 'tamam' }); });
+    }).listen(0);
+    await new Promise(r => srv.once('listening', r));
+    await runAgent({
+      chat: newChat(tmp), llm: { kind: 'openai', url: `http://127.0.0.1:${(srv.address() as any).port}/v1/chat/completions`, model: 'fake', maxTokens: 512 },
+      ctx: 32_000, shell: 'bash', maxTurns: 2, timeoutSec: 10, transcript: [], userMessage: { role: 'user', content: 'selam' },
+      signal: sig, emit: () => {}, ask: async () => ({ allow: true }), getMode: () => 'default', setMode: () => {}, describeError: e => String(e), hooks: [], sessionId: 's',
+      repoMapTokens: tokens,
+    });
+    srv.close();
+    return sys;
+  };
+  assert.ok((await sysOf(1024)).includes('# Repository map\n') && (await sysOf(1024)).includes('export function parseConfig'));
+  assert.ok(!(await sysOf(0)).includes('# Repository map'));
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 

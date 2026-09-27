@@ -8,6 +8,7 @@ import { hookToolInput, hookToolName, runHooks, type Hook, type HookEvent } from
 import type { LspAccess } from './lsp.ts';
 import type { BrowserAccess } from './tools.ts';
 import { decide, toolDenied, type Check, type Rule } from './rules.ts';
+import { repoMap } from './repomap.ts';
 import { instructionDocs, loadRules, memorySection, scopedInstructions, type InstructionRule } from './memory.ts';
 import { callProblem, clipMiddle, isInside, resolvePath, runCommand, runTool, shellLabel, skillText, toolDefs, type ChatState, type PermAsk, type Shell, type ToolContext, type ToolResult } from './tools.ts';
 
@@ -300,6 +301,8 @@ export interface RunOptions {
   lsp?: LspAccess;
   /** Otomatik hafıza dizini (ayar kapalıysa yok): MEMORY.md sistem prompt'una girer, içine sormadan yazılır. */
   memoryDir?: string;
+  /** Repo haritası bütçesi (token, bağlamın en fazla %5'i); 0/yok = kapalı. */
+  repoMapTokens?: number;
   /** Gömülü tarayıcı; yoksa browser aracı sunulmaz. */
   browser?: BrowserAccess;
   /** Alt ajan olarak çalış: kendi talimatı ve araç kısıtı; UserPromptSubmit/Stop yerine SubagentStop. */
@@ -430,7 +433,12 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
     const startContext = start.context.length ? `# Session start context\n${start.context.join('\n\n')}` : '';
     chat.memoryDir = o.memoryDir;
     chat.rules = await loadRules(chat.root);
-    chat.env = [await environment(chat.root, o.shell, o.memoryDir, chat.rules), skillList(chat.skills), startContext].filter(Boolean).join('\n\n');
+    let map = '';
+    if (o.repoMapTokens) {
+      emit({ type: 'status', text: 'Repo haritası hazırlanıyor…' });
+      map = await repoMap(chat.root, Math.min(o.repoMapTokens, o.ctx * 0.05) * 3.5).catch(() => '');
+    }
+    chat.env = [await environment(chat.root, o.shell, o.memoryDir, chat.rules), map, skillList(chat.skills), startContext].filter(Boolean).join('\n\n');
   }
   publish();
 

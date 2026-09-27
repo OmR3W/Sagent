@@ -28,6 +28,8 @@ export interface SagentSettings {
   maxAgentTurns?: number;
   /** /goal: hedef en fazla kaç kez denetlenip sürdürülür. */
   goalMaxChecks?: number;
+  /** Sohbet başında prompt'a giren repo haritasının token bütçesi; 0 = kapalı. */
+  repoMapTokens?: number;
   commandTimeoutSec?: number;
   permissionMode?: PermissionMode;
   /** Ajanın komut kabuğu. 'auto' = Git Bash varsa o, yoksa PowerShell. */
@@ -92,6 +94,7 @@ export const DEFAULT_SETTINGS: SagentSettings = {
   unloadOtherModels: true,
   maxAgentTurns: 50,
   goalMaxChecks: 10,
+  repoMapTokens: 1024,
   commandTimeoutSec: 120,
   permissionMode: 'default',
   shell: 'auto',
