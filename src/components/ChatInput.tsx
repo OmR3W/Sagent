@@ -149,6 +149,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     if (e.key === 'Tab' && e.shiftKey) { e.preventDefault(); onCycleMode(); return; }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
+      setSlashQuery(null); // tam yazılmış komut: menü giriş kutusu boşalınca açık kalmasın
+      closeAtMenu();
       onSend(); // çalışırken sıraya girer
     }
   };
