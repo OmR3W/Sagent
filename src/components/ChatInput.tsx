@@ -1,6 +1,7 @@
 import React, { useRef, useState, useMemo, useEffect } from 'react';
 import type { IdeContext, Message, PermissionMode } from '../types';
-import { MODES, type Usage } from '../hooks/useChat';
+import { MODES, type Btw, type Usage } from '../hooks/useChat';
+import { Markdown } from './MessageBubble';
 import { baseName, dirName, ideLabel, joinPath, rankFiles, samePath } from '../paths';
 
 interface ChatInputProps {
@@ -24,19 +25,22 @@ interface ChatInputProps {
   usage: Usage | null;
   /** Ajan çalışırken yazılıp sıraya giren mesajlar. */
   queued: Message[];
+  btw: Btw | null;
+  onCloseBtw: () => void;
 }
 
 interface Command { name: string; description: string; hint?: string }
 const BUILTIN: Command[] = [
   { name: 'clear', description: 'Sohbeti temizle' },
   { name: 'compact', description: 'Konuşmayı özetle', hint: '[odak]' },
+  { name: 'btw', description: 'Yan soru: konuşmaya eklenmez, araç kullanmaz; ajan çalışırken de sorulur', hint: '<soru>' },
   { name: 'permissions', description: 'İzin kurallarını düzenle (izin ver / sor / engelle)' },
 ];
 
 export const ChatInput: React.FC<ChatInputProps> = ({
   input, onInputChange, onSend, onStop, running, isConnected,
   contextFiles, onToggleContextFile, attachedImage, onImageAttach,
-  root, ide, onDismissIde, mode, onModeChange, onCycleMode, usage, queued,
+  root, ide, onDismissIde, mode, onModeChange, onCycleMode, usage, queued, btw, onCloseBtw,
 }) => {
   const [projectFiles, setProjectFiles] = useState<string[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -50,14 +54,16 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
   const [skills, setSkills] = useState<Command[]>([]);
 
-  // Esc: çalışan ajanı her yerden durdur (menüler kendi Esc'lerini preventDefault ile yutar)
+  // Esc: önce açık /btw yanıtını kapatır, yoksa çalışan ajanı her yerden durdurur (menüler kendi Esc'lerini preventDefault ile yutar)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && running && !e.defaultPrevented) onStop();
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (btw) onCloseBtw();
+      else if (running) onStop();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [running, onStop]);
+  }, [running, onStop, btw, onCloseBtw]);
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -215,6 +221,21 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 /{c.name} <span className="chat-mention-dir">{c.hint ? `${c.hint} · ` : ''}{c.description}</span>
               </div>
             ))}
+          </div>
+        )}
+
+        {btw && (
+          <div className="chat-btw">
+            <div className="chat-btw-head">
+              <span className="chat-btw-q" title={btw.question}>/btw {btw.question}</span>
+              <button onClick={onCloseBtw} title="Kapat (Esc)">✕</button>
+            </div>
+            <div className="chat-btw-body">
+              {btw.error ? <span className="chat-btw-error">{btw.error}</span>
+                : btw.text ? <Markdown>{btw.text}</Markdown>
+                : <span className="status-line"><span className="status-spinner">✻</span> Yanıtlanıyor…</span>}
+            </div>
+            {btw.done && !btw.error && <div className="chat-btw-foot">Konuşmaya eklenmedi · Esc ile kapat</div>}
           </div>
         )}
 

@@ -10,6 +10,8 @@ export const MODES: { value: PermissionMode; label: string; hint: string }[] = [
 
 export interface Usage { promptTokens?: number; cachedTokens?: number; contextTokens: number; ttftMs?: number }
 export interface Notice { kind: 'error' | 'info'; text: string }
+/** /btw: konuşmaya eklenmeyen, araçsız yan soru. */
+export interface Btw { id: string; question: string; text: string; done: boolean; error?: string }
 
 interface Options {
   currentPath: string | null;
@@ -40,9 +42,10 @@ interface View {
   queued: Message[];
   /** Varsa sohbet projenin ayrı bir kopyasında (git worktree) çalışır. */
   worktree?: Worktree;
+  btw: Btw | null;
 }
 const blank = (messages: Message[] = [], worktree?: Worktree): View =>
-  ({ messages, running: false, streaming: EMPTY, status: '', asks: [], notice: null, usage: null, queued: [], worktree });
+  ({ messages, running: false, streaming: EMPTY, status: '', asks: [], notice: null, usage: null, queued: [], worktree, btw: null });
 
 export function useChat({ currentPath, contextFiles, clearContextFiles, mode, onModeChange, saveSession, getIdeContext, openPermissions }: Options) {
   const [input, setInput] = useState('');
@@ -84,6 +87,7 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
           break;
         // Token sayısını bildirmeyen sunucuda son bilinen doluluk kalır; önbellek sayısı yalnız bu isteğe aittir.
         case 'usage': patch(id, v => ({ usage: { contextTokens: ev.contextTokens, ttftMs: ev.ttftMs, cachedTokens: ev.cachedTokens, promptTokens: ev.promptTokens ?? v.usage?.promptTokens } })); break;
+        case 'btw': patch(id, v => (v.btw && !v.btw.done ? { btw: { ...v.btw, text: ev.text } } : {})); break;
         case 'error': patch(id, () => ({ notice: { kind: 'error', text: ev.message } })); break;
         case 'info': patch(id, () => ({ notice: { kind: 'info', text: ev.message } })); break;
       }
@@ -98,6 +102,7 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
   const loadChat = (id: string | null, msgs: Message[], worktree?: Worktree) => {
     const prev = chatIdRef.current, old = get(prev);
     if (!old.running) {
+      if (old.btw && !old.btw.done) window.sagentAPI.agentBtwStop(prev);
       views.current.delete(prev);
       if (old.worktree && !old.messages.length && prev !== id) window.sagentAPI.worktreeRemove(old.worktree); // hiç kullanılmadı
     }
@@ -161,10 +166,29 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     }
   };
 
+  /** Yanıt konuşmaya eklenmez; ajan çalışırken de sorulabilir. */
+  const askBtw = async (question: string) => {
+    const id = chatIdRef.current, v = get(id);
+    const project = v.worktree?.project ?? currentPath;
+    if (!question) { setNotice({ kind: 'info', text: 'Kullanım: /btw <soru> — konuşmaya eklenmeden ve araç kullanılmadan yanıtlanır.' }); return; }
+    if (!project) { setNotice({ kind: 'error', text: 'Önce soldan bir proje klasörü seç.' }); return; }
+    const btw: Btw = { id: crypto.randomUUID(), question, text: '', done: false };
+    patch(id, () => ({ btw }));
+    const res = await window.sagentAPI.agentBtw({ chatId: id, root: v.worktree?.path ?? project, project, messages: v.messages, question });
+    patch(id, cur => (cur.btw?.id === btw.id ? { btw: { ...cur.btw, text: res.text ?? cur.btw.text, error: res.error, done: true } } : {}));
+  };
+
+  const closeBtw = () => {
+    const id = chatIdRef.current;
+    if (get(id).btw?.done === false) window.sagentAPI.agentBtwStop(id);
+    patch(id, () => ({ btw: null }));
+  };
+
   const send = async () => {
     const text = input.trim();
     if (!text && !attachedImage) return;
     if (text === '/permissions') { setInput(''); openPermissions(); return; }
+    if (text === '/btw' || text.startsWith('/btw ')) { setInput(''); askBtw(text.slice(4).trim()); return; }
     const id = chatIdRef.current, v = get(id);
     if (v.running && /^\/[\w:-]+(\s|$)/.test(text)) { setNotice({ kind: 'info', text: 'Komutlar ajan çalışırken kullanılamaz; bitmesini bekle ya da durdur.' }); return; }
     if (text === '/clear') { setInput(''); loadChat(null, []); return; }
@@ -251,7 +275,7 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
   return {
     chatId, input, setInput, attachedImage, setAttachedImage, setNotice, busy,
     messages: view.messages, running: view.running, streaming: view.streaming, status: view.status, permission: view.asks[0] ?? null,
-    notice: view.notice, usage: view.usage, queued: view.queued, worktree: view.worktree,
+    notice: view.notice, usage: view.usage, queued: view.queued, worktree: view.worktree, btw: view.btw, closeBtw,
     /** Proje klasöründe (worktree dışında) çalışan ajan var mı: editör dosya değişikliklerini izlesin. */
     projectRunning: [...views.current.values()].some(v => v.running && !v.worktree),
     send, stop, respond, rewind, cycleMode, loadChat, discard, newWorktreeChat, mergeWorktree, removeWorktree,

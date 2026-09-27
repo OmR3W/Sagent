@@ -8,7 +8,7 @@ import { LMStudioClient } from '@lmstudio/sdk'
 import { DEFAULT_SETTINGS, type AgentEvent, type McpServerStatus, type Message, type PermissionDecision, type PermissionMode, type PermissionRequest, type SagentSettings } from '../src/types.ts'
 import { chat as llmChat, ollama, roleModel, type LlmConfig } from './agent/llm.ts'
 import { cleanCompletion, COMMIT_SYSTEM, commitPrompt, COMPLETE_SYSTEM, cleanNextEdit, EDIT_SYSTEM, editPrompt, FIM_STOP, fimPrompt, NEXT_EDIT_SYSTEM, nextEditPrompt, stripFence, type InlineEditRequest, type NextEditRequest } from './agent/assist.ts'
-import { compactNow, runAgent } from './agent/loop.ts'
+import { compactNow, runAgent, sideQuestion } from './agent/loop.ts'
 import { closeMcp, syncMcp } from './agent/mcp.ts'
 import { editPermission, loadHooks, settingsPath as claudeSettings, type Hook, type SettingsScope } from './agent/hooks.ts'
 import { parseRules, type Rule } from './agent/rules.ts'
@@ -638,6 +638,37 @@ ipcMain.handle('agent-compact', async (_e, chatId: string, root: string, message
     endRun(chatId, run)
   }
 })
+
+/** /btw yan soruları: sohbet başına bir tane, ana ajandan bağımsız (onu durdurmaz). */
+const btws = new Map<string, AbortController>()
+
+ipcMain.handle('agent-btw', async (e, { chatId, root, project = root, messages, question }: { chatId: string; root: string; project?: string; messages: Message[]; question: string }) => {
+  btws.get(chatId)?.abort()
+  const controller = new AbortController()
+  btws.set(chatId, controller)
+  const sender = e.sender
+  try {
+    const { llm } = await resolveLlm(() => {})
+    const text = await sideQuestion({
+      chat: getChat(chatId, root), llm,
+      shell: resolveShell(settings.shell),
+      timeoutSec: settings.commandTimeoutSec || 120,
+      lsp: settings.lsp !== false,
+      compact: settings.promptProfile === 'compact',
+      rules: (await loadHooks(project)).rules, // araç listesini yalnız deny kuralları daraltır; onay gerekmez
+      mode: settings.permissionMode ?? 'default',
+      transcript: messages, question, signal: controller.signal,
+      onText: text => { if (!sender.isDestroyed()) sender.send('agent-event', chatId, { type: 'btw', text } satisfies AgentEvent) },
+    })
+    return { text }
+  } catch (err) {
+    return controller.signal.aborted ? {} : { error: describeError(err) }
+  } finally {
+    if (btws.get(chatId) === controller) btws.delete(chatId)
+  }
+})
+
+ipcMain.on('agent-btw-stop', (_e, chatId: string) => btws.get(chatId)?.abort())
 
 // ---------- MCP ----------
 

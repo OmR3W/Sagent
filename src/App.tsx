@@ -293,6 +293,8 @@ Projeye birleştirilmemiş değişiklikler kaybolur.`)) await window.sagentAPI.w
             onCycleMode={chat.cycleMode}
             queued={chat.queued}
             usage={chat.usage}
+            btw={chat.btw}
+            onCloseBtw={chat.closeBtw}
           />
         </div>
       </div>

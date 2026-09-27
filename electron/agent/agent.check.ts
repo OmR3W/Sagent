@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import http from 'node:http';
 import { decide, parseRules, toolDenied } from './rules.ts';
-import { alwaysRule, autoAllowed, cutIndex, modelView, runAgent, type RunOptions } from './loop.ts';
+import { alwaysRule, autoAllowed, cutIndex, modelView, runAgent, sideQuestion, type RunOptions } from './loop.ts';
 import { loadAgents, loadSkills, parseFrontmatter, skillList, skillPrompt } from './skills.ts';
 import { cleanCompletion, cleanNextEdit, fimPrompt, stripFence } from './assist.ts';
 import { editPermission, hookToolName, interpret, loadHooks, matches, runHooks, settingsPath, type HookOutcome } from './hooks.ts';
@@ -472,6 +472,9 @@ fs.rmSync(ap, { recursive: true });
         if (last.content.startsWith('Error: The arguments were not valid JSON')) return chunks(res, [{ tool_calls: [{ index: 0, id: 'good', function: { name: 'glob', arguments: '{"pattern":"*.md"}' } }] }]);
         return chunks(res, [{ content: 'tamam' }]);
       }
+      if (last.content.includes('[Side question (/btw)')) {
+        return chunks(res, last.content.startsWith('araç') && j.tools?.length ? [{ tool_calls: [{ index: 0, id: 'b1', function: { name: 'glob', arguments: '{"pattern":"*"}' } }] }] : pieces('yan yanıt'));
+      }
       if (first === 'prefix') { // ilk parça 120 ms sonra, bitiş 250 ms daha sonra; usage önbellek sayısıyla
         const n = msgs.filter(m => m.role === 'tool').length;
         const d = n === 0 ? { tool_calls: [{ index: 0, id: 'p0', function: { name: 'glob', arguments: '{"pattern":"*.md"}' } }] }
@@ -547,7 +550,8 @@ fs.rmSync(ap, { recursive: true });
   // hesabı kullanabilsin). İlk token süresi ilk parçaya kadar ölçülür; önbellek sayısı sağlayıcıdan geçer.
   lreqs.length = 0;
   events.length = 0;
-  out = await run2('prefix', {}, { maxTurns: 4 });
+  const pchat = newChat(lp2);
+  out = await run2('prefix', {}, { maxTurns: 4, chat: pchat });
   assert.equal(out.at(-1)!.content, 'bitti');
   assert.equal(lreqs.length, 3);
   for (let i = 1; i < lreqs.length; i++) {
@@ -557,6 +561,31 @@ fs.rmSync(ap, { recursive: true });
   const us = events.filter((e): e is Extract<AgentEvent, { type: 'usage' }> => e.type === 'usage');
   assert.deepEqual(us.map(u => [u.promptTokens, u.cachedTokens]), [[100, 0], [100, 80], [100, 160]]);
   assert.ok(us.every(u => u.ttftMs >= 100 && u.ttftMs < 300), `ilk token süresi ilk parçaya kadar: ${us.map(u => u.ttftMs)}`);
+
+  // /btw: ajanın son isteğiyle aynı sistem + araçlar + mesaj öneki, sonuna soru; konuşma değişmez.
+  const agentLast = lreqs.at(-1);
+  lreqs.length = 0;
+  const btwText: string[] = [];
+  const side = (transcript: Message[], question: string) => sideQuestion({
+    chat: pchat, llm: { kind: 'openai', url: `${base}/v1/chat/completions`, model: 'fake', maxTokens: 512, temperature: 0.3 },
+    shell: 'bash', timeoutSec: 10, lsp: false, mode: 'default', transcript, question, signal: sig, onText: t => btwText.push(t),
+  });
+  const before = JSON.stringify(out);
+  assert.equal(await side(out, 'neden?'), 'yan yanıt');
+  assert.equal(JSON.stringify(out), before, 'konuşma değişmez');
+  const [b] = lreqs.splice(0);
+  assert.deepEqual(b.tools, agentLast.tools, 'aynı araçlar');
+  assert.deepEqual(b.messages.slice(0, agentLast.messages.length), agentLast.messages, 'ajanın son isteğinin devamı');
+  assert.match(b.messages.at(-1).content, /^neden\?\n\n\[Side question \(\/btw\)/);
+  assert.deepEqual(btwText, ['yan y', 'yan yanıt'], 'metin birikerek akar');
+  // Ajan araç çalıştırırken: sonucu olmayan çağrıya yer tutucu; model araç isterse araçsız bir kez daha.
+  btwText.length = 0;
+  const running: Message[] = [...out, { role: 'assistant', content: '', toolCalls: [{ id: 'x1', name: 'glob', args: { pattern: '*' } }] }];
+  assert.equal(await side(running, 'araç kullan'), 'yan yanıt');
+  const [t1, t2] = lreqs.splice(0);
+  assert.deepEqual([t1.messages.at(-2).role, t1.messages.at(-2).content], ['tool', '[still running]']);
+  assert.ok(t1.tools.length && !t2.tools?.length, 'araç isteyince araçsız tekrar');
+  assert.deepEqual(btwText, ['yan y', 'yan yanıt']);
   srv2.close();
   fs.rmSync(lp2, { recursive: true });
 }

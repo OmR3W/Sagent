@@ -9,6 +9,8 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   agentPermission: (id, decision) => ipcRenderer.send('agent-permission', id, decision),
   agentRewind: (chatId, messageId) => ipcRenderer.invoke('agent-rewind', chatId, messageId),
   agentCompact: (chatId, root, messages, focus) => ipcRenderer.invoke('agent-compact', chatId, root, messages, focus),
+  agentBtw: (payload) => ipcRenderer.invoke('agent-btw', payload),
+  agentBtwStop: (chatId) => ipcRenderer.send('agent-btw-stop', chatId),
   worktreeAdd: (project, name) => ipcRenderer.invoke('worktree-add', project, name),
   worktreeMerge: (wt, message) => ipcRenderer.invoke('worktree-merge', wt, message),
   worktreeRemove: (wt) => ipcRenderer.invoke('worktree-remove', wt),

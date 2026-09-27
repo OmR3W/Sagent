@@ -189,6 +189,8 @@ export type AgentEvent =
   | { type: 'status'; text: string }
   | { type: 'permission'; request: PermissionRequest }
   | { type: 'usage'; promptTokens?: number; cachedTokens?: number; contextTokens: number; ttftMs: number }
+  /** /btw yanıtının şu ana kadarki metni. */
+  | { type: 'btw'; text: string }
   | { type: 'error'; message: string }
   | { type: 'info'; message: string }
   | { type: 'mode'; mode: PermissionMode };

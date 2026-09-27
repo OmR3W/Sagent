@@ -285,6 +285,53 @@ export interface RunOptions {
   roleLlm?: (role: 'subagent' | 'summary', model?: string) => Promise<Model | undefined>;
 }
 
+type Setup = Pick<RunOptions, 'chat' | 'shell' | 'timeoutSec' | 'compact' | 'rules' | 'agent'> & { lsp: boolean; mode: PermissionMode; env: string };
+
+/** Turun sistem talimatı ve araçları. /btw de bunu kullanır: önek ana ajanınkiyle aynı kalır, sunucu önbelleği paylaşılır. */
+function turnSetup(o: Setup): { system: string; tools: ToolDef[] } {
+  const a = o.agent, chat = o.chat;
+  let tools: ToolDef[] = toolDefs(o.shell, a?.readOnly ? 'plan' : o.mode, o.timeoutSec, !!chat.skills?.some(s => s.model), o.lsp, a ? undefined : chat.agents);
+  if (o.compact) tools = tools.filter(t => COMPACT_TOOLS.has(t.name) || t.name.startsWith('mcp__'));
+  if (a) tools = tools.filter(t => t.name !== 'exit_plan_mode' && (!a.tools || a.tools.some(n => n === t.name || n === hookToolName(t.name))));
+  if (o.rules?.length) tools = tools.filter(t => !toolDenied(o.rules!, [t.name, hookToolName(t.name), ...(t.name === 'write_file' ? ['Edit'] : [])]));
+  const base = o.compact ? COMPACT_PROMPT : BASE_PROMPT;
+  const system = a
+    ? `${base}\n\n${SUBAGENT_PROMPT}${a.prompt ? `\n\n${a.prompt}` : ''}\n\n${o.env}`
+    : `${base}\n\n${o.env}${o.mode === 'plan' ? `\n\n${PLAN_PROMPT}` : ''}`;
+  return { system, tools };
+}
+
+const BTW_NOTE = '[Side question (/btw) from the user. Answer briefly in plain text from what this conversation already shows. Do not call tools. Your answer is not added to the conversation.]';
+
+export type SideOptions = Omit<Setup, 'env' | 'agent'> & { llm: LlmConfig; transcript: Message[]; question: string; signal: AbortSignal; /** Şu ana kadarki yanıt metni (yeniden denemede baştan). */
+  onText: (text: string) => void };
+
+/**
+ * /btw: konuşmayı görür ama araç çalıştırmaz ve konuşmaya eklenmez. Ana ajanın önekiyle (sistem + araçlar + mesajlar)
+ * istenir; ajan çalışırken bile sunucu önceki hesabı kullanır.
+ */
+// ponytail: bağlam sığdırma yok; konuşma sınırdaysa sunucu reddedebilir (önce /compact).
+export async function sideQuestion(o: SideOptions): Promise<string> {
+  // Bu oturumda henüz çalışmamış sohbet: SessionStart hook'u ajanın ilk turuna kalır, burada yalnız ortam bilgisi.
+  const env = o.chat.env ?? await environment(o.chat.root, o.shell);
+  const { system, tools } = turnSetup({ ...o, env });
+  const view = modelView(o.transcript);
+  // Ajan araç çalıştırırken sorulduysa son çağrıların sonucu henüz yok; sağlayıcılar sonuçsuz çağrıyı reddeder.
+  const last = view.findLastIndex(m => m.role === 'assistant');
+  for (const c of view[last]?.toolCalls ?? []) {
+    if (!view.some(m => m.role === 'tool' && m.toolCallId === c.id)) view.push({ role: 'tool', toolCallId: c.id, name: c.name, content: '[still running]' });
+  }
+  const messages: Message[] = [...view, { role: 'user', content: `${o.question}\n\n${BTW_NOTE}` }];
+  const ask = (t: ToolDef[]) => {
+    let text = '';
+    return llmChat(o.llm, { system, messages, tools: t, signal: o.signal, onDelta: d => { if (d.text) o.onText(text += d.text); } });
+  };
+  let res = await ask(tools);
+  if (!res.text.trim() && res.toolCalls.length) res = await ask([]); // talimata rağmen araç istedi: araçsız bir kez daha
+  if (!res.text.trim()) throw new Error('Yanıt boş döndü.');
+  return res.text.trim();
+}
+
 /** agent aracı: aynı model, izinler ve geri alma noktalarıyla ama boş bir konuşmayla çalışır; sadece son raporu döner. */
 // ponytail: alt ajanlar aynı klasörde çalışır (worktree izolasyonu yok); paralel olanlar aynı dosyayı düzenlerse çakışabilir.
 async function runSubagent(o: RunOptions, type: string, prompt: string, description: string): Promise<ToolResult> {
@@ -426,15 +473,7 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
         break;
       }
       const mode = o.getMode();
-      const a = o.agent;
-      let tools: ToolDef[] = toolDefs(o.shell, a?.readOnly ? 'plan' : mode, o.timeoutSec, !!chat.skills?.some(s => s.model), !!o.lsp, a ? undefined : chat.agents);
-      if (o.compact) tools = tools.filter(t => COMPACT_TOOLS.has(t.name) || t.name.startsWith('mcp__'));
-      if (a) tools = tools.filter(t => t.name !== 'exit_plan_mode' && (!a.tools || a.tools.some(n => n === t.name || n === hookToolName(t.name))));
-      if (o.rules?.length) tools = tools.filter(t => !toolDenied(o.rules!, [t.name, hookToolName(t.name), ...(t.name === 'write_file' ? ['Edit'] : [])]));
-      const base = o.compact ? COMPACT_PROMPT : BASE_PROMPT;
-      const system = a
-        ? `${base}\n\n${SUBAGENT_PROMPT}${a.prompt ? `\n\n${a.prompt}` : ''}\n\n${chat.env}`
-        : `${base}\n\n${chat.env}${mode === 'plan' ? `\n\n${PLAN_PROMPT}` : ''}`;
+      const { system, tools } = turnSetup({ ...o, lsp: !!o.lsp, mode, env: chat.env! });
       const fixedChars = system.length + JSON.stringify(tools).length;
       await fitContext(transcript, chat, { llm: o.llm, ctx: o.ctx, fixedChars, signal, status: text => emit({ type: 'status', text }), summary: summaryModel });
       const view = modelView(transcript);

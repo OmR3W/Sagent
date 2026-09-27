@@ -796,6 +796,15 @@ kbd { font-family: var(--font-mono); font-size: 11px; padding: 2px 6px; border-r
 }
 .permission-feedback:focus { border-color: var(--accent-border); }
 
+.chat-btw { margin: 0 0 8px; border: 1px solid var(--accent-border); background: var(--accent-bg); border-radius: 8px; font-size: 13px; }
+.chat-btw-head { display: flex; gap: 8px; align-items: center; padding: 6px 10px; color: var(--text-secondary); font-family: var(--font-mono); font-size: 12px; }
+.chat-btw-q { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-btw-head button { background: none; border: none; color: var(--text-secondary); cursor: pointer; }
+.chat-btw-body { padding: 0 12px 8px; max-height: 40vh; overflow: auto; }
+.chat-btw-body > :first-child { margin-top: 0; }
+.chat-btw-body > :last-child { margin-bottom: 0; }
+.chat-btw-error { color: var(--danger); white-space: pre-wrap; }
+.chat-btw-foot { padding: 0 12px 6px; font-size: 11px; color: var(--text-secondary); }
 .chat-queued { padding: 2px 10px; font-size: 12px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .status-line { font-family: var(--font-mono); font-size: 12.5px; color: var(--accent); }
 .status-spinner { display: inline-block; animation: blink 1.2s infinite; }
