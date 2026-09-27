@@ -10,8 +10,8 @@ import { chat as llmChat, ollama, type LlmConfig } from './agent/llm.ts'
 import { cleanCompletion, COMMIT_SYSTEM, commitPrompt, COMPLETE_SYSTEM, cleanNextEdit, EDIT_SYSTEM, editPrompt, FIM_STOP, fimPrompt, NEXT_EDIT_SYSTEM, nextEditPrompt, stripFence, type InlineEditRequest, type NextEditRequest } from './agent/assist.ts'
 import { compactNow, runAgent } from './agent/loop.ts'
 import { closeMcp, syncMcp } from './agent/mcp.ts'
-import { loadHooks, type Hook } from './agent/hooks.ts'
-import type { Rule } from './agent/rules.ts'
+import { editPermission, loadHooks, settingsPath as claudeSettings, type Hook, type SettingsScope } from './agent/hooks.ts'
+import { parseRules, type Rule } from './agent/rules.ts'
 import { closeLsp, closeLspDocs, lspAccess, lspRequest, lspServers, lspStatus, lspSync, setApplyEditListener, setDiagnosticsListener } from './agent/lsp.ts'
 import { loadSkills } from './agent/skills.ts'
 import { decode, encode, isBinary, isInside, killAllBackground, newChat, resolveShell, rewind, toPosix, type ChatState } from './agent/tools.ts'
@@ -477,6 +477,56 @@ async function approvedSettings(root: string, ask: (req: PermissionRequest) => P
   return { hooks: hooks.filter(h => h.scope === 'user'), rules: rules.filter(r => r.scope === 'user' || r.kind !== 'allow') }
 }
 
+/**
+ * Kullanıcının kendi eklediği/sildiği kural. Proje allow kuralları onay anahtarına girdiği için önceki içerik onaylıysa
+ * (ya da onaylanacak bir şey yoksa) yeni anahtar da onaylı sayılır; onaylanmamış proje hook'ları böyle aklanmaz.
+ */
+async function editRule(project: string, scope: SettingsScope, kind: Rule['kind'], text: string, add: boolean) {
+  const before = (await loadHooks(project)).projectKey
+  const trusted = !before || (settings.hooksApproved ?? []).includes(before)
+  const file = claudeSettings(scope, project)
+  const created = !fsSync.existsSync(file)
+  await editPermission(file, kind, text, add)
+  if (created && scope === 'local') { // Claude Code gibi: kişisel ayar dosyası depoya girmesin
+    const r = await git(project, ['check-ignore', '-v', '-n', '.claude/settings.local.json']) // "::" = eşleşen kalıp yok
+    const exclude = r.out.startsWith('::') && (await git(project, ['rev-parse', '--path-format=absolute', '--git-path', 'info/exclude'])).out.trim()
+    if (exclude) await fs.mkdir(path.dirname(exclude), { recursive: true }).then(() => fs.appendFile(exclude, '\n.claude/settings.local.json\n'))
+  }
+  const after = (await loadHooks(project)).projectKey
+  if (trusted && after && !(settings.hooksApproved ?? []).includes(after)) {
+    settings.hooksApproved = [...(settings.hooksApproved ?? []), after]
+    saveSettings()
+  }
+}
+
+/** Ayarlar → İzin kuralları: üç dosyadaki kurallar (proje yoksa sadece kullanıcınınki). */
+ipcMain.handle('permissions-get', async (_e, root: string | null) => {
+  const scopes: SettingsScope[] = root ? ['local', 'project', 'user'] : ['user']
+  return Promise.all(scopes.map(async scope => {
+    const file = claudeSettings(scope, root ?? '')
+    const text = await fs.readFile(file, 'utf8').catch(() => '{}')
+    try {
+      const p = JSON.parse(text)?.permissions ?? {}
+      const list = (k: Rule['kind']) => Array.isArray(p[k]) ? p[k].filter((t: unknown) => typeof t === 'string') : []
+      return { scope, file, allow: list('allow'), ask: list('ask'), deny: list('deny') }
+    } catch (err) {
+      return { scope, file, allow: [], ask: [], deny: [], error: describeError(err) }
+    }
+  }))
+})
+
+ipcMain.handle('permissions-edit', async (_e, root: string | null, scope: SettingsScope, kind: Rule['kind'], text: string, add: boolean) => {
+  const t = text.trim()
+  if (add && !parseRules({ [kind]: [t] }, 'user').length) return { error: `Geçersiz kural: ${t} (örn. Bash(npm run test:*), Read(./.env), WebFetch(domain:github.com))` }
+  if (scope !== 'user' && !root) return { error: 'Önce bir proje aç.' }
+  try {
+    await editRule(root ?? '', scope, kind, t, add)
+    return { ok: true }
+  } catch (err) {
+    return { error: describeError(err) }
+  }
+})
+
 /** root: sohbetin çalıştığı klasör (worktree olabilir); project: açık proje (MCP ve hook onayı onun adına). */
 ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, userMessage }: { chatId: string; root: string; project?: string; messages: Message[]; userMessage: Message }) => {
   const run = startRun(chatId)
@@ -517,6 +567,7 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
       describeError,
       hooks,
       rules,
+      allowRule: rule => editRule(project, 'local', 'allow', rule, true),
       sessionId: chatId,
       lsp: settings.lsp === false ? undefined : lspAccess(root, lspServers(settings.lspServers).servers, (settings.lspWaitSec || 10) * 1000),
       drain: () => queue.splice(0),

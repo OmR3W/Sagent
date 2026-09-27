@@ -58,6 +58,8 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   setSetting: (key, value) => ipcRenderer.invoke('set-setting', key, value),
   getSettings: () => ipcRenderer.invoke('get-settings'),
   mcpStatus: (root) => ipcRenderer.invoke('mcp-status', root),
+  permissionsGet: (root) => ipcRenderer.invoke('permissions-get', root),
+  permissionsEdit: (root, scope, kind, text, add) => ipcRenderer.invoke('permissions-edit', root, scope, kind, text, add),
   mcpGetConfig: () => ipcRenderer.invoke('mcp-get-config'),
   mcpSetConfig: (text) => ipcRenderer.invoke('mcp-set-config', text),
   mcpApprove: (root, key) => ipcRenderer.invoke('mcp-approve', root, key),

@@ -93,6 +93,7 @@ function App() {
   };
 
   const mode = settings.permissionMode ?? 'default';
+  const [settingsSection, setSettingsSection] = useState<string>();
   const chat = useChat({
     currentPath: project.root,
     contextFiles: project.contextFiles,
@@ -101,6 +102,7 @@ function App() {
     onModeChange: m => updateSetting('permissionMode', m),
     saveSession,
     getIdeContext: () => (ide ? editorRef.current?.context() ?? null : null),
+    openPermissions: () => { setSettingsSection('settings-permissions'); setShowSettings(true); },
   });
 
   useEffect(() => {
@@ -329,8 +331,9 @@ Projeye birleştirilmemiş değişiklikler kaybolur.`)) await window.sagentAPI.w
         <SettingsModal
           settings={settings}
           onUpdate={updateSetting}
-          onClose={() => setShowSettings(false)}
+          onClose={() => { setShowSettings(false); setSettingsSection(undefined); }}
           root={project.root}
+          section={settingsSection}
         />
       )}
     </div>

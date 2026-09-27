@@ -2,12 +2,15 @@ import React, { useState, useEffect } from 'react';
 import type { PermissionMode, SagentSettings } from '../types';
 import { MODES } from '../hooks/useChat';
 import { McpSettings } from './McpSettings';
+import { PermissionSettings } from './PermissionSettings';
 
 interface SettingsModalProps {
   settings: SagentSettings;
   onUpdate: <K extends keyof SagentSettings>(key: K, value: SagentSettings[K]) => void;
   onClose: () => void;
   root: string | null;
+  /** Açılınca kaydırılacak bölümün id'si (örn. /permissions). */
+  section?: string;
 }
 
 const LSP_EXAMPLE = `{
@@ -59,7 +62,7 @@ const LspSettings: React.FC<Pick<SettingsModalProps, 'settings' | 'onUpdate'>> =
   );
 };
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate, onClose, root }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate, onClose, root, section }) => {
   const [localModels, setLocalModels] = useState<{ id: string }[]>([]);
   const [modelMaxCtx, setModelMaxCtx] = useState(0);
   const isLocal = settings.apiProvider === 'local' || settings.apiProvider === 'ollama';
@@ -71,6 +74,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
       }).catch(console.error);
     }
   }, [settings.apiProvider]);
+
+  useEffect(() => { if (section) document.getElementById(section)?.scrollIntoView(); }, [section]);
 
   useEffect(() => {
     window.sagentAPI.getModelMaxContext(settings.apiModel).then(setModelMaxCtx).catch(() => setModelMaxCtx(0));
@@ -373,6 +378,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
           {numberInput('lspWaitSec', 10, 1)}
           <span className="settings-hint">Büyük projede sunucunun ilk analizi uzun sürebilir; tanılar gelmeden süre dolarsa ajan onları görmeden devam eder.</span>
         </div>
+
+        <h4 className="settings-section-title" id="settings-permissions">İzin kuralları</h4>
+        <PermissionSettings root={root} />
 
         <h4 className="settings-section-title">MCP sunucuları</h4>
         <McpSettings root={root} />

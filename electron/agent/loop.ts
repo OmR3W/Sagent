@@ -102,10 +102,19 @@ function ruleCheck(ask: PermAsk): Check | null {
 function alwaysLabel(ask: PermAsk, chat: ChatState): string | undefined {
   if (ask.kind === 'edit') return ask.path && isInside(chat.root, ask.path) ? 'Evet, bu oturumda düzenlemelere hep izin ver' : undefined;
   if (!ask.key) return undefined;
-  if (ask.kind === 'bash') return `Evet, "${ask.key}" komutlarına bu oturumda izin ver`;
-  if (ask.kind === 'fetch') return `Evet, ${ask.key.slice(6)} için bu oturumda izin ver`;
+  if (ask.kind === 'bash') return `Evet, bu projede "${ask.key}" komutları için bir daha sorma`;
+  if (ask.kind === 'fetch') return `Evet, bu projede ${ask.key.slice(6)} için bir daha sorma`;
   if (ask.kind === 'read') return 'Evet, proje dışını okumaya bu oturumda izin ver';
-  if (ask.kind === 'mcp') return `Evet, ${ask.request.title.slice(5)} aracına bu oturumda izin ver`;
+  if (ask.kind === 'mcp') return `Evet, bu projede ${ask.request.title.slice(5)} aracı için bir daha sorma`;
+  return undefined;
+}
+
+/** "Bir daha sorma" seçilince .claude/settings.local.json'a yazılan kural (Claude Code ile aynı). */
+export function alwaysRule(ask: PermAsk): string | undefined {
+  if (!ask.key) return undefined;
+  if (ask.kind === 'bash') return ask.key.includes(' ') ? `Bash(${ask.key}:*)` : `Bash(${ask.key})`; // tek kelime: sadece kendisi
+  if (ask.kind === 'fetch') return `WebFetch(domain:${ask.key.slice(6)})`;
+  if (ask.kind === 'mcp') return ask.key;
   return undefined;
 }
 
@@ -251,6 +260,8 @@ export interface RunOptions {
   agent?: AgentDef;
   /** settings.json izin kuralları (onaysız proje allow'ları çıkarılmış). */
   rules?: Rule[];
+  /** "Bir daha sorma": kuralı projenin yerel ayarına yazar. */
+  allowRule?: (rule: string) => Promise<void>;
   /** Çalışırken yazılan kullanıcı mesajlarını alır; tur aralarında konuşmaya eklenir. */
   drain?: () => Message[];
 }
@@ -320,6 +331,8 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
     if (d.allow && d.always && label) {
       if (ask.kind === 'edit') o.setMode('acceptEdits');
       else chat.allow.add(ask.key!);
+      const rule = alwaysRule(ask);
+      if (rule) await o.allowRule?.(rule).catch(e => emit({ type: 'info', message: `İzin kuralı kaydedilemedi (${rule}): ${o.describeError(e)}` }));
     }
     return d;
   };

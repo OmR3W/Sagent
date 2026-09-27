@@ -953,3 +953,12 @@ kbd { font-family: var(--font-mono); font-size: 11px; padding: 2px 6px; border-r
 .debug-eval .debug-var { padding-left: 0 !important; }
 .debug-expr { color: var(--text-secondary); }
 .debug-input { border: none; border-top: 1px solid var(--border-color); background: var(--bg-input); color: var(--text-primary); font: 12px var(--font-mono); padding: 6px 12px; outline: none; }
+
+.perm-tabs { display: flex; gap: 4px; margin-bottom: 6px; }
+.perm-tab { background: none; border: 1px solid var(--border-color); border-radius: 6px; padding: 3px 10px; font-size: 12px; color: var(--text-secondary); cursor: pointer; }
+.perm-tab--on { color: var(--accent); border-color: var(--accent); background: var(--accent-bg); }
+.perm-rule { display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border-color); font-size: 12px; }
+.perm-rule code { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--text-primary); }
+.perm-add { display: flex; gap: 6px; margin: 8px 0 4px; }
+.perm-add input { flex: 1; min-width: 0; }
+.perm-add select { width: auto; }

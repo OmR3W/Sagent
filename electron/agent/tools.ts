@@ -808,7 +808,8 @@ export function bashKey(command: string): string | null {
   const c = command.trim();
   if (!c || /[;&|<>`\n]|\$\(/.test(c)) return null;
   const t = c.split(/\s+/);
-  const n = t[1] && !t[1].startsWith('-') ? (['run', 'exec', 'run-script'].includes(t[1]) && t[2] ? 3 : 2) : 1;
+  if (t[1]?.startsWith('-')) return c; // bayraklı komutta tamamı: "rm -rf x" onayı tüm rm'lere, "node -e …" tüm node'a yaymasın
+  const n = t[1] ? (['run', 'exec', 'run-script'].includes(t[1]) && t[2] ? 3 : 2) : 1;
   return t.slice(0, n).join(' ');
 }
 

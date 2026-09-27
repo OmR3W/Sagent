@@ -21,9 +21,24 @@ export interface HookSet {
   errors: string[];
 }
 
+export type SettingsScope = 'user' | 'project' | 'local';
+export const settingsPath = (scope: SettingsScope, root: string, home = os.homedir()) =>
+  scope === 'user' ? path.join(home, '.claude', 'settings.json') : path.join(root, '.claude', scope === 'local' ? 'settings.local.json' : 'settings.json');
+
+/** Ayar dosyasındaki permissions[kind] listesine kural ekler/çıkarır; diğer alanlar korunur, bozuk JSON'un üzerine yazılmaz. */
+export async function editPermission(file: string, kind: Rule['kind'], text: string, add: boolean): Promise<void> {
+  const raw = await fs.readFile(file, 'utf8').catch((e: NodeJS.ErrnoException) => { if (e.code === 'ENOENT') return '{}'; throw e; });
+  const j = JSON.parse(raw);
+  const p = (j.permissions ??= {});
+  const list: string[] = Array.isArray(p[kind]) ? p[kind] : [];
+  p[kind] = add ? [...new Set([...list, text])] : list.filter(t => t !== text);
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, `${JSON.stringify(j, null, 2)}\n`);
+}
+
 export async function loadHooks(root: string | null, home = os.homedir()): Promise<HookSet> {
-  const files: [string, Hook['scope']][] = [[path.join(home, '.claude', 'settings.json'), 'user']];
-  if (root) files.push([path.join(root, '.claude', 'settings.json'), 'project'], [path.join(root, '.claude', 'settings.local.json'), 'project']);
+  const files: [string, Hook['scope']][] = [[settingsPath('user', '', home), 'user']];
+  if (root) files.push([settingsPath('project', root), 'project'], [settingsPath('local', root), 'project']);
   const hooks: Hook[] = [], rules: Rule[] = [], errors: string[] = [];
   let disabled = false;
   for (const [file, scope] of files) {

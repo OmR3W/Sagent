@@ -30,6 +30,7 @@ interface Command { name: string; description: string; hint?: string }
 const BUILTIN: Command[] = [
   { name: 'clear', description: 'Sohbeti temizle' },
   { name: 'compact', description: 'Konuşmayı özetle', hint: '[odak]' },
+  { name: 'permissions', description: 'İzin kurallarını düzenle (izin ver / sor / engelle)' },
 ];
 
 export const ChatInput: React.FC<ChatInputProps> = ({

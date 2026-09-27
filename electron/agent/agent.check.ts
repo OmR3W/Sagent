@@ -8,10 +8,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import http from 'node:http';
 import { decide, parseRules, toolDenied } from './rules.ts';
-import { autoAllowed, cutIndex, modelView, runAgent } from './loop.ts';
+import { alwaysRule, autoAllowed, cutIndex, modelView, runAgent } from './loop.ts';
 import { loadAgents, loadSkills, parseFrontmatter, skillList, skillPrompt } from './skills.ts';
 import { cleanCompletion, cleanNextEdit, fimPrompt, stripFence } from './assist.ts';
-import { hookToolName, interpret, loadHooks, matches, runHooks, type HookOutcome } from './hooks.ts';
+import { editPermission, hookToolName, interpret, loadHooks, matches, runHooks, settingsPath, type HookOutcome } from './hooks.ts';
 import { closeLsp, lspAccess, lspServers, lspStatus } from './lsp.ts';
 
 // applyEdit
@@ -92,7 +92,8 @@ assert.equal(autoAllowed('default', bash('npm test'), chat), false);
 chat.allow.add('npm test');
 assert.equal(autoAllowed('default', bash('npm test -- --watch'), chat), true, 'oturum izni');
 assert.equal(bashKey('npm run build --prod'), 'npm run build');
-assert.equal(bashKey('rm -rf x'), 'rm');
+assert.equal(bashKey('rm -rf x'), 'rm -rf x', 'bayraklı komut: tamamı');
+assert.equal(alwaysRule(bash('python')), 'Bash(python)', 'tek kelime önek olmaz');
 assert.equal(bashKey('git status && rm -rf /'), null, 'birleşik komut anahtarsız');
 assert.equal(bashKey('echo $(whoami)'), null);
 
@@ -284,6 +285,20 @@ fs.rmSync(lp, { recursive: true, force: true, maxRetries: 5 });
   fs.writeFileSync(path.join(rp, '.claude', 'settings.local.json'), JSON.stringify({ permissions: { allow: ['Bash'] } }));
   const rs = await loadHooks(rp, path.join(rp, 'nohome'));
   assert.ok(rs.projectKey && rs.rules.length === 2, 'proje allow kuralı onaya tabi');
+  // "Bir daha sorma": kural yerel ayara yazılır, diğer alanlar korunur, yazılan kural aynı komutu izinler
+  const local = settingsPath('local', rp);
+  fs.writeFileSync(local, JSON.stringify({ hooks: { Stop: [] }, permissions: { allow: ['Bash'] } }));
+  const rule = alwaysRule({ kind: 'bash', key: bashKey('npm run lint -- --fix')!, request: { tool: 'bash', title: '' } })!;
+  await editPermission(local, 'allow', rule, true);
+  await editPermission(local, 'allow', rule, true);
+  await editPermission(local, 'allow', 'Bash', false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(local, 'utf8')), { hooks: { Stop: [] }, permissions: { allow: ['Bash(npm run lint:*)'] } }, 'ekle (tekrarsız) / sil');
+  assert.equal(decide((await loadHooks(rp, path.join(rp, 'nohome'))).rules, { tools: ['Bash'], command: 'npm run lint' }, rp)?.kind, 'allow');
+  assert.equal(alwaysRule({ kind: 'fetch', key: 'fetch:docs.x.com', request: { tool: 'web_fetch', title: '' } }), 'WebFetch(domain:docs.x.com)');
+  assert.equal(alwaysRule({ kind: 'read', key: 'read-outside', request: { tool: 'read', title: '' } }), undefined, 'proje dışı okuma sadece oturumluk');
+  fs.writeFileSync(local, '{ bozuk');
+  await assert.rejects(editPermission(local, 'deny', 'Bash(rm:*)', true));
+  assert.equal(fs.readFileSync(local, 'utf8'), '{ bozuk', 'bozuk JSON üzerine yazılmaz');
   fs.rmSync(rp, { recursive: true });
 }
 
