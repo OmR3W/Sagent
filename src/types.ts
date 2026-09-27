@@ -193,6 +193,16 @@ export interface DebugConfig {
   address?: string;
   port?: number;
   stopOnEntry?: boolean;
+  /** launch.json "type": node | python | debugpy | go | lldb | lldb-dap | cppdbg | gdb; yoksa dosya uzantısından. */
+  type?: string;
+  /** DAP adaptörü (PATH'teki varsayılan yerine) ve argümanları */
+  debugAdapterPath?: string;
+  debugAdapterArgs?: string[];
+  /** Python yorumlayıcısı (debugpy bununla çalışır) */
+  python?: string;
+  justMyCode?: boolean;
+  /** Go: auto | debug | test | exec */
+  mode?: string;
 }
 /** ref: açılabilen nesnenin kimliği (Runtime.getProperties ile çocukları gelir). */
 export interface DebugVar { name: string; value: string; ref?: string }

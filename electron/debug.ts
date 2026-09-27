@@ -1,4 +1,4 @@
-// Hata ayıklayıcı: Node inspector protokolü (CDP) ile JS/TS. Node 24 TS tiplerini boşlukla sildiği için satırlar birebir tutar.
+// Hata ayıklayıcı: JS/TS için Node inspector protokolü (CDP), Python/Go/C++ için DAP adaptörleri (dap.ts). Node 24 TS tiplerini boşlukla sildiği için satırlar birebir tutar.
 // electron'suz: debug.check.ts düz node ile çalışır.
 import { spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
@@ -6,9 +6,10 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { DebugConfig, DebugEvent, DebugFrame, DebugVar } from '../src/types.ts'
 import { which } from './agent/lsp.ts'
+import { DAP_TYPES, dapStart, FILE_KINDS, type DapSession } from './dap.ts'
 import { killTree } from './agent/tools.ts'
 
-// ponytail: yalnız Node (JS/TS) ve tek oturum; Python/Go/C++ için DAP adaptörleri (debugpy, dlv, lldb-dap) sonra.
+// ponytail: tek oturum.
 // ponytail: alt süreçler (npm script, child_process) ve kaynak haritaları (derlenmiş TS/bundle) izlenmez.
 
 let emit: (ev: DebugEvent) => void = () => {}
@@ -31,6 +32,7 @@ interface Session {
   stopOnEntry: boolean
 }
 let cur: Session | null = null
+let dap: DapSession | null = null
 
 function send(s: Session, method: string, params: object = {}): Promise<any> {
   if (s.ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error('Oturum kapalı'))
@@ -46,14 +48,14 @@ export function parseJsonc(text: string): any {
     .replace(/("(?:[^"\\]|\\.)*")|,(\s*[}\]])/g, (_m, s, t) => s ?? t))
 }
 
-/** .vscode/launch.json'daki node yapılandırmaları + "Geçerli dosya". */
+/** .vscode/launch.json'daki node/python/go/c++ yapılandırmaları + "Geçerli dosya". */
 export function debugConfigs(root: string): { configs: DebugConfig[]; error?: string } {
   const current: DebugConfig = { name: 'Geçerli dosya', request: 'launch', program: '${file}' }
   const f = path.join(root, '.vscode', 'launch.json')
   if (!fs.existsSync(f)) return { configs: [current] }
   try {
     const list = (parseJsonc(fs.readFileSync(f, 'utf8')).configurations ?? []) as any[]
-    const ok = list.filter(c => /^(pwa-)?node$/.test(c?.type) && (c.request === 'launch' || c.request === 'attach') && typeof c.name === 'string')
+    const ok = list.filter(c => (/^(pwa-)?node$/.test(c?.type) || DAP_TYPES[c?.type]) && (c.request === 'launch' || c.request === 'attach') && typeof c.name === 'string')
     return { configs: [...ok, current] }
   } catch (e) {
     return { configs: [current], error: `launch.json okunamadı: ${(e as Error).message}` }
@@ -187,6 +189,14 @@ export async function debugStart(root: string, config: DebugConfig, breakpoints:
   debugStop()
   const c = resolveConfig(config, root, file)
   const cwd = c.cwd ? path.resolve(root, c.cwd) : root
+  const kind = c.type ? DAP_TYPES[c.type] : c.request === 'launch' && c.program ? FILE_KINDS[path.extname(c.program).toLowerCase()] : undefined
+  if (kind) {
+    // biten oturum dap'ta kalabilir: istekleri "Adaptör kapalı" ile düşer, sonraki başlatma/durdurma temizler
+    const s = await dapStart(kind, c, cwd, breakpoints, ev => emit(ev))
+    if ('error' in s) return s
+    dap = s
+    return { ok: true }
+  }
   let url: string, proc: ChildProcess | null = null
   if (c.request === 'attach') {
     const at = `${c.address ?? '127.0.0.1'}:${c.port ?? 9229}`
@@ -200,7 +210,7 @@ export async function debugStart(root: string, config: DebugConfig, breakpoints:
   } else {
     if (!c.program) return { error: 'Çalıştırılacak dosya yok: bir JS/TS dosyası aç ya da launch.json\'da "program" ver.' }
     const program = path.resolve(cwd, c.program)
-    if (!c.runtimeExecutable && !/\.[mc]?[jt]s$/i.test(program)) return { error: `${path.basename(program)} Node ile çalıştırılamaz (.js/.mjs/.cjs/.ts dosyası aç).` }
+    if (!c.runtimeExecutable && !/\.[mc]?[jt]s$/i.test(program)) return { error: `${path.basename(program)} için hata ayıklayıcı yok: JS/TS, Python ve Go dosyaları doğrudan çalışır; C/C++ için launch.json'da derlenmiş "program" ver.` }
     const node = which(c.runtimeExecutable ?? 'node')
     if (!node && c.runtimeExecutable) return { error: `${c.runtimeExecutable} bulunamadı.` }
     // PATH'te node yoksa Electron'un kendi Node'u
@@ -240,6 +250,9 @@ export async function debugStart(root: string, config: DebugConfig, breakpoints:
 
 /** Oturumu bitirir: başlatılan süreç öldürülür; bağlanılan süreç kaldığı yerden devam eder. */
 export function debugStop() {
+  const d = dap
+  dap = null
+  d?.stop()
   const s = cur
   if (!s) return
   cur = null
@@ -253,14 +266,17 @@ export type DebugCommand = keyof typeof CMD | 'stop'
 
 export async function debugCommand(cmd: DebugCommand) {
   if (cmd === 'stop') return debugStop()
+  if (dap) return dap.command(cmd)
   if (cur && CMD[cmd]) await send(cur, CMD[cmd]).catch(() => {})
 }
 
 export async function debugSetBreakpoints(file: string, lines: number[]) {
-  if (cur) await setBps(cur, file, lines)
+  if (dap) await dap.setBps(file, lines)
+  else if (cur) await setBps(cur, file, lines)
 }
 
 export async function debugVariables(ref: string): Promise<DebugVar[]> {
+  if (dap) return dap.variables(ref)
   if (!cur) return []
   const r = await send(cur, 'Runtime.getProperties', { objectId: ref, ownProperties: true, generatePreview: true }).catch(() => null)
   if (!r) return []
@@ -272,6 +288,7 @@ export async function debugVariables(ref: string): Promise<DebugVar[]> {
 
 /** Duraklamışken seçili çerçevede, çalışırken genel bağlamda değerlendirir. */
 export async function debugEvaluate(expression: string, frameId?: string): Promise<DebugVar | { error: string }> {
+  if (dap) return dap.evaluate(expression, frameId)
   if (!cur) return { error: 'Hata ayıklama oturumu yok.' }
   const f = frameId !== undefined ? cur.frames[Number(frameId)] : undefined
   try {

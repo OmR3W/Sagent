@@ -79,7 +79,7 @@ export const DebugPanel: React.FC<Props> = ({ debug: d, root, activeFile, height
               <span className="debug-loc">{baseName(f.file)}:{f.line}</span>
             </div>
           ))}
-          {internal > 0 && <div className="debug-empty">+{internal} Node iç çerçevesi</div>}
+          {internal > 0 && <div className="debug-empty">+{internal} iç çerçeve</div>}
           {!paused && <div className="debug-empty">{idle ? 'Oturum yok.' : 'Çalışıyor…'}</div>}
           <div className="debug-head">Değişkenler</div>
           {d.frames[d.frame]?.scopes.map((s, i) => <VarNode key={`${d.pauses}-${d.frame}-${i}`} v={s} depth={0} open={i === 0} />)}

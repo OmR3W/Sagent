@@ -36,11 +36,12 @@ if (process.platform === 'win32') assert.ok(re.test(file.toUpperCase().replace('
 
 const { configs, error } = debugConfigs(dir)
 assert.equal(error, undefined)
-assert.deepEqual(configs.map(c => c.name), ['Prog', 'Geçerli dosya'])
-assert.match((await debugStart(dir, configs[1], {}, path.join(dir, 'a.py')) as { error: string }).error, /çalıştırılamaz/)
+assert.deepEqual(configs.map(c => c.name), ['Prog', 'Py', 'Geçerli dosya'])
+assert.match((await debugStart(dir, configs[2], {}, path.join(dir, 'a.txt')) as { error: string }).error, /hata ayıklayıcı yok/)
 
 const events: DebugEvent[] = []
-setDebugListener(ev => events.push(ev))
+const all: DebugEvent[] = []
+setDebugListener(ev => { events.push(ev); all.push(ev) })
 const next = async <T extends DebugEvent['type']>(type: T) => {
   for (let t = 0; t < 200; t++) {
     const i = events.findIndex(e => e.type === type)
@@ -82,5 +83,68 @@ debugStop()
 await new Promise(r => setTimeout(r, 300))
 assert.equal(child.exitCode, null, 'bağlanılan süreç öldürülmemeli')
 child.kill()
+
+// DAP: sahte adaptör (stdio) — debugpy gibi launch yanıtını configurationDone'dan sonra verir.
+const mock = path.join(dir, 'dap-mock.mjs')
+fs.writeFileSync(mock, String.raw`
+import path from 'node:path'
+let buf = Buffer.alloc(0), seq = 0, launch, prog, bps = []
+const send = m => { const b = JSON.stringify({ seq: ++seq, ...m }); process.stdout.write('Content-Length: ' + Buffer.byteLength(b) + '\r\n\r\n' + b) }
+const ev = (event, body) => send({ type: 'event', event, body })
+const reply = (m, body, error) => send({ type: 'response', request_seq: m.seq, command: m.command, success: !error, message: error && 'hata', body: error ? { error } : body })
+process.stdin.on('data', d => {
+  buf = Buffer.concat([buf, d])
+  for (let h; (h = buf.indexOf('\r\n\r\n')) >= 0;) {
+    const len = +/Content-Length: (\d+)/.exec(buf.subarray(0, h))[1]
+    if (buf.length < h + 4 + len) break
+    const m = JSON.parse(buf.subarray(h + 4, h + 4 + len)), a = m.arguments ?? {}
+    buf = buf.subarray(h + 4 + len)
+    if (m.command === 'initialize') { reply(m, { supportsConfigurationDoneRequest: true }); ev('initialized') }
+    else if (m.command === 'launch') {
+      prog = a.program; launch = m
+      if (!path.isAbsolute(prog) || a.console !== 'internalConsole') reply(m, null, { format: 'kötü argüman' })
+      else if (prog.includes('yok')) { reply(m, null, { format: "'{p}' bulunamadı", variables: { p: prog } }); ev('terminated') }
+    }
+    else if (m.command === 'setBreakpoints') { bps = a.breakpoints.map(b => b.line); reply(m, { breakpoints: bps.map(line => ({ verified: true, line })) }) }
+    else if (m.command === 'configurationDone') { reply(m, {}); reply(launch, {}); ev('output', { category: 'stdout', output: 'merhaba\n' }); ev('stopped', { reason: 'breakpoint', threadId: 7 }) }
+    else if (m.command === 'stackTrace') reply(m, { stackFrames: [
+      { id: 1000, name: 'topla', line: bps[0], column: 1, source: { path: prog } },
+      { id: 1001, name: '<module>', line: 9, column: 1, source: { path: prog } },
+      { id: 1002, name: 'iç', line: 1, column: 1 }] })
+    else if (m.command === 'scopes') reply(m, { scopes: [{ name: 'Locals', variablesReference: a.frameId === 1000 ? 10 : 20 }, { name: 'Globals', variablesReference: 30 }] })
+    else if (m.command === 'variables') reply(m, { variables: a.variablesReference === 10
+      ? [{ name: 't', value: '6', variablesReference: 0 }, { name: 'xs', value: '[1, 2, 3]', variablesReference: 11 }]
+      : a.variablesReference === 11 ? [{ name: '0', value: '1', variablesReference: 0 }] : [] })
+    else if (m.command === 'evaluate') a.expression === 't * 2' && a.frameId === 1000 ? reply(m, { result: '12', variablesReference: 0 }) : reply(m, null, { format: "name '{n}' is not defined", variables: { n: a.expression } })
+    else if (m.command === 'next') { a.threadId === 7 ? reply(m, {}) : reply(m, null, { format: 'thread yok' }); ev('stopped', { reason: 'step', threadId: 7 }) }
+    else if (m.command === 'continue') { reply(m, {}); ev('output', { category: 'telemetry', output: 'x' }); ev('output', { category: 'stderr', output: 'uyarı\n' }); ev('exited', { exitCode: 3 }); ev('terminated') }
+    else if (m.command === 'disconnect') { reply(m, {}); process.exit(0) }
+    else reply(m, null, { format: 'bilinmiyor: ' + m.command })
+  }
+})
+`)
+const py = path.join(dir, 'prog.py')
+const fake = { name: 'Sahte', type: 'python', request: 'launch' as const, program: '${workspaceFolder}/prog.py', debugAdapterPath: process.execPath, debugAdapterArgs: [mock] }
+events.length = all.length = 0
+assert.match((await debugStart(dir, { ...fake, type: 'go', debugAdapterPath: 'yok-boyle-dlv' }, {}) as { error: string }).error, /yok-boyle-dlv bulunamadı.*go install/)
+assert.match((await debugStart(dir, { ...fake, debugAdapterArgs: ['-e', "console.error('No module named debugpy'); process.exit(1)"] }, {}) as { error: string }).error, /No module named debugpy\n.*pip install debugpy/)
+assert.match((await debugStart(dir, { ...fake, program: 'yok.py' }, {}) as { error: string }).error, /yok\.py' bulunamadı/)
+assert.ok(!all.some(e => e.type === 'terminated'), 'başlamayan oturum bitti demez')
+assert.deepEqual(await debugStart(dir, fake, { [py]: [3] }), { ok: true })
+p = await next('paused')
+assert.equal(p.reason, 'kesme noktası')
+assert.deepEqual(p.frames.map(f => [f.name, f.line, f.file]), [['topla', 3, py], ['<module>', 9, py], ['iç', 1, null]])
+assert.deepEqual(p.frames[0].scopes.map(s => s.name), ['Locals', 'Globals'])
+assert.ok(all.some(e => e.type === 'output' && e.text === 'merhaba\n' && e.category === 'stdout'))
+const vars = await debugVariables(p.frames[0].scopes[0].ref!)
+assert.deepEqual(vars, [{ name: 't', value: '6', ref: undefined }, { name: 'xs', value: '[1, 2, 3]', ref: '11' }])
+assert.deepEqual(await debugVariables('11'), [{ name: '0', value: '1', ref: undefined }])
+assert.deepEqual(await debugEvaluate('t * 2', p.frames[0].id), { name: 't * 2', value: '12', ref: undefined })
+assert.deepEqual(await debugEvaluate('yok', p.frames[0].id), { error: "name 'yok' is not defined" })
+await debugCommand('stepOver')
+assert.equal((await next('paused')).reason, 'adım')
+await debugCommand('continue')
+assert.equal((await next('terminated')).code, 3)
+assert.ok(all.some(e => e.type === 'output' && e.text === 'uyarı\n' && e.category === 'stderr') && !all.some(e => e.type === 'output' && e.text === 'x'))
 fs.rmSync(dir, { recursive: true, force: true })
 console.log('debug.check: tamam')
