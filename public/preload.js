@@ -53,6 +53,8 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   ptyResize: (id, cols, rows) => ipcRenderer.send('pty-resize', id, cols, rows),
   ptyKill: (id) => ipcRenderer.send('pty-kill', id),
   browserPick: () => ipcRenderer.invoke('browser-pick'),
+  /** "#" notu → { label } | { error } */
+  memoryNote: (root, target, text) => ipcRenderer.invoke('memory-note', root, target, text),
   browserPickCancel: () => ipcRenderer.send('browser-pick-cancel'),
   /** pty-data / pty-exit / fs-changed / git-changed / lsp-diagnostics / lsp-apply-edit / debug-event / browser-show dinler; dinlemeyi bırakan fonksiyonu döndürür. */
   on: (channel, callback) => {

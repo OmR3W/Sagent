@@ -451,6 +451,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
           <span className="settings-hint">Açıksa ajan tarayıcıdan ekran görüntüsü alabilir ve "Öğe seç" ile seçilen öğenin görüntüsü de gider. Görsel desteklemeyen modelde kapalı tut (istek hata verir).</span>
         </div>
 
+        <div className="settings-checkbox-group">
+          <label>
+            <input
+              type="checkbox"
+              checked={settings.autoMemory ?? true}
+              onChange={(e) => onUpdate('autoMemory', e.target.checked)}
+            />
+            Otomatik hafıza
+          </label>
+          <span className="settings-hint">Ajan öğrendiklerini (tercihlerin, düzeltmelerin, proje kararları) ~/.claude/projects/&lt;proje&gt;/memory altına yazar ve MEMORY.md her yeni sohbette okunur; Claude Code ile ortak. Girişe # ile başlayan bir not yazıp Enter'a basarak CLAUDE.md dosyalarına kendin de ekleyebilirsin.</span>
+        </div>
+
         <div className="settings-group">
           <label>Tamamlama modeli</label>
           <input

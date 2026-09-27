@@ -342,6 +342,7 @@ Projeye birleştirilmemiş değişiklikler kaybolur.`)) await window.sagentAPI.w
             ide={ide}
             onDismissIde={() => setIde(null)}
             element={chat.element}
+            onNote={chat.saveNote}
             onDismissElement={() => chat.setElement(null)}
             mode={mode}
             onModeChange={m => updateSetting('permissionMode', m)}

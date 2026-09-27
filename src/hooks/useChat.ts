@@ -69,6 +69,8 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
   const [input, setInput] = useState('');
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const [element, setElement] = useState<PickedElement | null>(null);
+  /** "#" ile eklenen notlar: dosyaya yazıldı, bir sonraki mesajla bu sohbetin modeline de gider. */
+  const notes = useRef<string[]>([]);
   /** @ ile eklenen geçmiş sohbetler (bir sonraki mesajla gider). */
   const [contextChats, setContextChats] = useState<ChatRef[]>([]);
   const toggleContextChat = (c: ChatRef) => setContextChats(cs => (cs.some(x => x.id === c.id) ? cs.filter(x => x.id !== c.id) : [...cs, c]));
@@ -237,6 +239,7 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
       content: goal ? goalText : text,
       images: attachedImage || element?.image ? [attachedImage, element?.image].filter((x): x is string => !!x) : undefined,
       element: element ? { ...element, image: undefined } : undefined,
+      notes: notes.current.length ? notes.current : undefined,
       attachedFiles: contextFiles.length ? [...contextFiles] : undefined,
       attachedChats: contextChats.length ? [...contextChats] : undefined,
       ide: getIdeContext() ?? undefined,
@@ -244,6 +247,7 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     setInput('');
     setAttachedImage(null);
     setElement(null);
+    notes.current = [];
     clearContextFiles();
     setContextChats([]);
     setNotice(null);
@@ -256,6 +260,17 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
       return;
     }
     await runChat(id, root, project, v.messages, userMessage);
+  };
+
+  /** "#" notu: girişteki metni seçilen hafıza dosyasına ekler. */
+  const saveNote = async (target: 'project' | 'local' | 'user') => {
+    const text = input.replace(/^#\s*/, '').trim();
+    if (!text) return;
+    const res = await window.sagentAPI.memoryNote(currentPath, target, text);
+    if (res.error) { setNotice({ kind: 'error', text: `Not eklenemedi: ${res.error}` }); return; }
+    notes.current = [...notes.current, `${res.label}: ${text}`];
+    setInput('');
+    setNotice({ kind: 'info', text: `Not eklendi → ${res.label}` });
   };
 
   /** Ajanı bir sohbette çalıştırır (görünen sohbet olmak zorunda değil); bitince son hali kaydedilir. */
@@ -402,7 +417,7 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
   const busy: Record<string, 'run' | 'ask'> = {};
   for (const [id, v] of views.current) if (v.running) busy[id] = v.asks.length ? 'ask' : 'run';
   return {
-    chatId, input, setInput, attachedImage, setAttachedImage, element, setElement, setNotice, busy, contextChats, toggleContextChat,
+    chatId, input, setInput, attachedImage, setAttachedImage, element, setElement, saveNote, setNotice, busy, contextChats, toggleContextChat,
     messages: view.messages, running: view.running, streaming: view.streaming, status: view.status, permission: view.asks[0] ?? null,
     notice: view.notice, usage: view.usage, queued: view.queued, worktree: view.worktree, btw: view.btw, closeBtw,
     /** Proje klasöründe (worktree dışında) çalışan ajan var mı: editör dosya değişikliklerini izlesin. */

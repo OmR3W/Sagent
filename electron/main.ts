@@ -13,6 +13,7 @@ import { fold, searchChat } from '../src/text.ts'
 import { closeMcp, syncMcp } from './agent/mcp.ts'
 import { editPermission, loadHooks, settingsPath as claudeSettings, type Hook, type SettingsScope } from './agent/hooks.ts'
 import { parseRules, type Rule } from './agent/rules.ts'
+import { appendNote, memoryDir, noteFile, type NoteTarget } from './agent/memory.ts'
 import { browserAccess, cancelPick, pickElement, setupBrowser } from './browser.ts'
 import { closeLsp, closeLspDocs, lspAccess, lspRequest, lspServers, lspStatus, lspSync, setApplyEditListener, setDiagnosticsListener } from './agent/lsp.ts'
 import { loadSkills } from './agent/skills.ts'
@@ -391,6 +392,7 @@ async function expandAttachments(msg: Message, chat: ChatState): Promise<Message
       ? `The user selected lines ${ide.startLine}-${ide.endLine} of ${file} in the editor (may include unsaved changes):\n<selection>\n${ide.text}\n</selection>`
       : `The user has ${file} open in the editor. This may or may not be related to the current task.`)
   }
+  if (msg.notes?.length) out.push(`The user just added these notes to their memory files (they apply from now on):\n${msg.notes.map(n => `- ${n}`).join('\n')}`)
   const el = msg.element
   if (el) {
     out.push(`The user picked this element in the browser panel (${el.url}):
@@ -539,6 +541,25 @@ async function approvedSettings(root: string, ask: (req: PermissionRequest) => P
   return { hooks: hooks.filter(h => h.scope === 'user'), rules: rules.filter(r => r.scope === 'user' || r.kind !== 'allow') }
 }
 
+/** Claude Code gibi: kişisel dosya (settings.local.json, CLAUDE.local.md) depoya girmesin; zaten yok sayılıyorsa dokunulmaz. */
+async function excludeLocal(project: string, rel: string) {
+  const r = await git(project, ['check-ignore', '-v', '-n', rel]) // "::" = eşleşen kalıp yok
+  const exclude = r.out.startsWith('::') && (await git(project, ['rev-parse', '--path-format=absolute', '--git-path', 'info/exclude'])).out.trim()
+  if (exclude) await fs.mkdir(path.dirname(exclude), { recursive: true }).then(() => fs.appendFile(exclude, `\n${rel}\n`))
+}
+
+/** "#" notu: seçilen hafıza dosyasının sonuna eklenir. */
+ipcMain.handle('memory-note', async (_e, root: string | null, target: NoteTarget, text: string) => {
+  if (!text.trim() || (target !== 'user' && !root)) return { error: 'Önce bir proje aç.' }
+  try {
+    const file = await noteFile(root ?? '', target)
+    const created = !fsSync.existsSync(file)
+    await appendNote(file, text)
+    if (created && target === 'local' && root) await excludeLocal(root, 'CLAUDE.local.md')
+    return { label: target === 'user' ? '~/.claude/CLAUDE.md' : toPosix(path.relative(root!, file)) }
+  } catch (e) { return { error: describeError(e) } }
+})
+
 /**
  * Kullanıcının kendi eklediği/sildiği kural. Proje allow kuralları onay anahtarına girdiği için önceki içerik onaylıysa
  * (ya da onaylanacak bir şey yoksa) yeni anahtar da onaylı sayılır; onaylanmamış proje hook'ları böyle aklanmaz.
@@ -549,11 +570,7 @@ async function editRule(project: string, scope: SettingsScope, kind: Rule['kind'
   const file = claudeSettings(scope, project)
   const created = !fsSync.existsSync(file)
   await editPermission(file, kind, text, add)
-  if (created && scope === 'local') { // Claude Code gibi: kişisel ayar dosyası depoya girmesin
-    const r = await git(project, ['check-ignore', '-v', '-n', '.claude/settings.local.json']) // "::" = eşleşen kalıp yok
-    const exclude = r.out.startsWith('::') && (await git(project, ['rev-parse', '--path-format=absolute', '--git-path', 'info/exclude'])).out.trim()
-    if (exclude) await fs.mkdir(path.dirname(exclude), { recursive: true }).then(() => fs.appendFile(exclude, '\n.claude/settings.local.json\n'))
-  }
+  if (created && scope === 'local') await excludeLocal(project, '.claude/settings.local.json')
   const after = (await loadHooks(project)).projectKey
   if (trusted && after && !(settings.hooksApproved ?? []).includes(after)) {
     settings.hooksApproved = [...(settings.hooksApproved ?? []), after]
@@ -637,6 +654,7 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
       roleLlm: (role, model) => roleLlm(role, text => emit({ type: 'status', text }), model),
       goal: goal && { ...goal, maxChecks: settings.goalMaxChecks || 10 },
       browser: browserAccess(!!settings.vision),
+      memoryDir: settings.autoMemory === false ? undefined : await memoryDir(root),
     })
     return { messages: result, queued: queue } // eklenemeden kalanlar (durdurma vb.) giriş kutusuna döner
   } catch (err) {

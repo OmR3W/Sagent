@@ -10,6 +10,7 @@ import { hookToolInput, hookToolName, runHooks, type Hook, type HookEvent } from
 import type { LspAccess } from './lsp.ts';
 import type { BrowserAccess } from './tools.ts';
 import { decide, toolDenied, type Check, type Rule } from './rules.ts';
+import { instructionDocs, memorySection } from './memory.ts';
 import { callProblem, clipMiddle, isInside, runCommand, runTool, shellLabel, skillText, toolDefs, type ChatState, type PermAsk, type Shell, type ToolContext, type ToolResult } from './tools.ts';
 
 const execFileAsync = promisify(execFile);
@@ -53,10 +54,8 @@ The user wants to review a plan before anything changes. Do not modify files or 
 const SUBAGENT_PROMPT = `# You are a subagent
 The main agent gave you the task in the user message. Work on it autonomously with your tools; you cannot ask the user anything, so if something blocks you, say so in your report. When you are done, reply with a concise final report: what you found or changed, with file paths (path:line) and the key facts. The report is the only thing the main agent sees.`;
 
-const INSTRUCTION_FILES =['SAGENT.md', 'AGENTS.md', 'CLAUDE.md', '.sagent_memory.md'];
-
 /** Ortam + proje talimatları. Sohbet başına bir kez hesaplanır ki prompt öneki sabit kalsın. */
-async function environment(root: string, shell: Shell): Promise<string> {
+async function environment(root: string, shell: Shell, memoryDir?: string): Promise<string> {
   const git = async (...args: string[]) => {
     try { return (await execFileAsync('git', args, { cwd: root, timeout: 5000, windowsHide: true })).stdout.trim(); } catch { return ''; }
   };
@@ -71,17 +70,14 @@ Date: ${new Date().toISOString().slice(0, 10)}`;
   if (status) env += `\nGit status:\n${lines.slice(0, 20).join('\n')}${lines.length > 20 ? `\n… (${lines.length - 20} more)` : ''}`;
   if (log) env += `\nRecent commits:\n${log}`;
 
-  const docs: string[] = [];
-  for (const f of INSTRUCTION_FILES) {
-    const text = await fs.readFile(path.join(root, f), 'utf8').catch(() => '');
-    if (text.trim()) docs.push(`## ${f}\n${text.trim().slice(0, 20_000)}`);
-  }
+  const docs = await instructionDocs(root);
   const rulesDir = path.join(root, '.sagentrules');
   for (const f of (await fs.readdir(rulesDir).catch(() => [])).filter(f => f.endsWith('.md')).sort()) {
     const text = await fs.readFile(path.join(rulesDir, f), 'utf8').catch(() => '');
     if (text.trim()) docs.push(`## .sagentrules/${f}\n${text.trim().slice(0, 20_000)}`);
   }
   if (docs.length) env += `\n\n# Project instructions\nThe user wrote these instructions for this project. Follow them.\n\n${docs.join('\n\n')}`;
+  if (memoryDir) env += `\n\n${await memorySection(memoryDir)}`;
   return env;
 }
 
@@ -94,6 +90,7 @@ const SAFE_COMMAND = /^(ls|dir|pwd|git (status|log|diff|show)|where|which|node -
 export function autoAllowed(mode: PermissionMode, ask: PermAsk, chat: ChatState): boolean {
   if (ask.kind === 'plan') return false;
   if (ask.kind === 'read' && ask.path && isInside(chat.root, ask.path)) return true;
+  if ((ask.kind === 'read' || ask.kind === 'edit') && ask.path && chat.memoryDir && isInside(chat.memoryDir, ask.path)) return true;
   if (mode === 'bypass') return true;
   if (ask.kind === 'edit' && mode === 'acceptEdits' && ask.path && isInside(chat.root, ask.path)) return true;
   if (ask.kind === 'bash' && ask.key && SAFE_COMMAND.test(ask.key) && !/--output/.test(ask.request.command ?? '')) return true;
@@ -304,6 +301,8 @@ export interface RunOptions {
   hooks: Hook[];
   sessionId: string;
   lsp?: LspAccess;
+  /** Otomatik hafıza dizini (ayar kapalıysa yok): MEMORY.md sistem prompt'una girer, içine sormadan yazılır. */
+  memoryDir?: string;
   /** Gömülü tarayıcı; yoksa browser aracı sunulmaz. */
   browser?: BrowserAccess;
   /** Alt ajan olarak çalış: kendi talimatı ve araç kısıtı; UserPromptSubmit/Stop yerine SubagentStop. */
@@ -432,7 +431,8 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
     chat.agents = await loadAgents(chat.root);
     const start = await hook('SessionStart', { source: 'startup' }, ['startup']);
     const startContext = start.context.length ? `# Session start context\n${start.context.join('\n\n')}` : '';
-    chat.env = [await environment(chat.root, o.shell), skillList(chat.skills), startContext].filter(Boolean).join('\n\n');
+    chat.memoryDir = o.memoryDir;
+    chat.env = [await environment(chat.root, o.shell, o.memoryDir), skillList(chat.skills), startContext].filter(Boolean).join('\n\n');
   }
   publish();
 

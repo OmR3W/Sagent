@@ -13,6 +13,7 @@ import { loadAgents, loadSkills, parseFrontmatter, skillList, skillPrompt } from
 import { cleanCompletion, cleanNextEdit, fimPrompt, stripFence } from './assist.ts';
 import { editPermission, hookToolName, interpret, loadHooks, matches, runHooks, settingsPath, type HookOutcome } from './hooks.ts';
 import { closeLsp, lspAccess, lspServers, lspStatus } from './lsp.ts';
+import { appendNote, instructionDocs, memoryDir, memorySection, noteFile } from './memory.ts';
 
 // applyEdit
 const ok = (r: ReturnType<typeof applyEdit>) => { assert.ok(!('error' in r), JSON.stringify(r)); return r as Exclude<typeof r, { error: string }>; };
@@ -672,6 +673,83 @@ fs.rmSync(ap, { recursive: true });
   assert.ok(gev.some(e => e.type === 'error' && /Hedef 2 denetimde sağlanamadı[\s\S]*Son denetim:\n\[Goal check\] The goal is not met yet/.test(e.message)) && !gev.some(e => e.type === 'goal_met'));
   gsrv.close();
   fs.rmSync(gp, { recursive: true });
+}
+
+// Hafıza: talimat dosyaları, otomatik hafıza dizini (worktree'ler paylaşır), "#" notu.
+{
+  const { execFileSync } = await import('node:child_process');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mem-')), home = path.join(tmp, 'home'), repo = path.join(tmp, 'repo');
+  fs.mkdirSync(repo);
+  const g = (...a: string[]) => execFileSync('git', a, { cwd: repo, stdio: 'ignore' });
+  g('init', '-q'); g('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'i'); g('worktree', 'add', '-q', path.join(tmp, 'wt'));
+  const dir = await memoryDir(repo, home);
+  assert.equal(dir, path.join(home, '.claude', 'projects', fs.realpathSync(repo).replace(/[^a-zA-Z0-9]/g, '-'), 'memory'));
+  assert.equal(await memoryDir(path.join(tmp, 'wt'), home), dir, 'worktree aynı hafıza');
+  fs.mkdirSync(path.join(repo, 'sub'));
+  assert.equal(await memoryDir(path.join(repo, 'sub'), home), dir, 'alt klasör aynı hafıza');
+  assert.equal(await memoryDir(home, home), path.join(home, '.claude', 'projects', home.replace(/[^a-zA-Z0-9]/g, '-'), 'memory'), 'git yoksa klasör');
+
+  fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.claude', 'CLAUDE.md'), 'KULLANICI');
+  fs.mkdirSync(path.join(repo, '.claude'));
+  fs.writeFileSync(path.join(repo, '.claude', 'CLAUDE.md'), 'GIZLI');
+  fs.writeFileSync(path.join(repo, 'CLAUDE.local.md'), 'YEREL');
+  const docs = await instructionDocs(repo, home);
+  assert.deepEqual(docs.map(d => d.split('\n')[0]), ["## ~/.claude/CLAUDE.md (the user's instructions for all projects)", '## .claude/CLAUDE.md', '## CLAUDE.local.md']);
+  assert.deepEqual(docs.map(d => d.split('\n')[1]), ['KULLANICI', 'GIZLI', 'YEREL']);
+
+  assert.match(await memorySection(dir), /## MEMORY\.md\n\(empty\)$/);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'MEMORY.md'), Array.from({ length: 205 }, (_, i) => `- satır ${i}`).join('\n'));
+  const sec = await memorySection(dir);
+  assert.ok(sec.includes(dir) && sec.includes('- satır 199') && !sec.includes('- satır 200') && sec.includes('(5 more lines'), 'dizinin ilk 200 satırı');
+
+  assert.equal(await noteFile(repo, 'project', home), path.join(repo, '.claude', 'CLAUDE.md'), 'var olan talimat dosyası');
+  fs.writeFileSync(path.join(repo, 'AGENTS.md'), '# Kurallar');
+  assert.equal(await noteFile(repo, 'project', home), path.join(repo, 'AGENTS.md'), 'öncelik sırası');
+  assert.equal(await noteFile(tmp, 'project', home), path.join(tmp, 'CLAUDE.md'), 'yoksa CLAUDE.md');
+  assert.equal(await noteFile(repo, 'local', home), path.join(repo, 'CLAUDE.local.md'));
+  assert.equal(await noteFile(repo, 'user', home), path.join(home, '.claude', 'CLAUDE.md'));
+  await appendNote(path.join(repo, 'AGENTS.md'), 'pnpm kullan');
+  await appendNote(path.join(repo, 'AGENTS.md'), 'testleri\n  koş');
+  assert.equal(fs.readFileSync(path.join(repo, 'AGENTS.md'), 'utf8'), '# Kurallar\n\n- pnpm kullan\n- testleri koş\n');
+  await appendNote(path.join(tmp, 'yeni', 'N.md'), 'ilk');
+  assert.equal(fs.readFileSync(path.join(tmp, 'yeni', 'N.md'), 'utf8'), '- ilk\n');
+
+  // İzin: hafıza dizinine sormadan okur/yazar, başka proje dışı yere değil.
+  const mchat = { ...newChat(repo), memoryDir: dir };
+  assert.equal(autoAllowed('default', { kind: 'edit', path: path.join(dir, 'x.md'), request: { tool: 'write_file', title: '' } }, mchat), true);
+  assert.equal(autoAllowed('default', { kind: 'read', key: 'read-outside', path: path.join(dir, 'MEMORY.md'), request: { tool: 'read', title: '' } }, mchat), true);
+  assert.equal(autoAllowed('default', { kind: 'edit', path: path.join(home, 'x.md'), request: { tool: 'write_file', title: '' } }, mchat), false);
+  assert.equal(autoAllowed('default', { kind: 'edit', path: path.join(dir, 'x.md'), request: { tool: 'write_file', title: '' } }, newChat(repo)), false, 'ayar kapalı');
+
+  // Uçtan uca: hafıza bölümü prompt'ta; ajan hafızaya sormadan yazar.
+  const mreqs: any[] = [];
+  const msrv = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', c => (body += c));
+    req.on('end', () => {
+      const j = JSON.parse(body);
+      mreqs.push(j);
+      if (j.messages.length === 2) return sse(res, { tool_calls: [{ index: 0, id: 'm1', function: { name: 'write_file', arguments: JSON.stringify({ path: path.join(dir, 'pnpm.md'), content: '---\nname: pnpm\n---\npnpm' }) } }] });
+      return sse(res, { content: 'kaydettim' });
+    });
+  }).listen(0);
+  await new Promise(r => msrv.once('listening', r));
+  let asked = 0;
+  await runAgent({
+    chat: newChat(repo), llm: { kind: 'openai', url: `http://127.0.0.1:${(msrv.address() as any).port}/v1/chat/completions`, model: 'fake', maxTokens: 512 },
+    ctx: 32_000, shell: 'bash', maxTurns: 5, timeoutSec: 10, transcript: [], userMessage: { role: 'user', content: 'pnpm kullandığımı hatırla' },
+    signal: sig, emit: () => {}, ask: async () => { asked++; return { allow: true }; }, getMode: () => 'default', setMode: () => {}, describeError: e => String(e), hooks: [], sessionId: 's',
+    memoryDir: dir,
+  });
+  msrv.close();
+  const sys = mreqs[0].messages[0].content as string;
+  assert.ok(sys.includes('# Auto memory') && sys.includes('- satır 0') && sys.includes('YEREL') && sys.includes('- testleri koş'), 'prompt: hafıza + talimatlar');
+  assert.equal(asked, 0, 'hafızaya yazmak sorulmadı');
+  assert.ok(fs.readFileSync(path.join(dir, 'pnpm.md'), 'utf8').includes('name: pnpm'));
+  g('worktree', 'remove', '--force', path.join(tmp, 'wt'));
+  fs.rmSync(tmp, { recursive: true, force: true });
 }
 
 // browser aracı: bayrakla sunulur (ekran görüntüsü yalnız vision), yerel olmayan sitede izin sorar, görsel sonuç modele gider.

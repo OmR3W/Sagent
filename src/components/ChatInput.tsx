@@ -18,6 +18,8 @@ interface ChatInputProps {
   /** Tarayıcıda seçilen öğe (tasarım modu). */
   element?: PickedElement | null;
   onDismissElement?: () => void;
+  /** "#" ile başlayan giriş: not seçilen hafıza dosyasına eklenir. */
+  onNote: (target: NoteTarget) => void;
   onImageAttach: (img: string | null) => void;
   root: string | null;
   /** Mesajla birlikte gidecek editör bağlamı; null = gönderilmez. */
@@ -52,9 +54,16 @@ const BUILTIN: Command[] = [
   { name: 'permissions', description: 'İzin kurallarını düzenle (izin ver / sor / engelle)' },
 ];
 
+type NoteTarget = 'project' | 'local' | 'user';
+const NOTE_TARGETS: { target: NoteTarget; label: string; hint: string }[] = [
+  { target: 'project', label: 'Proje hafızası', hint: 'CLAUDE.md · depoya girer, ekiple paylaşılır' },
+  { target: 'local', label: 'Yerel proje hafızası', hint: 'CLAUDE.local.md · yalnız sende' },
+  { target: 'user', label: 'Kullanıcı hafızası', hint: '~/.claude/CLAUDE.md · tüm projeler' },
+];
+
 export const ChatInput: React.FC<ChatInputProps> = ({
   input, onInputChange, onSend, onStop, running, isConnected,
-  contextFiles, onToggleContextFile, attachedImage, onImageAttach, element, onDismissElement,
+  contextFiles, onToggleContextFile, attachedImage, onImageAttach, element, onDismissElement, onNote,
   root, ide, onDismissIde, mode, onModeChange, onCycleMode, usage, queued, btw, onCloseBtw,
   sessions, contextChats, onToggleContextChat, onTimeline,
 }) => {
@@ -168,7 +177,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     });
   };
 
-  const menuSize = slashMatches.length || atItems.length;
+  const noteTargets = /^#(?!#)\s*\S/.test(input) && !slashMatches.length && !atItems.length ? NOTE_TARGETS.filter(t => root || t.target === 'user') : [];
+  const menuSize = slashMatches.length || atItems.length || noteTargets.length;
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (menuSize > 0) {
@@ -178,7 +188,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       const typed = e.key === 'Enter' && slashMatches.some(c => c.name === slashQuery);
       if ((e.key === 'Enter' || e.key === 'Tab') && !typed) {
         e.preventDefault();
-        if (slashMatches.length) pickCommand(slashMatches[selectedIndex]); else pickAt(atItems[selectedIndex]);
+        if (noteTargets.length) { if (e.key === 'Enter' && !e.shiftKey) onNote(noteTargets[selectedIndex % noteTargets.length].target); }
+        else if (slashMatches.length) pickCommand(slashMatches[selectedIndex]); else pickAt(atItems[selectedIndex]);
         return;
       }
       if (e.key === 'Escape') { e.preventDefault(); closeAtMenu(); setSlashQuery(null); return; }
@@ -263,6 +274,21 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 onMouseEnter={() => setSelectedIndex(i)}
               >
                 /{c.name} <span className="chat-mention-dir">{c.hint ? `${c.hint} · ` : ''}{c.description}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {noteTargets.length > 0 && (
+          <div className="chat-mention-menu">
+            {noteTargets.map((t, i) => (
+              <div
+                key={t.target}
+                className={`chat-mention-item ${i === selectedIndex % noteTargets.length ? 'chat-mention-item--active' : ''}`}
+                onMouseDown={e => { e.preventDefault(); onNote(t.target); }}
+                onMouseEnter={() => setSelectedIndex(i)}
+              >
+                # {t.label} <span className="chat-mention-dir">{t.hint}</span>
               </div>
             ))}
           </div>

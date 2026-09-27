@@ -27,6 +27,8 @@ export interface ChatState {
   todos: Todo[];
   /** Sistem prompt'unun sohbet boyunca sabit kalan kısmı (KV önbelleği bozulmasın). */
   env?: string;
+  /** Otomatik hafıza dizini (env ile birlikte belirlenir); okuma/yazma sormadan yapılır. */
+  memoryDir?: string;
   /** Sohbet başında bulunan skill'ler (env ile birlikte sabit kalır). */
   skills?: Skill[];
   /** Alt ajan türleri (yerleşik + .claude/agents); skill'ler gibi sohbet başında yüklenir. */
