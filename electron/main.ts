@@ -298,8 +298,8 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', () => {
+  killAllBackground() // önce: sonraki iptallerin süreç öldürmesi de beklemeli olur
   for (const r of runs.values()) r.controller.abort()
-  killAllBackground()
   killTerminals()
   closeMcp()
   closeLsp()

@@ -3,7 +3,7 @@
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
-import { spawn, execFileSync, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { spawn, spawnSync, execFileSync, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import ignoreLib from 'ignore';
 import type { PermissionDecision, PermissionMode, PermissionRequest, Todo, ToolCall, ToolMeta } from '../../src/types.ts';
 import type { ToolDef } from './llm.ts';
@@ -222,9 +222,16 @@ export function spawnShell(command: string, cwd: string, shell: Shell, stdin: 'i
   return spawn(findGitBash() ?? 'bash', ['-c', command], opts);
 }
 
+let quitting = false;
+
 export function killTree(proc: ChildProcess) {
   if (proc.exitCode !== null || proc.signalCode !== null || !proc.pid) return;
-  if (process.platform === 'win32') spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true }).on('error', () => {});
+  const args = ['/pid', String(proc.pid), '/T', '/F'];
+  // Uygulama kapanırken asenkron taskkill, Electron çıkmadan bitmiyor ve süreç ağacı yetim kalıyordu.
+  if (process.platform === 'win32') {
+    if (quitting) spawnSync('taskkill', args, { windowsHide: true, timeout: 5000 });
+    else spawn('taskkill', args, { windowsHide: true }).on('error', () => {});
+  }
   else try { process.kill(-proc.pid, 'SIGKILL'); } catch { proc.kill('SIGKILL'); }
 }
 
@@ -269,24 +276,37 @@ const background = new Map<string, Bg>();
 let bgSeq = 0;
 const BG_KEEP = 200_000;
 
+/** Uygulama kapanışı: arka plan süreçlerini öldürür; bundan sonraki her killTree (iptal, LSP, debug) bitene kadar bekler. */
 export function killAllBackground() {
+  quitting = true;
   for (const b of background.values()) killTree(b.proc);
   background.clear();
 }
 
-/** Yeni çıktıyı `ms` boyunca (ya da süreç bitene kadar) bekleyip okunmamış kısmı döner. */
-async function readBg(b: Bg, ms: number, signal: AbortSignal): Promise<string> {
-  if (b.code === null) {
+/** `ms` boyunca, süreç bitene ya da okunmamış çıktı `re` ile eşleşene kadar bekleyip okunmamış kısmı döner. */
+// ponytail: her yeni parçada okunmamış çıktının tamamı yeniden taranır (en çok BG_KEEP*1.5 karakter).
+async function readBg(b: Bg, ms: number, signal: AbortSignal, re?: RegExp): Promise<string> {
+  const unread = () => stripAnsi(b.out.slice(Math.max(0, b.read - b.dropped)));
+  if (b.code === null && !signal.aborted && !re?.test(unread())) {
     await new Promise<void>(res => {
-      const t = setTimeout(res, ms);
-      const done = () => { clearTimeout(t); res(); };
+      const onData = () => { if (re?.test(unread())) done(); };
+      const done = () => {
+        clearTimeout(t);
+        b.proc.off('close', done);
+        b.proc.stdout?.off('data', onData);
+        b.proc.stderr?.off('data', onData);
+        signal.removeEventListener('abort', done);
+        res();
+      };
+      const t = setTimeout(done, ms);
       b.proc.once('close', done);
+      if (re) { b.proc.stdout?.on('data', onData); b.proc.stderr?.on('data', onData); } // Bg'nin kendi dinleyicisinden sonra: b.out güncel
       signal.addEventListener('abort', done, { once: true });
     });
   }
-  const text = b.out.slice(Math.max(0, b.read - b.dropped));
+  const text = unread();
   b.read = b.dropped + b.out.length;
-  return stripAnsi(text);
+  return text;
 }
 
 const bgStatus = (b: Bg) => (b.code === null ? 'Status: running' : `Status: exited with code ${b.code}`);
@@ -621,15 +641,30 @@ const TOOLS: Record<string, Tool> = {
   bash_output: {
     def: {
       name: 'bash_output',
-      description: 'Get new output from a background command since the last check. Optionally send a line to its stdin first.',
-      parameters: obj({ id: str('Background command id, e.g. bash_1'), stdin: str('Line to write to stdin') }, ['id']),
+      description: 'Get new output from a background command since the last check. Optionally send a line to its stdin first. To wait for a server to be ready or a build/test to finish, pass wait_for and/or timeout instead of running sleep.',
+      parameters: obj({
+        id: str('Background command id, e.g. bash_1'),
+        stdin: str('Line to write to stdin'),
+        wait_for: str('Regular expression (case-insensitive): wait until new output matches it, e.g. "ready|listening on|error"'),
+        timeout: int('Seconds to wait for wait_for or, without it, for the command to exit (default {timeout}, max 600)'),
+      }, ['id']),
     },
     async run(a, ctx) {
       const b = background.get(String(a.id));
       if (!b) return err(`No background command with id ${a.id}. Running: ${[...background.keys()].join(', ') || 'none'}`);
+      let re: RegExp | undefined;
+      if (a.wait_for) {
+        try { re = new RegExp(String(a.wait_for), 'im'); } catch (e) { return err(`wait_for is not a valid regular expression: ${(e as Error).message}`); }
+      }
+      const wait = re || a.timeout !== undefined ? Math.min(600, Math.max(1, Number(a.timeout) || ctx.timeoutSec)) : 0;
       if (a.stdin !== undefined && b.code === null) b.proc.stdin?.write(`${a.stdin}\n`);
-      const text = await readBg(b, a.stdin !== undefined ? 1500 : 300, ctx.signal);
-      return { content: `${bgStatus(b)}\n${clipMiddle(text, ctx.resultCap) || '(no new output)'}`, meta: { summary: b.code === null ? 'çalışıyor' : `bitti (kod ${b.code})` } };
+      const text = await readBg(b, wait ? wait * 1000 : a.stdin !== undefined ? 1500 : 300, ctx.signal, re);
+      const matched = !!re?.test(text);
+      const note = matched ? `Matched /${a.wait_for}/.` : wait && b.code === null ? `Still running after waiting ${wait}s${re ? ` (no match for /${a.wait_for}/)` : ''}.` : '';
+      return {
+        content: `${bgStatus(b)}${note ? ` ${note}` : ''}\n${clipMiddle(text, ctx.resultCap) || '(no new output)'}`,
+        meta: { summary: matched ? 'eşleşti' : b.code !== null ? `bitti (kod ${b.code})` : wait ? `${wait} sn doldu, çalışıyor` : 'çalışıyor' },
+      };
     },
   },
 
@@ -833,7 +868,7 @@ export function toolDefs(shell: Shell, mode: PermissionMode, timeoutSec: number,
     ...Object.values(TOOLS)
       .filter(t => (mode === 'plan' ? !t.mutating : t.def.name !== 'exit_plan_mode') && (skills || t.def.name !== 'skill') && (lsp || t.def.name !== 'lsp') && (agents?.length || t.def.name !== 'agent'))
       .map(t => t.def.name === 'agent' ? { ...t.def, description: t.def.description.replace('{agents}', agents!.map(a => `- ${a.name}: ${a.description}`).join('\n')) }
-        : t.def.name !== 'bash' ? t.def : {
+        : t.def.name !== 'bash' && t.def.name !== 'bash_output' ? t.def : {
         ...t.def,
         description: t.def.description.replace('{shell}', shellLabel(shell)),
         parameters: JSON.parse(JSON.stringify(t.def.parameters).replace('{timeout}', String(timeoutSec))),

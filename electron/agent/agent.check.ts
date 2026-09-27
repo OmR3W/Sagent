@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import type { AgentEvent, Message } from '../../src/types.ts';
 import { actionSchema, extractTextToolCalls, parseAction, partialString, roleModel, splitThink, toAnthropic, toOllama, toOpenAI, type LlmConfig } from './llm.ts';
-import { applyEdit, bashKey, checkpointFiles, htmlToText, listProjectFiles, loadCheckpoints, newChat, parseDuckDuckGo, rewind, saveCheckpoints, skillText } from './tools.ts';
+import { applyEdit, bashKey, checkpointFiles, htmlToText, killAllBackground, listProjectFiles, loadCheckpoints, newChat, parseDuckDuckGo, rewind, runTool, saveCheckpoints, skillText, toolDefs } from './tools.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import http from 'node:http';
@@ -672,6 +672,38 @@ fs.rmSync(ap, { recursive: true });
   assert.ok(gev.some(e => e.type === 'error' && /Hedef 2 denetimde sağlanamadı[\s\S]*Son denetim:\n\[Goal check\] The goal is not met yet/.test(e.message)) && !gev.some(e => e.type === 'goal_met'));
   gsrv.close();
   fs.rmSync(gp, { recursive: true });
+}
+
+// bash_output bekleme (Await): çıktı eşleşene, süreç bitene ya da süre dolana kadar; ilk okumada görülmüş çıktı sayılmaz.
+{
+  const bctx = { chat: newChat(os.tmpdir()), shell: 'bash' as const, timeoutSec: 10, signal: sig, resultCap: 10_000, permit: async () => ({ allow: true }), setMode: () => {} };
+  const defs = toolDefs('bash', 'default', 10);
+  const tool = (name: string, args: Record<string, unknown>) => runTool({ id: 'x', name, args }, bctx, defs);
+  const start = async (cmd: string) => /with id (bash_\d+)/.exec((await tool('bash', { command: cmd, run_in_background: true })).content)![1];
+  assert.match(JSON.stringify(defs.find(d => d.name === 'bash_output')!.parameters), /default 10, max 600/);
+  const srvId = await start(`node -e "setTimeout(() => console.log('Server ready on 3000'), 5000); setInterval(() => {}, 1000)"`);
+  let t0 = Date.now();
+  let r = await tool('bash_output', { id: srvId, wait_for: 'READY on \\d+', timeout: 20 });
+  assert.match(r.content, /Matched \/READY on \\d\+\/\.[\s\S]*Server ready on 3000/, r.content);
+  assert.ok(Date.now() - t0 < 6000, 'eşleşince hemen döner');
+  assert.equal(r.meta?.summary, 'eşleşti');
+  t0 = Date.now();
+  r = await tool('bash_output', { id: srvId, wait_for: 'never', timeout: 1 });
+  assert.match(r.content, /Still running after waiting 1s \(no match for \/never\/\)/);
+  assert.ok(Date.now() - t0 >= 900 && r.meta?.summary === '1 sn doldu, çalışıyor');
+  assert.match((await tool('bash_output', { id: srvId, wait_for: '(' })).content, /not a valid regular expression/);
+  await tool('kill_shell', { id: srvId });
+  const jobId = await start(`node -e "setTimeout(() => { console.log('bitti'); process.exit(3) }, 5000)"`);
+  r = await tool('bash_output', { id: jobId, timeout: 20 });
+  assert.match(r.content, /exited with code 3[\s\S]*bitti/, r.content);
+  assert.equal(r.meta?.summary, 'bitti (kod 3)');
+  // Kapanış: killAllBackground döndüğünde torun süreç de ölmüş olmalı (Electron hemen çıkar, asenkron kill yetişmez).
+  const first = (await tool('bash', { command: `node -e "console.log('PID ' + process.pid); setInterval(() => {}, 1000)"`, run_in_background: true })).content;
+  const gcId = /with id (bash_\d+)/.exec(first)![1];
+  const gcOut = /PID \d+/.test(first) ? first : (await tool('bash_output', { id: gcId, wait_for: 'PID \\d+', timeout: 20 })).content;
+  const gcPid = Number(/PID (\d+)/.exec(gcOut)![1]);
+  killAllBackground();
+  assert.throws(() => process.kill(gcPid, 0), /ESRCH/, 'killAllBackground dönünce süreç ağacı ölmüş olmalı');
 }
 
 console.log('agent.check: tamam');
