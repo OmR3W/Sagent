@@ -65,10 +65,11 @@ export const MessageBubble: React.FC<Props> = ({ msg, results, running, onRewind
       <div className="message-row message-row--user">
         <div className="message-bubble message-bubble--user">
           {images.map((src, k) => <img key={k} src={src} alt="Ek" className="message-image" />)}
-          {msg.attachedFiles?.length || msg.ide ? (
+          {msg.attachedFiles?.length || msg.attachedChats?.length || msg.ide ? (
             <div className="message-attached">
               {msg.ide && <span className="file-chip file-chip--ide" title={msg.ide.path}>⧉ {ideLabel(msg.ide)}</span>}
               {msg.attachedFiles?.map(f => <span key={f} className="file-chip" title={f}>@{baseName(f)}</span>)}
+              {msg.attachedChats?.map(c => <span key={c.id} className="file-chip file-chip--chat" title="Geçmiş sohbet">💬 {c.title}</span>)}
             </div>
           ) : null}
           <div className="message-text">{msg.content}</div>

@@ -1,6 +1,7 @@
 import React, { useRef, useEffect, useState, useMemo } from 'react';
 import type { Message, PermissionDecision, PermissionRequest } from '../types';
 import type { Notice } from '../hooks/useChat';
+import { fold } from '../text';
 import { MessageBubble } from './MessageBubble';
 import { PermissionCard } from './PermissionCard';
 
@@ -16,6 +17,8 @@ interface Props {
   onRewind: (id: string) => void;
   onApplyCode: (code: string) => void;
   onRunCommand: (cmd: string) => void;
+  /** Sohbet aramasından gelindi: index'teki mesaja kaydır, sorguyu vurgula (n her açılışta değişir). */
+  focus?: { index: number; query: string; n: number } | null;
 }
 
 const StatusLine: React.FC<{ text: string }> = ({ text }) => {
@@ -49,9 +52,12 @@ export const ChatArea: React.FC<Props> = (p) => {
       onApplyCode: (c: string) => cb.current.onApplyCode(c),
       onRunCommand: (c: string) => cb.current.onRunCommand(c),
     };
-    return p.messages
-      .filter(m => !(m.role === 'tool' && m.toolCallId))
-      .map((m, i) => <MessageBubble key={m.id ?? i} msg={m} results={results} running={p.running} {...handlers} />);
+    // data-msg: konuşmadaki sıra (arama sonucu buraya kaydırır); display: contents düzeni değiştirmez.
+    return p.messages.map((m, i) => (m.role === 'tool' && m.toolCallId ? null : (
+      <div key={m.id ?? i} data-msg={i} className="message-slot">
+        <MessageBubble msg={m} results={results} running={p.running} {...handlers} />
+      </div>
+    )));
   }, [p.messages, p.running]);
 
   const nearBottom = () => {
@@ -62,6 +68,31 @@ export const ChatArea: React.FC<Props> = (p) => {
   useEffect(() => {
     if (nearBottom()) endRef.current?.scrollIntoView({ behavior: 'auto' });
   }, [p.messages, p.streaming, p.permission, p.status, p.notice]);
+
+  // Otomatik en alta kaydırmadan sonra çalışır (aynı işlemede, sonra tanımlı).
+  useEffect(() => {
+    const f = p.focus;
+    CSS.highlights.delete('chat-search');
+    const row = f && f.index >= 0 ? containerRef.current?.querySelector(`[data-msg="${f.index}"] > *`) : null;
+    if (!f || !(row instanceof HTMLElement)) return;
+    if (row instanceof HTMLDetailsElement) row.open = true; // özet
+    const q = fold(f.query.trim()), ranges: Range[] = [];
+    const walk = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n && q; n = walk.nextNode()) {
+      const t = fold(n.textContent ?? '');
+      for (let i = t.indexOf(q); i >= 0; i = t.indexOf(q, i + q.length)) {
+        const r = new Range();
+        r.setStart(n, i);
+        r.setEnd(n, i + q.length);
+        ranges.push(r);
+      }
+    }
+    if (ranges.length) CSS.highlights.set('chat-search', new Highlight(...ranges));
+    (ranges[0]?.startContainer.parentElement ?? row).scrollIntoView({ block: 'center' });
+    row.classList.add('message-flash');
+    const t = setTimeout(() => row.classList.remove('message-flash'), 1600);
+    return () => clearTimeout(t);
+  }, [p.focus]);
 
   const { streaming, running } = p;
   const statusText = p.status || (streaming.reasoning && !streaming.text ? 'Düşünüyor…' : streaming.text ? 'Yazıyor…' : 'Çalışıyor…');

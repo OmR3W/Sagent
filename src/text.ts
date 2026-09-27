@@ -43,6 +43,31 @@ export function searchRegex(q: SearchQuery): RegExp | string {
 }
 
 
+/** Harf ve aksan duyarsız arama için katlar (İ/I/ı → i, Ş → s); uzunluk korunur, konumlar özgün metne denk gelir. */
+export const fold = (s: string) => s.replace(/[\u0080-￿]|[A-Z]/g, c => {
+  const f = c.toLocaleLowerCase('tr').normalize('NFD')[0].replace('ı', 'i');
+  return f.length === c.length ? f : c;
+});
+
+export interface ChatHit { index: number; before: string; match: string; after: string }
+
+/** Sohbette görünen metinde (kullanıcı, asistan, özet) arama: mesaj başına ilk eşleşme; count = eşleşen mesaj sayısı. */
+export function searchChat(messages: { role: string; content?: string }[], query: string, limit: number): { hits: ChatHit[]; count: number } {
+  const q = fold(query.trim()), hits: ChatHit[] = [];
+  let count = 0;
+  if (!q) return { hits, count };
+  const flat = (s: string) => s.replace(/\s+/g, ' ');
+  messages.forEach((m, index) => {
+    const text = m.role === 'tool' ? '' : m.content ?? '';
+    const at = fold(text).indexOf(q);
+    if (at < 0) return;
+    if (++count > limit) return;
+    const from = Math.max(0, at - 40), to = at + q.length;
+    hits.push({ index, before: (from ? '…' : '') + flat(text.slice(from, at)).trimStart(), match: text.slice(at, to), after: flat(text.slice(to, to + 80)) + (to + 80 < text.length ? '…' : '') });
+  });
+  return { hits, count };
+}
+
 /** Değiştir kutusu: arama gibi satır satır (eşleşme satır sonunu aşmaz); regex kapalıyken "$" düz karakterdir. */
 export const replaceText = (text: string, re: RegExp, replacement: string, regex?: boolean) =>
   text.split(/(\r?\n)/).map((s, i) => (i % 2 ? s : s.replace(re, regex ? replacement : replacement.replace(/\$/g, '$$$$')))).join('');

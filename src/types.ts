@@ -1,3 +1,5 @@
+import type { ChatHit } from './text.ts';
+
 export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'bypass';
 
 export interface SagentSettings {
@@ -151,6 +153,8 @@ export interface Message {
   attached?: string;
   /** @ ile eklenen dosya yolları. */
   attachedFiles?: string[];
+  /** @ ile eklenen geçmiş sohbetler; içerikleri gönderilirken modele eklenir. */
+  attachedChats?: ChatRef[];
   /** Gönderilirken editörde açık olan dosya / seçim. */
   ide?: IdeContext;
 }
@@ -237,6 +241,18 @@ export interface SessionSummary {
   createdAt: string;
   updatedAt: string;
   totalTokens: number;
+}
+
+export interface ChatRef { id: string; title: string }
+
+/** Sohbet geçmişinde arama sonucu: oturum başına ilk birkaç eşleşme. */
+export interface SessionHit {
+  id: string;
+  title: string;
+  updatedAt: string;
+  hits: ChatHit[];
+  /** Eşleşen mesaj sayısı. */
+  count: number;
 }
 
 export interface FileItem {

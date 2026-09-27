@@ -1,5 +1,5 @@
-import React from 'react';
-import type { SessionSummary } from '../types';
+import React, { useEffect, useState } from 'react';
+import type { SessionHit, SessionSummary } from '../types';
 import { baseName } from '../paths';
 import { FileTree } from './FileTree';
 
@@ -21,6 +21,8 @@ interface SidebarProps {
   contextFiles: string[];
   onSelectSession: (id: string) => void;
   onDeleteSession: (id: string) => void;
+  /** Arama sonucu: sohbeti açar, index'teki mesaja gider (-1 = yalnız başlık eşleşti). */
+  onOpenHit: (id: string, index: number, query: string) => void;
   onSelectFolder: () => void;
   onOpenFile: (path: string) => void;
   onToggleContext: (path: string) => void;
@@ -28,8 +30,18 @@ interface SidebarProps {
 
 export const Sidebar: React.FC<SidebarProps> = ({
   tab, onTab, search, git, gitCount, sessions, currentSessionId, busy, root, activeFile, contextFiles,
-  onSelectSession, onDeleteSession, onSelectFolder, onOpenFile, onToggleContext,
+  onSelectSession, onDeleteSession, onOpenHit, onSelectFolder, onOpenFile, onToggleContext,
 }) => {
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState<SessionHit[] | null>(null);
+  // Yazmayı bitirince ara; oturumlar değişince (kayıt, silme) sonuçlar tazelenir.
+  useEffect(() => {
+    if (!query.trim()) { setResults(null); return; }
+    let live = true;
+    const t = setTimeout(() => window.sagentAPI.searchSessions(query).then((r: SessionHit[]) => { if (live) setResults(r); }), 200);
+    return () => { live = false; clearTimeout(t); };
+  }, [query, sessions]);
+
   const tabs: [SideTab, string, string][] = [['files', 'Gezgin', 'Ctrl+Shift+E'], ['search', 'Ara', 'Ctrl+Shift+F'], ['git', 'Git', 'Ctrl+Shift+G'], ['chat', 'Sohbetler', '']];
 
   return (
@@ -58,6 +70,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {root && <div className="sidebar-pane" hidden={tab !== 'git'}>{git}</div>}
 
         {tab === 'chat' && (
+          <input
+            className="session-search"
+            type="search"
+            placeholder="Sohbetlerde ara…"
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Escape' && query) { e.preventDefault(); setQuery(''); } }}
+          />
+        )}
+        {tab === 'chat' && results && (
+          <div className="session-list">
+            {!results.length && <div className="session-empty">Eşleşen sohbet yok.</div>}
+            {results.map(r => (
+              <div key={r.id} className="session-result">
+                <div className={`session-item ${currentSessionId === r.id ? 'session-item--active' : ''}`} onClick={() => onOpenHit(r.id, r.hits[0]?.index ?? -1, query)}>
+                  <div className="session-title">{r.title}</div>
+                  {r.count > 0 && <span className="session-tokens">{r.count} mesaj</span>}
+                </div>
+                {r.hits.map(h => (
+                  <div key={h.index} className="session-hit" onClick={() => onOpenHit(r.id, h.index, query)}>
+                    {h.before}<mark>{h.match}</mark>{h.after}
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        )}
+        {tab === 'chat' && !results && (
           <div className="session-list">
             {sessions.map(s => (
               <div key={s.id} className={`session-item ${currentSessionId === s.id ? 'session-item--active' : ''}`}>

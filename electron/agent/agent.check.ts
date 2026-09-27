@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import http from 'node:http';
 import { decide, parseRules, toolDenied } from './rules.ts';
-import { alwaysRule, autoAllowed, cutIndex, modelView, runAgent, sideQuestion, type RunOptions } from './loop.ts';
+import { alwaysRule, autoAllowed, cutIndex, modelView, pastChatText, runAgent, sideQuestion, type RunOptions } from './loop.ts';
 import { loadAgents, loadSkills, parseFrontmatter, skillList, skillPrompt } from './skills.ts';
 import { cleanCompletion, cleanNextEdit, fimPrompt, stripFence } from './assist.ts';
 import { editPermission, hookToolName, interpret, loadHooks, matches, runHooks, settingsPath, type HookOutcome } from './hooks.ts';
@@ -75,6 +75,12 @@ const calls: Message[] = [
   { role: 'tool', toolCallId: 'q', name: 'glob', content: 'ok' },
 ];
 assert.equal(cutIndex(calls, 0, 100), 4, 'kuyruk yetim araç sonucuyla başlamaz');
+// @ geçmiş sohbet: son özetten sonrası, araç çağrısı ve sonucuyla; uzunsa baş + son
+const past = pastChatText(long, 10_000);
+assert.ok(past.startsWith('[earlier summary]\nÖZET') && !past.includes('eski\n'), `özetten öncesi yok: ${past.slice(0, 80)}`);
+assert.match(past, /→ bash\(\{\}\)\n\n\[tool result: bash\]\n\[Old tool output removed/);
+const big = pastChatText([{ role: 'user', content: 'BAŞ' + 'a'.repeat(5000) }, { role: 'assistant', content: 'b'.repeat(5000) + 'SON' }], 1000);
+assert.ok(big.length < 1010 && big.includes('BAŞ') && big.endsWith('SON') && big.includes('\n…\n'), 'bütçe: baş + son');
 
 // İzinler
 const root = path.resolve('proj');

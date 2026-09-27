@@ -180,9 +180,14 @@ const SUMMARY_PROMPT = `You are summarizing a coding session so the work can con
 - Current state and the remaining next steps
 Be specific. Do not invent anything. Keep it under 600 words.`;
 
+/** Bütçeyi aşan metin: baştan %30, sondan %70. */
+const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max * 0.3)}\n…\n${text.slice(text.length - max * 0.7)}` : text);
+
+/** @ ile eklenen geçmiş sohbet: modelin o sohbette son gördüğü kısmın (son özetten sonrası) düz metni. */
+export const pastChatText = (transcript: Message[], maxChars: number) => clip(flatten(modelView(transcript)), maxChars);
+
 async function summarize(llm: LlmConfig, messages: Message[], budgetChars: number, signal: AbortSignal, focus?: string): Promise<string> {
-  const text = flatten(messages);
-  const clipped = text.length > budgetChars ? `${text.slice(0, budgetChars * 0.3)}\n…\n${text.slice(text.length - budgetChars * 0.7)}` : text;
+  const clipped = clip(flatten(messages), budgetChars);
   const res = await llmChat({ ...llm, temperature: 0.2 }, {
     system: SUMMARY_PROMPT,
     messages: [{ role: 'user', content: `${clipped}\n\n---\nSummarize the session above.${focus ? ` Focus on: ${focus}` : ''}` }],

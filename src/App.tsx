@@ -77,6 +77,7 @@ function App() {
   const [sideTab, setSideTab] = useState<SideTab>('files');
   const [searchFocus, setSearchFocus] = useState(0);
   const [diff, setDiff] = useState<DiffSpec | null>(null);
+  const [focusMsg, setFocusMsg] = useState<{ index: number; query: string; n: number } | null>(null);
   const problems = useProblems(project.root);
   const counts = countProblems(problems);
   const git = useGit(project.root);
@@ -198,6 +199,12 @@ function App() {
               const s = await loadSession(id);
               if (s) chat.loadChat(id, s.messages, s.worktree);
             }}
+            onOpenHit={async (id, index, query) => {
+              const s = await loadSession(id);
+              if (!s) return;
+              chat.loadChat(id, s.messages, s.worktree);
+              setFocusMsg({ index, query, n: Date.now() });
+            }}
             onDeleteSession={async id => {
               const s = await loadSession(id);
               chat.discard(id);
@@ -273,6 +280,7 @@ Projeye birleştirilmemiş değişiklikler kaybolur.`)) await window.sagentAPI.w
             onRewind={chat.rewind}
             onApplyCode={handleApplyCode}
             onRunCommand={runInTerminal}
+            focus={focusMsg}
           />
           <ChatInput
             input={chat.input}
@@ -295,6 +303,9 @@ Projeye birleştirilmemiş değişiklikler kaybolur.`)) await window.sagentAPI.w
             usage={chat.usage}
             btw={chat.btw}
             onCloseBtw={chat.closeBtw}
+            sessions={sessions.filter(s => s.id !== chat.chatId)}
+            contextChats={chat.contextChats}
+            onToggleContextChat={chat.toggleContextChat}
           />
         </div>
       </div>

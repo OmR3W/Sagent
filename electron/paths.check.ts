@@ -1,7 +1,7 @@
 // Çalıştır: node electron/paths.check.ts
 import { dirName, ideLabel, joinPath, rankFiles, relPath } from '../src/paths.ts';
 import { diffLines, hunkText, minimalEdit } from '../src/diff.ts';
-import { applyTextEdits, parseGitStatus, replaceText, searchRegex } from '../src/text.ts';
+import { applyTextEdits, fold, parseGitStatus, replaceText, searchChat, searchRegex } from '../src/text.ts';
 
 function eq(actual: unknown, expected: unknown, name: string) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
@@ -71,5 +71,23 @@ eq(minimalEdit('const foo = foo + 1;', 'const bar = bar + 1;'), { start: 6, end:
 eq(minimalEdit('aa', 'aaa'), { start: 2, end: 2, text: 'a' }, 'tekrarlı ekleme');
 eq(minimalEdit('x', 'x'), null, 'değişiklik yok');
 eq(hunkText(['a', 'b', 'c'], ['a', 'B', 'c', 'd']), '@@ line 2\n-b\n+B\n@@ line 4\n+d', 'son düzenlemeler');
+
+eq(fold('İSTANBUL Işık ŞEKER çağ'), 'istanbul isik seker cag', 'Türkçe harf/aksan katlama');
+eq(fold('IDE Übung'), 'ide ubung', 'İngilizce/Almanca');
+eq(fold('a😀B').length, 'a😀B'.length, 'uzunluk korunur');
+{
+  const msgs = [
+    { role: 'user', content: 'Işık modülünü düzelt' },
+    { role: 'tool', content: 'ışık ışık' },
+    { role: 'assistant', content: 'x'.repeat(50) + ' ışık\n\nbitti ' + 'y'.repeat(100) },
+    { role: 'assistant', content: 'başka ışık' },
+  ];
+  const r = searchChat(msgs, 'ISIK', 2);
+  eq(r.count, 3, 'araç çıktısı hariç eşleşen mesaj sayısı');
+  eq(r.hits.map(h => [h.index, h.match]), [[0, 'Işık'], [2, 'ışık']], 'limit ve özgün yazım');
+  eq(r.hits[1].before, '…' + 'x'.repeat(39) + ' ', 'önce: 40 karakter, kırpıldı işareti');
+  eq(r.hits[1].after, ' bitti ' + 'y'.repeat(72) + '…', 'sonra: satır sonları tek boşluk');
+  eq(searchChat(msgs, '  ', 3), { hits: [], count: 0 }, 'boş sorgu');
+}
 
 console.log('paths: tamam');

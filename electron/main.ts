@@ -8,7 +8,8 @@ import { LMStudioClient } from '@lmstudio/sdk'
 import { DEFAULT_SETTINGS, type AgentEvent, type McpServerStatus, type Message, type PermissionDecision, type PermissionMode, type PermissionRequest, type SagentSettings } from '../src/types.ts'
 import { chat as llmChat, ollama, roleModel, type LlmConfig } from './agent/llm.ts'
 import { cleanCompletion, COMMIT_SYSTEM, commitPrompt, COMPLETE_SYSTEM, cleanNextEdit, EDIT_SYSTEM, editPrompt, FIM_STOP, fimPrompt, NEXT_EDIT_SYSTEM, nextEditPrompt, stripFence, type InlineEditRequest, type NextEditRequest } from './agent/assist.ts'
-import { compactNow, runAgent, sideQuestion } from './agent/loop.ts'
+import { compactNow, pastChatText, runAgent, sideQuestion } from './agent/loop.ts'
+import { fold, searchChat } from '../src/text.ts'
 import { closeMcp, syncMcp } from './agent/mcp.ts'
 import { editPermission, loadHooks, settingsPath as claudeSettings, type Hook, type SettingsScope } from './agent/hooks.ts'
 import { parseRules, type Rule } from './agent/rules.ts'
@@ -338,7 +339,7 @@ function endRun(chatId: string, run: Run) {
   if (runs.get(chatId) === run) runs.delete(chatId)
 }
 
-/** @ ile eklenen dosyaları ve editör bağlamını mesaja gömer; eklenen dosyalar "okunmuş" sayılır (düzenlenebilsinler). */
+/** @ ile eklenen dosyaları, geçmiş sohbetleri ve editör bağlamını mesaja gömer; eklenen dosyalar "okunmuş" sayılır (düzenlenebilsinler). */
 async function expandAttachments(msg: Message, chat: ChatState): Promise<Message> {
   if (msg.attached) return msg
   const rel = (abs: string) => isInside(chat.root, abs) ? toPosix(path.relative(chat.root, abs)) : abs
@@ -354,6 +355,16 @@ async function expandAttachments(msg: Message, chat: ChatState): Promise<Message
     } catch { /* silinmiş dosya: atla */ }
   }
   const out = parts.length ? [`The user attached these files:\n${parts.join('\n')}`] : []
+  // ponytail: sohbet başına sabit pay (bağlamın ~%20'si, en çok 12k karakter); daha uzunsa özet modeliyle özetlenebilir.
+  const chatChars = Math.round(Math.min(12_000, (settings.contextLength || 32_768) * 0.7))
+  const past: string[] = []
+  for (const c of msg.attachedChats ?? []) {
+    try {
+      const s = JSON.parse(await fs.readFile(sessionFile(c.id), 'utf-8'))
+      past.push(`<past_chat title="${String(s.title ?? c.title).replace(/"/g, "'")}" updated="${s.updatedAt}">\n${pastChatText(s.messages ?? [], chatChars)}\n</past_chat>`)
+    } catch { /* silinmiş sohbet: atla */ }
+  }
+  if (past.length) out.push(`The user referenced these earlier chats for context (they are not part of this conversation):\n${past.join('\n')}`)
   const ide = msg.ide
   if (ide) {
     const file = rel(path.resolve(chat.root, ide.path))
@@ -857,6 +868,24 @@ ipcMain.handle('get-sessions', async () => {
     console.error('get-sessions error:', error)
     return []
   }
+})
+
+/** Sohbet geçmişinde arama: başlık ya da görünen mesaj metni (harf/aksan duyarsız). */
+// ponytail: her aramada bütün oturum dosyaları okunur; yüzlerce büyük oturumda yavaşlarsa dizin tutulur.
+ipcMain.handle('search-sessions', async (_e, query: string) => {
+  const q = String(query ?? '').trim()
+  if (!q) return []
+  const dir = getSessionsDir()
+  const out = []
+  for (const file of await fs.readdir(dir)) {
+    if (!file.endsWith('.json')) continue
+    try {
+      const s = JSON.parse(await fs.readFile(path.join(dir, file), 'utf-8'))
+      const { hits, count } = searchChat(s.messages ?? [], q, 3)
+      if (count || fold(s.title ?? '').includes(fold(q))) out.push({ id: s.id, title: s.title, updatedAt: s.updatedAt, hits, count })
+    } catch { /* bozuk dosya */ }
+  }
+  return out.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
 })
 
 ipcMain.handle('get-session', async (_e, id: string) => {

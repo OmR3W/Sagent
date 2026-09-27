@@ -1,8 +1,9 @@
 import React, { useRef, useState, useMemo, useEffect } from 'react';
-import type { IdeContext, Message, PermissionMode } from '../types';
+import type { ChatRef, IdeContext, Message, PermissionMode, SessionSummary } from '../types';
 import { MODES, type Btw, type Usage } from '../hooks/useChat';
 import { Markdown } from './MessageBubble';
 import { baseName, dirName, ideLabel, joinPath, rankFiles, samePath } from '../paths';
+import { fold } from '../text';
 
 interface ChatInputProps {
   input: string;
@@ -27,7 +28,13 @@ interface ChatInputProps {
   queued: Message[];
   btw: Btw | null;
   onCloseBtw: () => void;
+  /** @ menüsündeki geçmiş sohbetler (açık olan hariç). */
+  sessions: SessionSummary[];
+  contextChats: ChatRef[];
+  onToggleContextChat: (c: ChatRef) => void;
 }
+
+type AtItem = { file: string } | { chat: SessionSummary };
 
 interface Command { name: string; description: string; hint?: string }
 const BUILTIN: Command[] = [
@@ -41,6 +48,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   input, onInputChange, onSend, onStop, running, isConnected,
   contextFiles, onToggleContextFile, attachedImage, onImageAttach,
   root, ide, onDismissIde, mode, onModeChange, onCycleMode, usage, queued, btw, onCloseBtw,
+  sessions, contextChats, onToggleContextChat,
 }) => {
   const [projectFiles, setProjectFiles] = useState<string[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -74,7 +82,13 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     e.target.value = '';
   };
 
-  const atMatches = useMemo(() => (atQuery === null ? [] : rankFiles(projectFiles, atQuery, 8)), [atQuery, projectFiles]);
+  // @ menüsü: önce dosyalar, sonra başlığı eşleşen geçmiş sohbetler (sorgu boşken en yeni 3'ü).
+  const atItems = useMemo<AtItem[]>(() => {
+    if (atQuery === null) return [];
+    const q = fold(atQuery);
+    const chats = sessions.filter(s => fold(s.title).includes(q)).slice(0, q ? 4 : 3);
+    return [...rankFiles(projectFiles, atQuery, 8).map(file => ({ file })), ...chats.map(chat => ({ chat }))];
+  }, [atQuery, projectFiles, sessions]);
 
   const slashMatches = useMemo(() => {
     if (slashQuery === null) return [];
@@ -112,10 +126,14 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     setSelectedIndex(0);
   };
 
-  const pickFile = (rel: string) => {
-    if (atStartIndex === -1 || !root) return;
-    const fullPath = joinPath(root, rel);
-    if (!contextFiles.some(f => samePath(f, fullPath))) onToggleContextFile(fullPath);
+  const pickAt = (item: AtItem) => {
+    if (atStartIndex === -1) return;
+    if ('chat' in item) {
+      if (!contextChats.some(c => c.id === item.chat.id)) onToggleContextChat({ id: item.chat.id, title: item.chat.title });
+    } else if (root) {
+      const fullPath = joinPath(root, item.file);
+      if (!contextFiles.some(f => samePath(f, fullPath))) onToggleContextFile(fullPath);
+    }
     const cursor = textareaRef.current?.selectionStart ?? input.length;
     const before = input.slice(0, atStartIndex);
     onInputChange(before + input.slice(cursor));
@@ -137,7 +155,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     });
   };
 
-  const menuSize = slashMatches.length || (atQuery !== null ? atMatches.length : 0);
+  const menuSize = slashMatches.length || atItems.length;
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (menuSize > 0) {
@@ -147,7 +165,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       const typed = e.key === 'Enter' && slashMatches.some(c => c.name === slashQuery);
       if ((e.key === 'Enter' || e.key === 'Tab') && !typed) {
         e.preventDefault();
-        if (slashMatches.length) pickCommand(slashMatches[selectedIndex]); else pickFile(atMatches[selectedIndex]);
+        if (slashMatches.length) pickCommand(slashMatches[selectedIndex]); else pickAt(atItems[selectedIndex]);
         return;
       }
       if (e.key === 'Escape') { e.preventDefault(); closeAtMenu(); setSlashQuery(null); return; }
@@ -179,7 +197,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           </div>
         )}
 
-        {(contextFiles.length > 0 || ide) && (
+        {(contextFiles.length > 0 || contextChats.length > 0 || ide) && (
           <div className="message-attached">
             {ide && (
               <span className="file-chip file-chip--ide" title={`${ide.path}\nMesajla birlikte editör bağlamı olarak gider`}>
@@ -191,19 +209,27 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 @{baseName(f)} <button onClick={() => onToggleContextFile(f)}>✕</button>
               </span>
             ))}
+            {contextChats.map(c => (
+              <span key={c.id} className="file-chip file-chip--chat" title={`Geçmiş sohbet: ${c.title}\nİçeriği mesajla birlikte modele gider`}>
+                💬 {c.title} <button onClick={() => onToggleContextChat(c)}>✕</button>
+              </span>
+            ))}
           </div>
         )}
 
-        {atQuery !== null && atMatches.length > 0 && (
+        {atItems.length > 0 && (
           <div className="chat-mention-menu">
-            {atMatches.map((f, i) => (
+            {atItems.map((it, i) => (
               <div
-                key={f}
+                key={'chat' in it ? it.chat.id : it.file}
                 className={`chat-mention-item ${i === selectedIndex ? 'chat-mention-item--active' : ''}`}
-                onMouseDown={e => { e.preventDefault(); pickFile(f); }}
+                ref={i === selectedIndex ? el => el?.scrollIntoView({ block: 'nearest' }) : undefined}
+                onMouseDown={e => { e.preventDefault(); pickAt(it); }}
                 onMouseEnter={() => setSelectedIndex(i)}
               >
-                {baseName(f)} <span className="chat-mention-dir">{dirName(f)}</span>
+                {'chat' in it
+                  ? <>💬 {it.chat.title} <span className="chat-mention-dir">geçmiş sohbet · {new Date(it.chat.updatedAt).toLocaleDateString()}</span></>
+                  : <>{baseName(it.file)} <span className="chat-mention-dir">{dirName(it.file)}</span></>}
               </div>
             ))}
           </div>

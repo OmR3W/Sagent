@@ -71,6 +71,7 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   checkConnection: () => ipcRenderer.invoke('check-connection'),
   selectFolder: () => ipcRenderer.invoke('select-folder'),
   getSessions: () => ipcRenderer.invoke('get-sessions'),
+  searchSessions: (query) => ipcRenderer.invoke('search-sessions', query),
   getSession: (id) => ipcRenderer.invoke('get-session', id),
   saveSession: (session) => ipcRenderer.invoke('save-session', session),
   deleteSession: (id) => ipcRenderer.invoke('delete-session', id),
