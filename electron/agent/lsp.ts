@@ -3,7 +3,7 @@
 // Tanılar sunucu destekliyorsa istekle (LSP 3.17 pull), değilse yayınla (push) alınır.
 // ponytail: sadece stdio; tanılar sadece açılan dosyalar için (düzenleme başka dosyada kırdığını göstermez); push'ta "tamamlandı"
 // sinyali olmadığından son yayından sonra 500 ms sessizlik beklenir.
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -92,6 +92,13 @@ export function which(cmd: string): string | null {
   return null;
 }
 
+/** which() ile bulunan programı başlatır. Node .cmd/.bat'ı kabuksuz başlatmıyor; onlar kabukta tek komut satırı olarak. */
+export function spawnExe(exe: string, args: string[], opts: SpawnOptions): ChildProcess {
+  return /\.(cmd|bat)$/i.test(exe)
+    ? spawn([exe, ...args].map(a => (/[\s"&|<>^]/.test(a) ? `"${a.replace(/"/g, '""')}"` : a)).join(' '), { ...opts, shell: true })
+    : spawn(exe, args, opts);
+}
+
 const norm = (p: string) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
 const uriPath = (uri: string) => { try { return fileURLToPath(uri); } catch { return null; } };
 
@@ -122,9 +129,7 @@ class Client {
     this.cfg = cfg;
     this.root = root;
     const args = cfg.args ?? [], opts = { cwd: root, windowsHide: true, env: { ...process.env, ...cfg.env } };
-    this.proc = /\.(cmd|bat)$/i.test(exe) // Node .cmd/.bat'ı kabuksuz başlatmıyor; kabukta tek komut satırı olarak
-      ? spawn([exe, ...args].map(a => (/[\s"&|<>^]/.test(a) ? `"${a.replace(/"/g, '""')}"` : a)).join(' '), { ...opts, shell: true })
-      : spawn(exe, args, opts);
+    this.proc = spawnExe(exe, args, opts);
     this.proc.stdout!.on('data', d => this.onData(d));
     this.proc.stderr!.setEncoding('utf8').on('data', d => { this.stderr = (this.stderr + d).slice(-2000); });
     this.proc.stdin!.on('error', () => {});

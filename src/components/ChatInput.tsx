@@ -1,5 +1,5 @@
 import React, { useRef, useState, useMemo, useEffect } from 'react';
-import type { ChatRef, IdeContext, Message, PermissionMode, PickedElement, SessionSummary } from '../types';
+import type { AcpAgentInfo, ChatRef, IdeContext, Message, PermissionMode, PickedElement, SessionSummary } from '../types';
 import { MODES, type Btw, type Usage } from '../hooks/useChat';
 import { Markdown } from './MessageBubble';
 import { baseName, dirName, ideLabel, joinPath, rankFiles, samePath } from '../paths';
@@ -27,6 +27,10 @@ interface ChatInputProps {
   onDismissIde: () => void;
   mode: PermissionMode;
   onModeChange: (m: PermissionMode) => void;
+  /** Sohbeti yürüten ajan: '' = Sagent, yoksa ACP ajanı. */
+  agents: AcpAgentInfo[];
+  agent: string;
+  onAgentChange: (id: string) => void;
   onCycleMode: () => void;
   usage: Usage | null;
   /** Ajan çalışırken yazılıp sıraya giren mesajlar. */
@@ -55,6 +59,7 @@ const BUILTIN: Command[] = [
   { name: 'btw', description: 'Yan soru: konuşmaya eklenmez, araç kullanmaz; ajan çalışırken de sorulur', hint: '<soru>' },
   { name: 'permissions', description: 'İzin kurallarını düzenle (izin ver / sor / engelle)' },
   { name: 'mcp', description: 'MCP sunucuları: durum, onay, giriş/çıkış' },
+  { name: 'agents', description: 'Dış ajanlar (Claude Code, Codex, Gemini CLI…): seçim, giriş, özel ajanlar' },
   { name: 'plugin', description: "Plugin'leri ve pazar yerlerini yönet (Claude Code ile ortak)" },
 ];
 
@@ -68,7 +73,7 @@ const NOTE_TARGETS: { target: NoteTarget; label: string; hint: string }[] = [
 export const ChatInput: React.FC<ChatInputProps> = ({
   input, onInputChange, onSend, onStop, running, isConnected,
   contextFiles, onToggleContextFile, attachedImage, onImageAttach, element, onDismissElement, onNote,
-  root, ide, onDismissIde, mode, onModeChange, onCycleMode, usage, queued, btw, onCloseBtw,
+  root, ide, onDismissIde, mode, onModeChange, onCycleMode, agents, agent, onAgentChange, usage, queued, btw, onCloseBtw,
   sessions, contextChats, onToggleContextChat, onTimeline,
 }) => {
   const [projectFiles, setProjectFiles] = useState<string[]>([]);
@@ -341,6 +346,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           <div className="chat-input-tools">
             <input type="file" accept="image/*" ref={fileInputRef} onChange={handleImageUpload} style={{ display: 'none' }} id="image-upload" />
             <label htmlFor="image-upload" className="chat-attach-btn" title="Resim ekle">📎</label>
+            <select className="mode-select agent-select" value={agent} onChange={e => onAgentChange(e.target.value)} title="Sohbeti yürüten ajan (Ayarlar → Ajanlar: giriş ve özel ajanlar)">
+              <option value="">Sagent</option>
+              {agent && !agents.some(a => a.id === agent) && <option value={agent}>{agent}</option>}
+              {agents.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+            </select>
             <select
               className={`mode-select mode-select--${mode}`}
               value={mode}

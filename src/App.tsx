@@ -28,7 +28,7 @@ import { useSettings } from './hooks/useSettings';
 import { useSession } from './hooks/useSession';
 import { useProject } from './hooks/useProject';
 import { useChat } from './hooks/useChat';
-import type { Checkpoint, IdeContext } from './types';
+import type { AcpAgentInfo, Checkpoint, IdeContext } from './types';
 import { baseName } from './paths';
 
 type Panel = 'terminal' | 'problems' | 'debug';
@@ -99,6 +99,9 @@ function App() {
   };
 
   const mode = settings.permissionMode ?? 'default';
+  /** Sohbet ajanı seçicisi için ACP ajanları (özel ajanlar değişince yenilenir). */
+  const [agents, setAgents] = useState<AcpAgentInfo[]>([]);
+  useEffect(() => { window.sagentAPI.acpAgents().then((r: { agents: AcpAgentInfo[] }) => setAgents(r.agents)); }, [settings.acpAgents]);
   const [settingsSection, setSettingsSection] = useState<string>();
   const chat = useChat({
     currentPath: project.root,
@@ -334,7 +337,7 @@ Projeye birleştirilmemiş değişiklikler kaybolur.`)) await window.sagentAPI.w
             onSend={chat.send}
             onStop={chat.stop}
             running={chat.running}
-            isConnected={isConnected}
+            isConnected={isConnected || !!settings.chatAgent}
             contextFiles={project.contextFiles}
             onToggleContextFile={project.toggleContextFile}
             attachedImage={chat.attachedImage}
@@ -348,6 +351,9 @@ Projeye birleştirilmemiş değişiklikler kaybolur.`)) await window.sagentAPI.w
             mode={mode}
             onModeChange={m => updateSetting('permissionMode', m)}
             onCycleMode={chat.cycleMode}
+            agents={agents}
+            agent={settings.chatAgent ?? ''}
+            onAgentChange={id => updateSetting('chatAgent', id)}
             queued={chat.queued}
             usage={chat.usage}
             btw={chat.btw}
@@ -383,8 +389,8 @@ Projeye birleştirilmemiş değişiklikler kaybolur.`)) await window.sagentAPI.w
         <button className={`statusbar-item ${showPreview ? 'statusbar-item--on' : ''}`} onClick={() => setShowPreview(p => !p)}>
           Tarayıcı
         </button>
-        <button className={`statusbar-item statusbar-model ${isConnected ? '' : 'statusbar-model--off'}`} onClick={() => setShowSettings(true)} title="Model ayarları">
-          <span className="status-dot" /> {isConnected ? modelName : 'Model bağlı değil'}
+        <button className={`statusbar-item statusbar-model ${isConnected || settings.chatAgent ? '' : 'statusbar-model--off'}`} onClick={() => setShowSettings(true)} title="Model ayarları">
+          <span className="status-dot" /> {settings.chatAgent ? agents.find(a => a.id === settings.chatAgent)?.name ?? settings.chatAgent : isConnected ? modelName : 'Model bağlı değil'}
         </button>
       </div>
 
@@ -397,6 +403,7 @@ Projeye birleştirilmemiş değişiklikler kaybolur.`)) await window.sagentAPI.w
           onClose={() => { setShowSettings(false); setSettingsSection(undefined); }}
           root={project.root}
           section={settingsSection}
+          onRunInTerminal={cmd => { setShowSettings(false); setSettingsSection(undefined); runInTerminal(cmd); }}
         />
       )}
       <ElicitDialog />

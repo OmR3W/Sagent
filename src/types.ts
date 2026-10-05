@@ -59,6 +59,10 @@ export interface SagentSettings {
   lspServers?: string;
   /** Düzenlemeden sonra tanılar için en fazla bekleme (saniye). */
   lspWaitSec?: number;
+  /** Sohbeti yürüten ajan: '' = Sagent (seçili model); yoksa ACP ajanının kimliği (Claude Code, Codex, Gemini CLI…). */
+  chatAgent?: string;
+  /** Kullanıcının eklediği ACP ajanları, JSON: { "Ad": { "command": "...", "args": [], "env": {} } }. */
+  acpAgents?: string;
 }
 
 export interface McpServerStatus {
@@ -91,6 +95,10 @@ export interface ElicitField {
   max?: number;
   default?: ElicitValue;
 }
+
+/** Ayarlar ve sohbet için ACP ajanı özeti. */
+export interface AcpAgentInfo { id: string; name: string; description?: string; version?: string }
+export interface AcpAuthMethod { id: string; name: string; description?: string; terminal: boolean }
 
 /** MCP sunucusunun kullanıcıya sorusu: form ya da tarayıcıda açılacak adres. */
 export type McpElicit = { id: string; server: string; message: string } & ({ fields: ElicitField[] } | { url: string });
@@ -150,6 +158,8 @@ export const DEFAULT_SETTINGS: SagentSettings = {
   lsp: true,
   lspServers: '',
   lspWaitSec: 10,
+  chatAgent: '',
+  acpAgents: '',
 };
 
 export interface ToolCall {

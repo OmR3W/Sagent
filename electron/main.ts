@@ -12,6 +12,7 @@ import { compactNow, pastChatText, reviewText, runAgent, sideQuestion } from './
 import { fold, searchChat } from '../src/text.ts'
 import { closeMcp, type ElicitPrompt, loginMcp, logoutMcp, mcpMentions, mcpPrompts, mcpResources, setMcpElicitHandler, syncMcp } from './agent/mcp.ts'
 import { elicitContent } from './agent/elicit.ts'
+import { authenticate as acpAuthenticate, authMethods as acpAuthMethods, closeAcp, connect as acpConnect, customAgents, REGISTRY_URL, registryAgents, runAcp, type AcpAgent } from './agent/acp.ts'
 import type { ElicitResult } from '@modelcontextprotocol/sdk/types.js'
 import { setMcpAuthStore } from './agent/mcpAuth.ts'
 import { editPermission, loadHooks, settingsPath as claudeSettings, type Hook, type SettingsScope } from './agent/hooks.ts'
@@ -312,6 +313,7 @@ app.on('before-quit', () => {
   killTerminals()
   closeMcp()
   closeLsp()
+  closeAcp()
 })
 
 // ---------- Ajan ----------
@@ -620,6 +622,73 @@ ipcMain.handle('permissions-edit', async (_e, root: string | null, scope: Settin
   }
 })
 
+// ---------- Dış ajanlar (ACP) ----------
+
+const registryFile = () => path.join(app.getPath('userData'), 'acp-registry.json')
+let registry: Promise<{ reg: unknown; error?: string }> | null = null
+/** Kayıt defteri uygulama açılışında bir kez indirilir (Yenile ile tekrar); çevrimdışıyken son kopya kullanılır. */
+function loadRegistry(force = false) {
+  if (!registry || force) registry = (async () => {
+    try {
+      const r = await fetch(REGISTRY_URL, { signal: AbortSignal.timeout(15_000) })
+      if (!r.ok) throw new Error(`HTTP ${r.status}`)
+      const reg = await r.json()
+      await fs.writeFile(registryFile(), JSON.stringify(reg)).catch(() => {})
+      return { reg }
+    } catch (err) {
+      const reg = await fs.readFile(registryFile(), 'utf8').then(JSON.parse, () => null)
+      return { reg, error: reg ? undefined : `Ajan kayıt defteri alınamadı: ${describeError(err)}` }
+    }
+  })()
+  return registry
+}
+
+async function acpAgents(force = false): Promise<{ agents: AcpAgent[]; error?: string }> {
+  const { reg, error } = await loadRegistry(force)
+  const custom = customAgents(settings.acpAgents)
+  return { agents: [...custom.agents, ...registryAgents(reg, path.join(app.getPath('userData'), 'acp-agents'))], error: custom.error ?? error }
+}
+
+const findAgent = async (id: string) => {
+  const a = (await acpAgents()).agents.find(x => x.id === id)
+  if (!a) throw new Error(`Ajan bulunamadı: ${id}`)
+  return a
+}
+
+/** Terminal girişi: komut kullanıcının kabuğunda (Sagent terminali) çalışacak tek satır olarak. */
+function shellLine(cmd: string, args: string[], env: Record<string, string>): string {
+  if (resolveShell(settings.shell) === 'powershell') {
+    const q = (x: string) => `'${x.replace(/'/g, "''")}'`
+    return [...Object.entries(env).map(([k, v]) => `$env:${k}=${q(v)}; `), `& ${[cmd, ...args].map(q).join(' ')}`].join('')
+  }
+  const q = (x: string) => (/^[\w@%+=:,./-]+$/.test(x) ? x : `'${x.replace(/'/g, "'\\''")}'`)
+  return [...Object.entries(env).map(([k, v]) => `${k}=${q(v)}`), ...[cmd, ...args].map(q)].join(' ')
+}
+
+ipcMain.handle('acp-agents', async (_e, force?: boolean) => {
+  const { agents, error } = await acpAgents(force)
+  return { agents: agents.map(a => ({ id: a.id, name: a.name, description: a.description, version: a.version })), error }
+})
+
+ipcMain.handle('acp-auth-methods', async (_e, id: string) => {
+  try {
+    const c = await acpConnect(await findAgent(id), () => {})
+    return { methods: acpAuthMethods(c).map(m => ({ id: m.id, name: m.name, description: m.description, terminal: !!m.terminal })) }
+  } catch (err) { return { error: describeError(err) } }
+})
+
+/** Ajan kendisi giriş yapar (tarayıcı açabilir) ya da terminal yöntemiyse terminalde çalışacak komut döner. */
+ipcMain.handle('acp-authenticate', async (_e, id: string, methodId: string) => {
+  try {
+    const c = await acpConnect(await findAgent(id), () => {})
+    const m = acpAuthMethods(c).find(x => x.id === methodId)
+    if (!m) return { error: `Giriş yöntemi yok: ${methodId}` }
+    if (m.terminal) return { command: shellLine(m.terminal.cmd, m.terminal.args, m.terminal.env) }
+    await acpAuthenticate(c, methodId)
+    return { ok: true }
+  } catch (err) { return { error: describeError(err) } }
+})
+
 /** root: sohbetin çalıştığı klasör (worktree olabilir); project: açık proje (MCP ve hook onayı onun adına). */
 ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, userMessage, goal }: { chatId: string; root: string; project?: string; messages: Message[]; userMessage: Message; goal?: Goal }) => {
   const run = startRun(chatId)
@@ -635,6 +704,24 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
   })
   const chat = await getChat(chatId, root)
   try {
+    if (settings.chatAgent) { // dış ajan (ACP): model, MCP ve hook'lar ajanın kendisinde
+      const agent = (await acpAgents()).agents.find(a => a.id === settings.chatAgent)
+      if (!agent) throw new Error(`Ajan bulunamadı: ${settings.chatAgent} (Ayarlar → Ajanlar)`)
+      if (goal) emit({ type: 'info', message: `/goal yalnız Sagent ajanında çalışır; ${agent.name} hedefi denetlemez.` })
+      const result = await runAcp({
+        agent, chatId, chat,
+        transcript: messages,
+        userMessage: await expandAttachments(userMessage, chat),
+        history: ms => ms.length ? `Earlier conversation in this chat, before you joined (for context):\n<past_chat>\n${pastChatText(ms, 12_000)}\n</past_chat>` : '',
+        signal: controller.signal,
+        emit,
+        ask,
+        getMode: () => settings.permissionMode ?? 'default',
+        setMode,
+        drain: () => queue.splice(0),
+      })
+      return { messages: result, queued: queue }
+    }
     emit({ type: 'status', text: 'MCP sunucuları hazırlanıyor…' })
     const problems = (await mcpSync(project)).filter(st => st.state === 'pending' || st.state === 'failed' || st.state === 'needs-auth')
       .map(st => st.state === 'pending' ? `${st.name}: proje MCP sunucusu onay bekliyor (Ayarlar → MCP)`
@@ -936,6 +1023,7 @@ ipcMain.handle('set-setting', (_e, key: string, value: unknown) => {
     if ((k === 'contextLength' || k === 'gpuOffload') && settings[k] !== value) localModelDirty = true
     if (k === 'localPort' || k === 'apiProvider') lmsClientInstance = null // yeni adresle yeniden bağlan
     if ((k === 'lsp' || k === 'lspServers') && settings[k] !== value) closeLsp() // yeni yapılandırmayla yeniden başlasın
+    if (k === 'acpAgents' && settings[k] !== value) for (const a of customAgents(settings.acpAgents).agents) closeAcp(a.id) // tanımı değişen özel ajan yeniden başlasın
     ;(settings as unknown as Record<string, unknown>)[k] = value
     saveSettings()
   }

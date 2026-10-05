@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import type { PermissionMode, SagentSettings } from '../types';
 import { MODES } from '../hooks/useChat';
 import { McpSettings } from './McpSettings';
+import { AgentSettings } from './AgentSettings';
 import { PluginSettings } from './PluginSettings';
 import { PermissionSettings } from './PermissionSettings';
 
@@ -12,6 +13,8 @@ interface SettingsModalProps {
   root: string | null;
   /** Açılınca kaydırılacak bölümün id'si (örn. /permissions). */
   section?: string;
+  /** Ajan girişi gibi terminalde çalışacak komut. */
+  onRunInTerminal: (command: string) => void;
 }
 
 const LSP_EXAMPLE = `{
@@ -69,7 +72,7 @@ const ROLE_MODELS = [
   ['commitModel', 'Commit mesajı modeli', 'Git panelindeki ✨ (mesajı model yazsın) düğmesi.'],
 ] as const
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate, onClose, root, section }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate, onClose, root, section, onRunInTerminal }) => {
   const [localModels, setLocalModels] = useState<{ id: string }[]>([]);
   const [modelMaxCtx, setModelMaxCtx] = useState(0);
   const isLocal = settings.apiProvider === 'local' || settings.apiProvider === 'ollama';
@@ -495,6 +498,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
 
         <h4 className="settings-section-title" id="settings-permissions">İzin kuralları</h4>
         <PermissionSettings root={root} />
+
+        <h4 className="settings-section-title" id="settings-agents">Ajanlar (ACP)</h4>
+        <AgentSettings settings={settings} onUpdate={onUpdate} onRunInTerminal={onRunInTerminal} />
 
         <h4 className="settings-section-title" id="settings-mcp">MCP sunucuları</h4>
         <McpSettings root={root} />

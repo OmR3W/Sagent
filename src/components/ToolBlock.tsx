@@ -82,6 +82,7 @@ export function toolLabel(call: ToolCall): [string, string] {
     case 'agent': return [`Agent · ${a.subagent_type || 'general-purpose'}`, clip(a.description)];
     case 'skill': return ['Skill', `${clip(a.name, 60)}${a.arguments ? ` ${clip(a.arguments, 60)}` : ''}`];
     default: {
+      if (call.name.startsWith('acp_')) return [clip(a.title, 120) || call.name.slice(4), '']; // dış ajan (ACP): başlığı kendisi verir
       const m = call.name.match(/^mcp__(.+?)__(.+)$/);
       return [m ? `${m[1]} · ${m[2]}` : call.name, clip(JSON.stringify(a))];
     }

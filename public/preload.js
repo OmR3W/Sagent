@@ -79,6 +79,11 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   mcpElicitPending: () => ipcRenderer.invoke('mcp-elicit-pending'),
   /** action: accept | decline | cancel → { error? } (form geçersizse pencere açık kalır) */
   mcpElicitReply: (id, action, values) => ipcRenderer.invoke('mcp-elicit-reply', id, action, values),
+  /** ACP ajanları (özel + kayıt defteri); force: kayıt defterini yeniden indir */
+  acpAgents: (force) => ipcRenderer.invoke('acp-agents', force),
+  acpAuthMethods: (id) => ipcRenderer.invoke('acp-auth-methods', id),
+  /** → { ok } | { command } (terminal yöntemi: terminalde çalıştırılacak) | { error } */
+  acpAuthenticate: (id, methodId) => ipcRenderer.invoke('acp-authenticate', id, methodId),
   pluginsState: (root) => ipcRenderer.invoke('plugins-state', root),
   pluginOp: (root, op, arg) => ipcRenderer.invoke('plugin-op', root, op, arg),
   getLocalModels: () => ipcRenderer.invoke('get-local-models'),
