@@ -223,6 +223,8 @@ export interface Message {
   notes?: string[];
   /** Araç sonucu: dokunulan dosyaya ait yola bağlı talimatlar (modele içerikle birlikte gider, kırpılmaz). */
   rules?: { files: string[]; text: string };
+  /** Kullanıcı yazmadı: arka plan görevi bitti (task) ya da zamanlanmış istem (schedule). */
+  auto?: 'task' | 'schedule';
 }
 
 /** Tarayıcıda "Öğe seç" ile tıklanan öğe. */
@@ -257,6 +259,8 @@ export interface PermissionRequest {
   alwaysLabel?: string;
   /** ask_user: ajanın kullanıcıya seçenekli soruları. */
   questions?: UserQuestion[];
+  /** Arka plan alt ajanının isteği ("ad: açıklama"); ana çalışma bitse de kart kalır. */
+  task?: string;
 }
 
 export interface UserQuestion {
@@ -290,7 +294,11 @@ export type AgentEvent =
   | { type: 'info'; message: string }
   /** /goal denetimi geçti. */
   | { type: 'goal_met' }
-  | { type: 'mode'; mode: PermissionMode };
+  | { type: 'mode'; mode: PermissionMode }
+  /** Ajan boştayken sohbeti başlatır (arka plan görevi bitti, zamanlanmış istem); çalışıyorsa bitince. */
+  | { type: 'wake'; message: Message; root: string; project: string }
+  /** Onay isteği iptal edildi (görev durdu): kart kalkar. */
+  | { type: 'ask_cancel'; id: string };
 
 /** /goal: ajan durmak istediğinde denetlenen bitiş ölçütü. */
 export interface Goal {

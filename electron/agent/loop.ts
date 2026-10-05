@@ -11,7 +11,7 @@ import type { BrowserAccess } from './tools.ts';
 import { decide, toolDenied, type Check, type Rule } from './rules.ts';
 import { repoMap } from './repomap.ts';
 import { instructionDocs, loadRules, memorySection, scopedInstructions, type InstructionRule } from './memory.ts';
-import { callProblem, clipMiddle, isInside, resolvePath, runCommand, runTool, shellLabel, skillText, toolDefs, type ChatState, type PermAsk, type Shell, type ToolContext, type ToolResult } from './tools.ts';
+import { callProblem, clipMiddle, finishedNotes, isInside, resolvePath, runCommand, runTool, shellLabel, skillText, startAgentTask, toolDefs, type ChatState, type PermAsk, type Shell, type ToolContext, type ToolResult } from './tools.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -296,7 +296,8 @@ export interface RunOptions {
   userMessage: Message;
   signal: AbortSignal;
   emit: (e: AgentEvent) => void;
-  ask: (req: PermissionRequest) => Promise<PermissionDecision>;
+  /** signal: isteği iptal eden sinyal (arka plan alt ajanında görevin kendi sinyali). */
+  ask: (req: PermissionRequest, signal?: AbortSignal) => Promise<PermissionDecision>;
   getMode: () => PermissionMode;
   setMode: (m: PermissionMode) => void;
   describeError: (e: unknown) => string;
@@ -521,7 +522,7 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
     const label = alwaysLabel(ask, chat);
     // Kullanıcıdan cevap bekleniyor: Notification hook'u (ses, masaüstü bildirimi…); kartı bekletmez.
     void hook('Notification', { message: ask.kind === 'question' ? 'Sagent has a question for you' : `Sagent needs your permission to use ${hookToolName(ask.request.tool)}`, notification_type: 'permission_prompt' }, ['permission_prompt']).catch(() => {});
-    const d = await o.ask({ ...ask.request, id: crypto.randomUUID(), alwaysLabel: label });
+    const d = await o.ask({ ...ask.request, id: crypto.randomUUID(), alwaysLabel: label }, signal);
     if (d.allow && d.always && label) {
       if (ask.kind === 'edit') o.setMode('acceptEdits');
       else chat.allow.add(ask.key!);
@@ -532,11 +533,27 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
   };
   const toolCtx: ToolContext = {
     chat, shell: o.shell, timeoutSec: o.timeoutSec, signal, resultCap: resultCapFor(o.ctx), permit, setMode: o.setMode, lsp: o.lsp, browser: o.browser, vision: o.browser?.vision,
-    subagent: o.agent ? undefined : (type, prompt, description) => runSubagent(o, type, prompt, description),
+    subagent: o.agent ? undefined : async (type, prompt, description, background) => {
+      if (!background) return runSubagent(o, type, prompt, description);
+      const def = chat.agents?.find(a => a.name === type);
+      if (!def) return runSubagent(o, type, prompt, description); // bilinmeyen tür: hatayı o döndürür
+      // Ana çalışma bitse de sürer: kendi sinyali, durum satırı yok, onay kartında görev adı.
+      const id = startAgentTask(chat, def.name, description, taskSignal => runSubagent({
+        ...o,
+        signal: taskSignal,
+        emit: e => { if (e.type !== 'status') emit(e); },
+        ask: (req, s) => o.ask({ ...req, task: `${def.name}: ${description}` }, s),
+      }, type, prompt, description));
+      return {
+        content: `Started subagent ${def.name} in the background with id ${id}. Its report will be delivered to you automatically when it finishes, so do not poll or wait for it; continue with other work or end your turn. bash_output(id, timeout) waits for it if you really need it now; kill_shell(id) stops it.`,
+        meta: { summary: `${id} arka planda başladı` },
+      };
+    },
   };
 
   /** UserPromptSubmit hook'u: engellenirse null; eklediği bağlam mesaja iliştirilir. */
   const submitted = async (m: Message): Promise<Message | null> => {
+    if (m.auto === 'task') return m; // kullanıcı yazmadı: arka plan görevi bildirimi
     const r = await hook('UserPromptSubmit', { prompt: m.content });
     if (r.block || r.stop) {
       emit({ type: 'error', message: `Mesaj bir hook tarafından engellendi: ${r.block ?? r.stop}` });
@@ -547,7 +564,10 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
   /** Çalışırken yazılan mesajları ekler; eklendiyse true. */
   const takeQueued = async () => {
     let added = false;
-    for (const q of o.drain?.() ?? []) {
+    const queued = o.drain?.() ?? [];
+    const notes = o.agent ? [] : finishedNotes(chat, resultCapFor(o.ctx));
+    if (notes.length) queued.push({ id: crypto.randomUUID(), role: 'user', content: notes.join('\n\n'), auto: 'task' });
+    for (const q of queued) {
       const m = await submitted(q);
       if (!m) continue;
       if (m.id) chat.checkpoints.push({ messageId: m.id, files: new Map() });

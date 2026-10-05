@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   agentStop: (chatId) => ipcRenderer.send('agent-stop', chatId),
   agentQueue: (chatId, root, msg) => ipcRenderer.invoke('agent-queue', chatId, root, msg),
   agentPermission: (id, decision) => ipcRenderer.send('agent-permission', id, decision),
+  agentTasks: (chatId, root) => ipcRenderer.invoke('agent-tasks', chatId, root),
+  agentTaskStop: (id) => ipcRenderer.invoke('agent-task-stop', id),
   agentRewind: (chatId, root, messageId) => ipcRenderer.invoke('agent-rewind', chatId, root, messageId),
   agentCheckpoints: (chatId, root) => ipcRenderer.invoke('agent-checkpoints', chatId, root),
   agentCompact: (chatId, root, messages, focus) => ipcRenderer.invoke('agent-compact', chatId, root, messages, focus),

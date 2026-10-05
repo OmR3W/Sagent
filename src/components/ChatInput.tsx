@@ -62,6 +62,7 @@ const BUILTIN: Command[] = [
   { name: 'output-style', description: 'Yanıt stilini seç (Explanatory, Learning ya da kendi stilin)', hint: '[ad]' },
   { name: 'review', description: 'Değişiklikleri incele: commit edilmemişler (yoksa son commit) ya da bir dal / a..b aralığı', hint: '[dal|a..b] [odak]' },
   { name: 'best-of-n', description: "Aynı görevi N ayrı worktree'de paralel dene; sonuçları karşılaştırıp birini projeye al", hint: '<N> <görev>' },
+  { name: 'tasks', description: 'Arka plan komutları ve alt ajanları listele ya da durdur', hint: '[stop <id>]' },
   { name: 'btw', description: 'Yan soru: konuşmaya eklenmez, araç kullanmaz; ajan çalışırken de sorulur', hint: '<soru>' },
   { name: 'permissions', description: 'İzin kurallarını düzenle (izin ver / sor / engelle)' },
   { name: 'mcp', description: 'MCP sunucuları: durum, onay, giriş/çıkış' },

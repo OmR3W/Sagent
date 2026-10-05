@@ -38,10 +38,14 @@ export interface ChatState {
   agents?: AgentDef[];
   /** Token başına karakter; sunucunun bildirdiği prompt token sayısıyla kalibre edilir. */
   cpt: number;
+  /** Biten ama modele henüz bildirilmemiş arka plan görevleri (alt ajan kopyalarıyla ortak dizi). */
+  finished: string[];
+  /** Arka plan görevi bitince (main: ajan boştaysa sohbeti uyandırır). */
+  onTaskDone?: () => void;
 }
 
 export function newChat(root: string): ChatState {
-  return { root, cwd: root, reads: new Map(), checkpoints: [], allow: new Set(), todos: [], cpt: 3.5 };
+  return { root, cwd: root, reads: new Map(), checkpoints: [], allow: new Set(), todos: [], cpt: 3.5, finished: [] };
 }
 
 export type PermKind = 'read' | 'edit' | 'bash' | 'fetch' | 'plan' | 'mcp' | 'question';
@@ -65,8 +69,8 @@ export interface ToolContext {
   setMode: (m: PermissionMode) => void;
   /** Dil sunucuları: düzenleme sonrası tanılar ve `lsp` aracı. Yoksa kapalı. */
   lsp?: LspAccess;
-  /** agent aracı: alt ajanı çalıştırıp son raporunu döndürür. Alt ajanlarda yok (iç içe ajan yok). */
-  subagent?: (type: string, prompt: string, description: string) => Promise<ToolResult>;
+  /** agent aracı: alt ajanı çalıştırıp son raporunu döndürür (background: hemen görev kimliği döner). Alt ajanlarda yok (iç içe ajan yok). */
+  subagent?: (type: string, prompt: string, description: string, background: boolean) => Promise<ToolResult>;
   /** Gömülü tarayıcı (Electron main); yoksa browser aracı hata döner. */
   browser?: BrowserAccess;
   /** Model görsel görebilir (ayar): read_file görselleri modele gönderir. */
@@ -353,16 +357,79 @@ export async function runCommand(command: string, cwd: string, shell: Shell, tim
 }
 
 // Arka plan süreçleri (dev server, watcher). Sohbetten bağımsız, uygulama kapanınca öldürülür.
-interface Bg { proc: ChildProcess; out: string; dropped: number; read: number; code: number | null; command: string }
+interface Bg { proc: ChildProcess; out: string; dropped: number; read: number; code: number | null; command: string; chat: ChatState }
 const background = new Map<string, Bg>();
+// Arka plan alt ajanları; bash_output / kill_shell bunları da tanır.
+interface AgentTask { name: string; description: string; controller: AbortController; done: Promise<void>; result?: ToolResult; chat: ChatState }
+const agentTasks = new Map<string, AgentTask>();
 let bgSeq = 0;
 const BG_KEEP = 200_000;
 
-/** Uygulama kapanışı: arka plan süreçlerini öldürür; bundan sonraki her killTree (iptal, LSP, debug) bitene kadar bekler. */
+/** Uygulama kapanışı: arka plan süreçlerini ve alt ajanları durdurur; bundan sonraki her killTree (iptal, LSP, debug) bitene kadar bekler. */
 export function killAllBackground() {
   quitting = true;
   for (const b of background.values()) killTree(b.proc);
   background.clear();
+  for (const t of agentTasks.values()) t.controller.abort();
+  agentTasks.clear();
+}
+
+/** Görev bitti: model bir sonraki turda (ya da ajan boşsa uyandırılınca) haber alır. */
+function taskDone(chat: ChatState, id: string) {
+  chat.finished.push(id);
+  chat.onTaskDone?.();
+}
+/** Sonucu modele zaten gösterildi (bash_output, kill_shell): ayrıca bildirilmez. */
+const reported = (chat: ChatState, id: string) => {
+  const i = chat.finished.indexOf(id);
+  if (i >= 0) chat.finished.splice(i, 1);
+};
+
+/** Alt ajanı arka planda başlatır; bitince sonucu sohbete bildirilir. run'a görevin kendi sinyali verilir. */
+export function startAgentTask(chat: ChatState, name: string, description: string, run: (signal: AbortSignal) => Promise<ToolResult>): string {
+  const id = `agent_${++bgSeq}`;
+  const controller = new AbortController();
+  const t: AgentTask = { name, description, controller, chat, done: Promise.resolve() };
+  agentTasks.set(id, t);
+  t.done = run(controller.signal)
+    .catch(e => err(controller.signal.aborted ? 'Stopped.' : String((e as Error)?.message ?? e)))
+    .then(r => {
+      t.result = r;
+      if (agentTasks.get(id) === t) taskDone(chat, id);
+    });
+  return id;
+}
+
+/** Bitmiş ama bildirilmemiş görevlerin modele gidecek notları (verildikten sonra listeden düşer). */
+export function finishedNotes(chat: ChatState, cap: number): string[] {
+  return chat.finished.splice(0).flatMap(id => {
+    const b = background.get(id), t = agentTasks.get(id);
+    if (b) return [`[Background task finished] Background command ${id} (\`${clipMiddle(b.command, 300)}\`) exited with code ${b.code}. Unread output:\n${clipMiddle(takeUnread(b), cap) || '(none)'}`];
+    if (t?.result) return [`[Background task finished] Subagent ${id} (${t.name}: ${t.description}) ${t.result.meta?.isError ? 'failed' : 'finished'}. Its report:\n${clipMiddle(t.result.content, cap)}`];
+    return [];
+  });
+}
+
+/** Sohbetin arka plan görevleri (/tasks). */
+export function listTasks(chat: ChatState): { id: string; kind: 'bash' | 'agent'; label: string; running: boolean }[] {
+  return [
+    ...[...background].filter(([, b]) => b.chat === chat).map(([id, b]) => ({ id, kind: 'bash' as const, label: b.command, running: b.code === null })),
+    ...[...agentTasks].filter(([, t]) => t.chat === chat).map(([id, t]) => ({ id, kind: 'agent' as const, label: `${t.name}: ${t.description}`, running: !t.result })),
+  ];
+}
+
+/** Arka plan komutunu ya da alt ajanı durdurur; yoksa false. */
+export function stopTask(id: string): boolean {
+  const b = background.get(id), t = agentTasks.get(id);
+  if (b) { killTree(b.proc); background.delete(id); reported(b.chat, id); }
+  if (t) { t.controller.abort(); agentTasks.delete(id); reported(t.chat, id); }
+  return !!(b || t);
+}
+
+function takeUnread(b: Bg): string {
+  const text = stripAnsi(b.out.slice(Math.max(0, b.read - b.dropped)));
+  b.read = b.dropped + b.out.length;
+  return text;
 }
 
 /** `ms` boyunca, süreç bitene ya da okunmamış çıktı `re` ile eşleşene kadar bekleyip okunmamış kısmı döner. */
@@ -386,9 +453,7 @@ async function readBg(b: Bg, ms: number, signal: AbortSignal, re?: RegExp): Prom
       signal.addEventListener('abort', done, { once: true });
     });
   }
-  const text = unread();
-  b.read = b.dropped + b.out.length;
-  return text;
+  return takeUnread(b);
 }
 
 const bgStatus = (b: Bg) => (b.code === null ? 'Status: running' : `Status: exited with code ${b.code}`);
@@ -741,7 +806,7 @@ const TOOLS: Record<string, Tool> = {
       parameters: obj({
         command: str('The command to run'),
         timeout: int('Timeout in seconds (default {timeout}, max 600)'),
-        run_in_background: bool('Start without waiting for it to finish; read output later with bash_output'),
+        run_in_background: bool('Start without waiting for it to finish; read output with bash_output. You are told automatically when it exits.'),
       }, ['command']),
     },
     async run(a, ctx) {
@@ -757,7 +822,7 @@ const TOOLS: Record<string, Tool> = {
         if (!prep.rest) return { content: `Working directory is now ${prep.cwd}` };
         const id = `bash_${++bgSeq}`;
         const proc = spawnShell(prep.rest, prep.cwd, ctx.shell, 'pipe');
-        const b: Bg = { proc, out: '', dropped: 0, read: 0, code: null, command: prep.rest };
+        const b: Bg = { proc, out: '', dropped: 0, read: 0, code: null, command: prep.rest, chat: ctx.chat };
         const onData = (s: string) => {
           b.out += s;
           if (b.out.length > BG_KEEP * 1.5) { b.dropped += b.out.length - BG_KEEP; b.out = b.out.slice(-BG_KEEP); }
@@ -765,9 +830,13 @@ const TOOLS: Record<string, Tool> = {
         proc.stdout!.setEncoding('utf8').on('data', onData);
         proc.stderr!.setEncoding('utf8').on('data', onData);
         proc.on('error', e => { onData(String(e)); b.code ??= 1; });
-        proc.on('close', c => { b.code = c ?? -1; });
+        proc.on('close', c => {
+          b.code = c ?? -1;
+          if (background.get(id) === b) taskDone(b.chat, id); // kill_shell ile durdurulan bildirilmez
+        });
         background.set(id, b);
         const first = await readBg(b, 3000, ctx.signal);
+        if (b.code !== null) reported(b.chat, id);
         return {
           content: `Started in background with id ${id}. ${bgStatus(b)}\nOutput so far:\n${clipMiddle(first, ctx.resultCap) || '(none)'}`,
           meta: { summary: `${id} ${b.code === null ? 'çalışıyor' : `bitti (kod ${b.code})`}`, isError: !!b.code },
@@ -790,17 +859,29 @@ const TOOLS: Record<string, Tool> = {
   bash_output: {
     def: {
       name: 'bash_output',
-      description: 'Get new output from a background command since the last check. Optionally send a line to its stdin first. To wait for a server to be ready or a build/test to finish, pass wait_for and/or timeout instead of running sleep.',
+      description: 'Get new output from a background command since the last check. Optionally send a line to its stdin first. To wait for a server to be ready or a build/test to finish, pass wait_for and/or timeout instead of running sleep. For a background subagent id (agent_N) it returns its status, or its report once finished; pass timeout to wait for it.',
       parameters: obj({
-        id: str('Background command id, e.g. bash_1'),
+        id: str('Background command or subagent id, e.g. bash_1 or agent_2'),
         stdin: str('Line to write to stdin'),
         wait_for: str('Regular expression (case-insensitive): wait until new output matches it, e.g. "ready|listening on|error"'),
         timeout: int('Seconds to wait for wait_for or, without it, for the command to exit (default {timeout}, max 600)'),
       }, ['id']),
     },
     async run(a, ctx) {
-      const b = background.get(String(a.id));
-      if (!b) return err(`No background command with id ${a.id}. Running: ${[...background.keys()].join(', ') || 'none'}`);
+      const id = String(a.id), b = background.get(id), t = agentTasks.get(id);
+      if (t) {
+        const wait = a.timeout !== undefined ? Math.min(600, Math.max(1, Number(a.timeout) || ctx.timeoutSec)) : 0;
+        if (!t.result && wait) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const stop = new Promise<void>(res => { timer = setTimeout(res, wait * 1000); ctx.signal.addEventListener('abort', () => res(), { once: true }); });
+          await Promise.race([t.done, stop]);
+          clearTimeout(timer);
+        }
+        if (!t.result) return { content: `Status: running (subagent ${t.name}: ${t.description})${wait ? ` after waiting ${wait}s` : ''}. Its report will be delivered to you automatically when it finishes.`, meta: { summary: 'alt ajan çalışıyor' } };
+        reported(t.chat, id);
+        return { content: `Status: ${t.result.meta?.isError ? 'failed' : 'finished'}.\n${clipMiddle(t.result.content, ctx.resultCap)}`, meta: { summary: t.result.meta?.summary ?? 'bitti', isError: t.result.meta?.isError } };
+      }
+      if (!b) return err(`No background task with id ${id}. Known: ${[...background.keys(), ...agentTasks.keys()].join(', ') || 'none'}`);
       let re: RegExp | undefined;
       if (a.wait_for) {
         try { re = new RegExp(String(a.wait_for), 'im'); } catch (e) { return err(`wait_for is not a valid regular expression: ${(e as Error).message}`); }
@@ -808,6 +889,7 @@ const TOOLS: Record<string, Tool> = {
       const wait = re || a.timeout !== undefined ? Math.min(600, Math.max(1, Number(a.timeout) || ctx.timeoutSec)) : 0;
       if (a.stdin !== undefined && b.code === null) b.proc.stdin?.write(`${a.stdin}\n`);
       const text = await readBg(b, wait ? wait * 1000 : a.stdin !== undefined ? 1500 : 300, ctx.signal, re);
+      if (b.code !== null) reported(b.chat, id);
       const matched = !!re?.test(text);
       const note = matched ? `Matched /${a.wait_for}/.` : wait && b.code === null ? `Still running after waiting ${wait}s${re ? ` (no match for /${a.wait_for}/)` : ''}.` : '';
       return {
@@ -818,12 +900,9 @@ const TOOLS: Record<string, Tool> = {
   },
 
   kill_shell: {
-    def: { name: 'kill_shell', description: 'Stop a background command.', parameters: obj({ id: str('Background command id') }, ['id']) },
+    def: { name: 'kill_shell', description: 'Stop a background command or background subagent.', parameters: obj({ id: str('Background command or subagent id') }, ['id']) },
     async run(a) {
-      const b = background.get(String(a.id));
-      if (!b) return err(`No background command with id ${a.id}.`);
-      killTree(b.proc);
-      background.delete(String(a.id));
+      if (!stopTask(String(a.id))) return err(`No background task with id ${a.id}.`);
       return { content: `Stopped ${a.id}.`, meta: { summary: 'Durduruldu' } };
     },
   },
@@ -954,11 +1033,12 @@ const TOOLS: Record<string, Tool> = {
         description: str('Short (3-5 word) description of the task'),
         prompt: str('The complete task for the subagent'),
         subagent_type: str('Agent name from the list (default: general-purpose)'),
+        run_in_background: bool('Return immediately and keep working; its report is delivered to you automatically when it finishes (do not poll). Use for long tasks you do not need the result of right away.'),
       }, ['description', 'prompt']),
     },
     async run(a, ctx) {
       if (!ctx.subagent) return err('Subagents cannot launch other subagents.');
-      return ctx.subagent(String(a.subagent_type || 'general-purpose'), String(a.prompt), String(a.description));
+      return ctx.subagent(String(a.subagent_type || 'general-purpose'), String(a.prompt), String(a.description), !!a.run_in_background);
     },
   },
 

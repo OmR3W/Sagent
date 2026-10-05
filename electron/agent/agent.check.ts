@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import type { AgentEvent, Message } from '../../src/types.ts';
 import { actionSchema, extractTextToolCalls, parseAction, partialString, roleModel, splitThink, toAnthropic, toOllama, toOpenAI, type LlmConfig } from './llm.ts';
-import { applyEdit, bashKey, checkpointFiles, htmlToText, killAllBackground, listProjectFiles, loadCheckpoints, newChat, parseDuckDuckGo, rewind, runTool, saveCheckpoints, skillText, toolDefs, userQuestions } from './tools.ts';
+import { applyEdit, bashKey, checkpointFiles, finishedNotes, htmlToText, killAllBackground, listProjectFiles, listTasks, loadCheckpoints, newChat, parseDuckDuckGo, rewind, runTool, saveCheckpoints, skillText, startAgentTask, stopTask, toolDefs, userQuestions } from './tools.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import http from 'node:http';
@@ -1211,6 +1211,36 @@ fs.rmSync(ap, { recursive: true });
   r = await tool('bash_output', { id: jobId, timeout: 20 });
   assert.match(r.content, /exited with code 3[\s\S]*bitti/, r.content);
   assert.equal(r.meta?.summary, 'bitti (kod 3)');
+  assert.deepEqual(bctx.chat.finished, [], 'bash_output bitişi gösterdiyse ayrıca bildirilmez');
+  // Kimse sormadan biten komut: sohbete bildirilir (onTaskDone), not okunmamış çıktıyı taşır; bir kez.
+  let woke = 0;
+  bctx.chat.onTaskDone = () => woke++;
+  const quiet = await start(`node -e "setTimeout(() => { console.log('sessiz bitti'); process.exit(2) }, 3500)"`);
+  const killed = await start(`node -e "setTimeout(() => {}, 3500)"`);
+  await tool('kill_shell', { id: killed });
+  for (let i = 0; i < 100 && !woke; i++) await new Promise(res => setTimeout(res, 100));
+  assert.equal(woke, 1, 'bitince uyandırma');
+  const notes = finishedNotes(bctx.chat, 10_000);
+  assert.equal(notes.length, 1, 'durdurulan komut bildirilmez');
+  assert.ok(notes[0].startsWith(`[Background task finished] Background command ${quiet} (\`node`) && /\) exited with code 2\. Unread output:\n[\s\S]*sessiz bitti/.test(notes[0]), notes[0]);
+  assert.deepEqual(finishedNotes(bctx.chat, 10_000), [], 'bir kez');
+  bctx.chat.onTaskDone = undefined;
+  // Arka plan alt ajanı (görev kaydı): bash_output bekler/raporu verir, kill_shell durdurur; durdurulan bildirilmez.
+  const tchat = newChat(os.tmpdir());
+  const tctx = { ...bctx, chat: tchat };
+  const ttool = (name: string, args: Record<string, unknown>) => runTool({ id: 'x', name, args }, tctx, defs);
+  let hung = false;
+  const slow = startAgentTask(tchat, 'Explore', 'yavaş', s => new Promise(res => s.addEventListener('abort', () => { hung = true; res({ content: 'durdu' }); })));
+  const fast = startAgentTask(tchat, 'general-purpose', 'hızlı', async () => { await new Promise(res => setTimeout(res, 300)); return { content: 'RAPOR hızlı' }; });
+  assert.deepEqual(listTasks(tchat).map(t => [t.id, t.kind, t.label, t.running]), [[slow, 'agent', 'Explore: yavaş', true], [fast, 'agent', 'general-purpose: hızlı', true]]);
+  assert.match((await ttool('bash_output', { id: slow })).content, /^Status: running \(subagent Explore: yavaş\)\. Its report will be delivered/);
+  r = await ttool('bash_output', { id: fast, timeout: 5 });
+  assert.equal(r.content, 'Status: finished.\nRAPOR hızlı');
+  assert.deepEqual(tchat.finished, [], 'bash_output raporu verdiyse bildirilmez');
+  assert.match((await ttool('kill_shell', { id: slow })).content, /^Stopped agent_\d+\./);
+  await new Promise(res => setTimeout(res, 50));
+  assert.ok(hung && !tchat.finished.length && !stopTask(slow), 'durdurulan görev bildirilmez, kayıttan düşer');
+  assert.match((await ttool('bash_output', { id: slow })).content, /No background task with id/);
   // Kapanış: killAllBackground döndüğünde torun süreç de ölmüş olmalı (Electron hemen çıkar, asenkron kill yetişmez).
   const first = (await tool('bash', { command: `node -e "console.log('PID ' + process.pid); setInterval(() => {}, 1000)"`, run_in_background: true })).content;
   const gcId = /with id (bash_\d+)/.exec(first)![1];
@@ -1218,6 +1248,66 @@ fs.rmSync(ap, { recursive: true });
   const gcPid = Number(/PID (\d+)/.exec(gcOut)![1]);
   killAllBackground();
   assert.throws(() => process.kill(gcPid, 0), /ESRCH/, 'killAllBackground dönünce süreç ağacı ölmüş olmalı');
+}
+
+// Arka plan alt ajanı: ana ajan beklemeden sürer; rapor sonraki tur başında kullanıcı mesajı (auto: task) olarak gelir.
+// Ana ajan önce biterse görev bitince sohbet uyandırılır (onTaskDone). Alt ajanın onay isteği görev adını ve kendi sinyalini taşır.
+{
+  const broot = fs.mkdtempSync(path.join(os.tmpdir(), 'sagent-bg-'));
+  let n = 0;
+  const bcall = (name: string, args: object) => ({ tool_calls: [{ index: 0, id: `b${++n}`, function: { name, arguments: JSON.stringify(args) } }] });
+  const bsrv = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', c => (body += c));
+    req.on('end', () => {
+      const j = JSON.parse(body);
+      const sys: string = j.messages[0].content, last = j.messages.at(-1);
+      if (sys.includes('# You are a subagent')) {
+        if (last.role === 'user') return sse(res, bcall('write_file', { path: `${last.content}.txt`, content: 'x' }));
+        return setTimeout(() => sse(res, { content: `REPORT ${j.messages[1].content}` }), 300);
+      }
+      if (last.content === 'bgo' || last.content === 'bg2') return sse(res, bcall('agent', { description: last.content, prompt: last.content, run_in_background: true }));
+      if (last.role === 'tool' && /Started subagent/.test(last.content)) {
+        return j.messages.some((m: any) => m.content === 'bg2') ? sse(res, { content: 'idle' }) : sse(res, bcall('bash', { command: 'node -e "setTimeout(() => {}, 1500)"' }));
+      }
+      if (last.role === 'user' && last.content.startsWith('[Background task finished]')) return sse(res, { content: 'GOT IT' });
+      return sse(res, { content: 'idle' });
+    });
+  }).listen(0);
+  await new Promise(r => bsrv.once('listening', r));
+  const url = `http://127.0.0.1:${(bsrv.address() as any).port}/v1/chat/completions`;
+  const asked: { task?: string; signal?: AbortSignal }[] = [];
+  const bchat = newChat(broot);
+  const bopts = (content: string): RunOptions => ({
+    chat: bchat, llm: { kind: 'openai', url, model: 'fake', maxTokens: 512 },
+    ctx: 32_000, shell: 'bash', maxTurns: 10, timeoutSec: 10, transcript: [], userMessage: { id: content, role: 'user', content },
+    signal: sig, emit: () => {}, ask: async (req, signal) => { asked.push({ task: req.task, signal }); return { allow: true }; },
+    getMode: () => 'default', setMode: () => {}, describeError: e => String(e), hooks: [], sessionId: 's',
+  });
+  const t1 = await runAgent(bopts('bgo'));
+  const started = t1.find(m => m.role === 'tool' && m.name === 'agent')!;
+  const bid = /with id (agent_\d+)/.exec(started.content)![1];
+  assert.match(started.content, /^Started subagent general-purpose in the background with id agent_\d+\. Its report will be delivered/);
+  const note = t1.find(m => m.auto === 'task')!;
+  assert.ok(note && note.role === 'user' && note.id, 'bitiş bildirimi kullanıcı mesajı olarak eklendi');
+  assert.equal(note.content, `[Background task finished] Subagent ${bid} (general-purpose: bgo) finished. Its report:\nREPORT bgo`);
+  assert.ok(t1.indexOf(note) > t1.findIndex(m => m.role === 'tool' && m.name === 'bash'), 'bash sürerken biten görev, sonraki tur başında');
+  assert.equal(t1.at(-1)!.content, 'GOT IT');
+  assert.equal(fs.readFileSync(path.join(broot, 'bgo.txt'), 'utf8'), 'x');
+  const bgAsk = asked.find(x => x.task), mainAsk = asked.find(x => !x.task);
+  assert.equal(bgAsk?.task, 'general-purpose: bgo', 'onay kartında görev adı');
+  assert.ok(bgAsk.signal && bgAsk.signal !== sig && mainAsk?.signal === sig, 'arka plan onayı görevin sinyaliyle, ana ajanınki çalışmanınkiyle');
+  // Ana ajan önce biter: görev bitince uyandırma; not bir kez alınır.
+  let woke = 0;
+  bchat.onTaskDone = () => woke++;
+  const t2 = await runAgent(bopts('bg2'));
+  assert.equal(t2.at(-1)!.content, 'idle');
+  assert.ok(!t2.some(m => m.auto), 'çalışma bitince henüz bildirim yok');
+  for (let i = 0; i < 100 && !woke; i++) await new Promise(res => setTimeout(res, 50));
+  assert.equal(woke, 1, 'görev bitince sohbet uyandırılır');
+  assert.deepEqual(finishedNotes(bchat, 10_000).map(x => x.replace(/agent_\d+/, 'agent_N')), ['[Background task finished] Subagent agent_N (general-purpose: bg2) finished. Its report:\nREPORT bg2']);
+  assert.deepEqual(finishedNotes(bchat, 10_000), []);
+  bsrv.close();
 }
 
 console.log('agent.check: tamam');

@@ -74,6 +74,7 @@ export const MessageBubble: React.FC<Props> = ({ msg, results, running, onRewind
               {msg.attachedChats?.map(c => <span key={c.id} className="file-chip file-chip--chat" title="Geçmiş sohbet">💬 {c.title}</span>)}
             </div>
           ) : null}
+          {msg.auto && <div className="message-auto">{msg.auto === 'task' ? '⚙ Arka plan görevi bitti' : '⏰ Zamanlanmış istem'}</div>}
           <div className="message-text">{msg.content}</div>
           {msg.id && onRewind && !running && (
             <button className="rewind-btn" onClick={() => onRewind(msg.id!)} title="Bu mesaja geri dön (sonraki dosya değişikliklerini geri alır)">↩</button>

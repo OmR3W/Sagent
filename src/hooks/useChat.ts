@@ -67,7 +67,10 @@ interface View {
   title?: string;
   /** /goal: her çalıştırmada ajana verilir; sağlanınca kalkar. */
   goal?: Goal;
+  /** Ajan çalışırken gelen uyandırmalar (arka plan görevi bitti…): bitince sırayla başlar. */
+  wakes?: Wake[];
 }
+type Wake = Extract<AgentEvent, { type: 'wake' }>;
 const blank = (messages: Message[] = [], worktree?: Worktree): View =>
   ({ messages, running: false, streaming: EMPTY, status: '', asks: [], notice: null, usage: null, queued: [], worktree, btw: null });
 
@@ -87,6 +90,7 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
   if (!views.current.has(chatId)) views.current.set(chatId, blank());
 
   const chatIdRef = useRef<string>(chatId);
+  const wakeRef = useRef<(id: string, ev: Wake) => Promise<void>>(async () => {});
   const modeChangeRef = useRef(onModeChange);
   modeChangeRef.current = onModeChange;
 
@@ -102,10 +106,21 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     if (always || !document.hasFocus()) window.sagentAPI.showNotification('Sagent', body);
   };
 
+  /** Görünmeyen ve bellekte olmayan sohbet: kayıttan açılır (arka plan görevi onay istedi ya da bitti). */
+  const revive = async (id: string) => {
+    const s = await window.sagentAPI.getSession(id);
+    if (s && !views.current.has(id)) views.current.set(id, { ...blank(s.messages, s.worktree), goal: s.goal });
+    return views.current.has(id);
+  };
+
   useEffect(() => {
-    window.sagentAPI.onAgentEvent((id: string | null, ev: AgentEvent) => {
+    const onEvent = (id: string | null, ev: AgentEvent) => {
       if (ev.type === 'mode') { modeChangeRef.current(ev.mode); return; }
-      if (!id || !views.current.has(id)) return;
+      if (!id) return;
+      if (!views.current.has(id)) {
+        if (ev.type === 'wake' || ev.type === 'permission') void revive(id).then(ok => { if (ok) onEvent(id, ev); });
+        return;
+      }
       switch (ev.type) {
         case 'messages': patch(id, v => ({ messages: ev.messages, streaming: EMPTY, queued: v.queued.filter(x => !ev.messages.some(m => m.id === x.id)) })); break;
         case 'turn_start': patch(id, () => ({ streaming: EMPTY, status: '' })); break;
@@ -122,18 +137,22 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
         case 'error': patch(id, () => ({ notice: { kind: 'error', text: ev.message } })); break;
         case 'info': patch(id, () => ({ notice: { kind: 'info', text: ev.message } })); break;
         case 'goal_met': patch(id, () => ({ goal: undefined, notice: { kind: 'info', text: '🎯 Hedef tamamlandı.' } })); break;
+        case 'ask_cancel': patch(id, v => ({ asks: v.asks.filter(a => a.id !== ev.id) })); break;
+        case 'wake': void wakeRef.current(id, ev); break;
       }
-    });
+    };
+    window.sagentAPI.onAgentEvent(onEvent);
     return () => window.sagentAPI.offAgentEvent();
   }, []);
 
-  const finish = (id: string) => patch(id, () => ({ running: false, streaming: EMPTY, status: '', asks: [], queued: [] }));
+  // Arka plan alt ajanının soruları çalışma bitince de kalır (görev durunca ask_cancel ile kalkar).
+  const finish = (id: string) => patch(id, v => ({ running: false, streaming: EMPTY, status: '', asks: v.asks.filter(a => a.task), queued: [] }));
   const setNotice = (notice: Notice | null) => patch(chatIdRef.current, () => ({ notice }));
 
   /** Başka bir sohbete geç (null = yeni sohbet). Çalışan ajan arka planda sürer. */
   const loadChat = (id: string | null, msgs: Message[], worktree?: Worktree, goal?: Goal) => {
     const prev = chatIdRef.current, old = get(prev);
-    if (!old.running) {
+    if (!old.running && !old.asks.length) {
       if (old.btw && !old.btw.done) window.sagentAPI.agentBtwStop(prev);
       views.current.delete(prev);
       if (old.fresh && old.worktree && !old.messages.length && prev !== id) window.sagentAPI.worktreeRemove(old.worktree); // hiç kullanılmadı
@@ -277,6 +296,17 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
       return;
     }
     if (text === '/btw' || text.startsWith('/btw ')) { setInput(''); askBtw(text.slice(4).trim()); return; }
+    const tasks = /^\/tasks(?:\s+stop\s+(\S+))?$/.exec(text);
+    if (tasks) {
+      setInput('');
+      const c = get(chatIdRef.current), root = c.worktree?.path ?? currentPath;
+      if (tasks[1]) setNotice((await window.sagentAPI.agentTaskStop(tasks[1])) ? { kind: 'info', text: `${tasks[1]} durduruldu.` } : { kind: 'error', text: `${tasks[1]} diye bir görev yok.` });
+      else {
+        const list: { id: string; kind: string; label: string; running: boolean }[] = root ? await window.sagentAPI.agentTasks(chatIdRef.current, root) : [];
+        setNotice({ kind: 'info', text: list.length ? `${list.map(t => `${t.running ? '▶ çalışıyor' : '■ bitti'} · ${t.id} · ${t.label}`).join('\n')}\n/tasks stop <id> ile durdur.` : 'Bu sohbette arka plan görevi yok.' });
+      }
+      return;
+    }
     const id = chatIdRef.current, v = get(id);
     if (v.running && /^\/[\w:-]+(\s|$)/.test(text)) { setNotice({ kind: 'info', text: 'Komutlar ajan çalışırken kullanılamaz; bitmesini bekle ya da durdur.' }); return; }
     if (text === '/clear') { setInput(''); window.sagentAPI.agentEnd(id, 'clear'); loadChat(null, []); return; }
@@ -352,8 +382,19 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     } catch (e) {
       if (views.current.has(id)) patch(id, () => ({ notice: { kind: 'error', text: String(e) } }));
     } finally {
-      if (views.current.has(id)) finish(id);
+      if (views.current.has(id)) {
+        finish(id);
+        const [next, ...rest] = get(id).wakes ?? [];
+        if (next) { patch(id, () => ({ wakes: rest })); void wakeRef.current(id, next); }
+      }
     }
+  };
+
+  /** Arka plan görevi bitti (ya da zamanlanmış istem): ajan boşsa sohbet bildirimle başlar, çalışıyorsa bitince. */
+  wakeRef.current = async (id: string, ev: Wake) => {
+    const v = get(id);
+    if (v.running) { patch(id, cur => ({ wakes: [...cur.wakes ?? [], ev] })); return; }
+    await runChat(id, ev.root, ev.project, v.messages, ev.message);
   };
 
   const stop = () => window.sagentAPI.agentStop(chatIdRef.current);
@@ -477,7 +518,7 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
   const view = get(chatId);
   /** Kenar çubuğu için: çalışan sohbetler ve onay bekleyenler. */
   const busy: Record<string, 'run' | 'ask'> = {};
-  for (const [id, v] of views.current) if (v.running) busy[id] = v.asks.length ? 'ask' : 'run';
+  for (const [id, v] of views.current) if (v.running || v.asks.length) busy[id] = v.asks.length ? 'ask' : 'run';
   return {
     chatId, input, setInput, attachedImage, setAttachedImage, element, setElement, saveNote, setNotice, busy, contextChats, toggleContextChat,
     messages: view.messages, running: view.running, streaming: view.streaming, status: view.status, permission: view.asks[0] ?? null,

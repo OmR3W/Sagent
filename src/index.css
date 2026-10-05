@@ -727,6 +727,8 @@ kbd { font-family: var(--font-mono); font-size: 11px; padding: 2px 6px; border-r
 /* --- Ajan transkripti (Claude Code tarzı) --- */
 .message-bubble--user { position: relative; }
 .message-text { white-space: pre-wrap; word-break: break-word; }
+.message-auto { font-size: 11px; opacity: .7; margin-bottom: 4px; }
+.permission-task { opacity: .7; font-weight: normal; }
 .assistant-text { font-size: 14.5px; line-height: 1.6; }
 .assistant-text > :first-child { margin-top: 0; }
 .assistant-text > :last-child { margin-bottom: 0; }

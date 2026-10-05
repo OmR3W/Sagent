@@ -20,7 +20,7 @@ const QuestionCard: React.FC<Props> = ({ request: r, onRespond }) => {
 
   return (
     <div className="permission-card">
-      <div className="permission-title">{r.title}</div>
+      <div className="permission-title">{r.task && <span className="permission-task">⚙ {r.task} · </span>}{r.title}</div>
       {qs.map((q, i) => (
         <div key={i} className="question">
           <div className="question-text">{q.header && <b>{q.header}: </b>}{q.question}{q.multiSelect ? ' (birden çok seçilebilir)' : ''}</div>
@@ -64,7 +64,7 @@ const Approval: React.FC<Props> = ({ request: r, onRespond }) => {
 
   return (
     <div className="permission-card">
-      <div className="permission-title">{r.title}</div>
+      <div className="permission-title">{r.task && <span className="permission-task">⚙ {r.task} · </span>}{r.title}</div>
       {body}
       <div className="permission-actions">
         {isPlan ? (

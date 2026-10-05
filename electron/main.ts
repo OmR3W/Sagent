@@ -9,7 +9,7 @@ import { LMStudioClient } from '@lmstudio/sdk'
 import { DEFAULT_SETTINGS, type AgentEvent, type Goal, type McpServerStatus, type Message, type PermissionDecision, type PermissionMode, type PermissionRequest, type PluginOp, type PluginsState, type SagentSettings } from '../src/types.ts'
 import { chat as llmChat, ollama, roleModel, type LlmConfig } from './agent/llm.ts'
 import { cleanCompletion, COMMIT_SYSTEM, commitPrompt, COMPLETE_SYSTEM, cleanNextEdit, EDIT_SYSTEM, editPrompt, FIM_STOP, fimPrompt, NEXT_EDIT_SYSTEM, nextEditPrompt, stripFence, type InlineEditRequest, type NextEditRequest } from './agent/assist.ts'
-import { chatMarkdown, compactNow, contextReport, pastChatText, reviewText, runAgent, sideQuestion } from './agent/loop.ts'
+import { chatMarkdown, compactNow, contextReport, pastChatText, resultCapFor, reviewText, runAgent, sideQuestion } from './agent/loop.ts'
 import { fold, searchChat } from '../src/text.ts'
 import { activeMcpConfigs, closeMcp, type ElicitPrompt, loginMcp, logoutMcp, mcpMentions, mcpPrompts, mcpResources, setMcpElicitHandler, syncMcp } from './agent/mcp.ts'
 import { elicitContent } from './agent/elicit.ts'
@@ -23,7 +23,7 @@ import { browserAccess, cancelPick, pickElement, setupBrowser } from './browser.
 import { closeLsp, closeLspDocs, lspAccess, lspRequest, lspServers, lspStatus, lspSync, setApplyEditListener, setDiagnosticsListener } from './agent/lsp.ts'
 import { createAgent, loadAgents, loadOutputStyles, loadSkills } from './agent/skills.ts'
 import { addMarketplace, enabledPlugins, installedPlugins, installPlugin, listMarketplaces, pluginLspServers, pluginSummary, removeMarketplace, setPluginEnabled, uninstallPlugin, updateMarketplace } from './agent/plugins.ts'
-import { checkpointFiles, decode, encode, isBinary, isInside, killAllBackground, loadCheckpoints, newChat, resolveShell, rewind, saveCheckpoints, toPosix, type ChatState } from './agent/tools.ts'
+import { checkpointFiles, decode, encode, finishedNotes, isBinary, isInside, killAllBackground, listTasks, loadCheckpoints, newChat, resolveShell, rewind, saveCheckpoints, stopTask, toPosix, type ChatState } from './agent/tools.ts'
 import { git, reviewDiff } from './git.ts'
 import { killTerminals, registerIde } from './ide.ts'
 
@@ -771,10 +771,15 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
   const queue: Message[] = run.queue = []
   const sender = e.sender
   const emit = (ev: AgentEvent) => { if (!sender.isDestroyed()) sender.send('agent-event', chatId, ev) }
-  const ask = (req: PermissionRequest) => new Promise<PermissionDecision>(resolve => {
-    if (controller.signal.aborted) return resolve({ allow: false })
+  // signal: arka plan alt ajanında görevin sinyali (çalışma bitse de soru açık kalır).
+  const ask = (req: PermissionRequest, signal: AbortSignal = controller.signal) => new Promise<PermissionDecision>(resolve => {
+    if (signal.aborted) return resolve({ allow: false })
     pendingAsks.set(req.id, resolve)
-    controller.signal.addEventListener('abort', () => { pendingAsks.delete(req.id); resolve({ allow: false }) }, { once: true })
+    signal.addEventListener('abort', () => {
+      if (!pendingAsks.delete(req.id)) return
+      emit({ type: 'ask_cancel', id: req.id })
+      resolve({ allow: false })
+    }, { once: true })
     emit({ type: 'permission', request: req })
   })
   const chat = await getChat(chatId, root)
@@ -812,6 +817,12 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
     const { llm, ctx } = await resolveLlm(text => emit({ type: 'status', text }))
     const { hooks, rules } = await approvedSettings(project, ask, emit)
     sessionHooks.set(chatId, { hooks, root })
+    // Arka plan görevi ajan boştayken biterse sohbet bildirimle yeniden başlar (çalışırken tur arasında eklenir).
+    chat.onTaskDone = () => {
+      if (runs.has(chatId)) return
+      const notes = finishedNotes(chat, resultCapFor(ctx))
+      if (notes.length) emit({ type: 'wake', root, project, message: { id: crypto.randomUUID(), role: 'user', content: notes.join('\n\n'), auto: 'task' } })
+    }
     const result = await runAgent({
       chat, llm, ctx,
       shell: resolveShell(settings.shell),
@@ -845,6 +856,7 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
     return { messages: [...messages, userMessage], queued: queue }
   } finally {
     endRun(chatId, run)
+    if (!controller.signal.aborted) chat.onTaskDone?.() // son turdan sonra biten görev; durdurulduysa bir sonraki mesajla gider
     await persistCheckpoints(chatId, chat)
   }
 })
@@ -864,6 +876,10 @@ ipcMain.handle('agent-queue', async (_e, chatId: string, root: string, msg: Mess
   run.queue.push(m)
   return true
 })
+
+/** /tasks: sohbetin arka plan komutları ve alt ajanları. */
+ipcMain.handle('agent-tasks', async (_e, chatId: string, root: string) => listTasks(await getChat(chatId, root)))
+ipcMain.handle('agent-task-stop', (_e, id: string) => stopTask(id))
 
 ipcMain.on('agent-permission', (_e, id: string, decision: PermissionDecision) => {
   pendingAsks.get(id)?.(decision)
