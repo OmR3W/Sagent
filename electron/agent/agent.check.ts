@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import type { AgentEvent, Message } from '../../src/types.ts';
 import { actionSchema, extractTextToolCalls, parseAction, partialString, roleModel, splitThink, toAnthropic, toOllama, toOpenAI, type LlmConfig } from './llm.ts';
-import { applyEdit, bashKey, checkpointFiles, finishedNotes, htmlToText, killAllBackground, listProjectFiles, listTasks, loadCheckpoints, newChat, parseDuckDuckGo, rewind, runTool, saveCheckpoints, skillText, startAgentTask, stopTask, toolDefs, userQuestions } from './tools.ts';
+import { cronMatches, dueJobs, intervalCron, nextRun, parseCron, type CronJob } from './cron.ts';
+import { addCron, applyEdit, bashKey, checkpointFiles, finishedNotes, htmlToText, killAllBackground, listProjectFiles, listTasks, loadCheckpoints, newChat, parseDuckDuckGo, rewind, runTool, saveCheckpoints, skillText, startAgentTask, stopTask, toolDefs, userQuestions } from './tools.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import http from 'node:http';
@@ -1239,7 +1240,7 @@ fs.rmSync(ap, { recursive: true });
   assert.deepEqual(tchat.finished, [], 'bash_output raporu verdiyse bildirilmez');
   assert.match((await ttool('kill_shell', { id: slow })).content, /^Stopped agent_\d+\./);
   await new Promise(res => setTimeout(res, 50));
-  assert.ok(hung && !tchat.finished.length && !stopTask(slow), 'durdurulan görev bildirilmez, kayıttan düşer');
+  assert.ok(hung && !tchat.finished.length && !stopTask(tchat, slow), 'durdurulan görev bildirilmez, kayıttan düşer');
   assert.match((await ttool('bash_output', { id: slow })).content, /No background task with id/);
   // Kapanış: killAllBackground döndüğünde torun süreç de ölmüş olmalı (Electron hemen çıkar, asenkron kill yetişmez).
   const first = (await tool('bash', { command: `node -e "console.log('PID ' + process.pid); setInterval(() => {}, 1000)"`, run_in_background: true })).content;
@@ -1308,6 +1309,74 @@ fs.rmSync(ap, { recursive: true });
   assert.deepEqual(finishedNotes(bchat, 10_000).map(x => x.replace(/agent_\d+/, 'agent_N')), ['[Background task finished] Subagent agent_N (general-purpose: bg2) finished. Its report:\nREPORT bg2']);
   assert.deepEqual(finishedNotes(bchat, 10_000), []);
   bsrv.close();
+}
+
+// ---------- Zamanlanmış istemler (/loop, cron_*) ----------
+{
+  for (const bad of ['* * *', '60 * * * *', '*/0 * * * *', '5-3 * * * *', 'a * * * *', '* * 0 * *']) assert.equal(parseCron(bad), null, bad);
+  const work = parseCron('*/15 9-17 * * 1-5')!;
+  assert.ok(cronMatches(work, new Date(2026, 9, 5, 9, 30)), 'pazartesi 09:30');
+  assert.ok(!cronMatches(work, new Date(2026, 9, 10, 9, 30)), 'cumartesi değil');
+  assert.ok(!cronMatches(work, new Date(2026, 9, 5, 9, 31)) && !cronMatches(work, new Date(2026, 9, 5, 18, 0)));
+  const either = parseCron('0 0 1 * 1')!; // gün ve haftanın günü ikisi de kısıtlı: biri yeter
+  assert.ok(cronMatches(either, new Date(2026, 9, 5, 0, 0)) && cronMatches(either, new Date(2026, 9, 1, 0, 0)) && !cronMatches(either, new Date(2026, 9, 6, 0, 0)));
+  assert.ok(cronMatches(parseCron('0 0 * * 7')!, new Date(2026, 9, 11, 0, 0)), '7 = pazar');
+  assert.equal(nextRun(work, new Date(2026, 9, 5, 9, 31, 20))!.getTime(), new Date(2026, 9, 5, 9, 45).getTime());
+  assert.equal(nextRun(work, new Date(2026, 9, 9, 17, 50))!.getTime(), new Date(2026, 9, 12, 9, 0).getTime(), 'cuma akşamından pazartesiye');
+  assert.equal(nextRun(parseCron('0 0 30 2 *')!, new Date()), null, '30 şubat hiç gelmez');
+
+  assert.deepEqual(intervalCron('5m'), { cron: '*/5 * * * *', every: '5 dakika' });
+  assert.equal(intervalCron('7m')!.cron, '*/6 * * * *', 'saate bölünen en yakın');
+  assert.deepEqual(intervalCron('30s'), { cron: '* * * * *', every: '1 dakika' });
+  assert.equal(intervalCron('2h')!.cron, '0 */2 * * *');
+  assert.equal(intervalCron('60m')!.cron, '0 * * * *');
+  assert.equal(intervalCron('1d')!.cron, '0 0 * * *');
+  assert.deepEqual(intervalCron('10d'), { cron: '0 0 */7 * *', every: '7 gün' });
+  for (const bad of ['abc', '0m', '5', '5w']) assert.equal(intervalCron(bad), null, bad);
+
+  const cchat = newChat(os.tmpdir());
+  assert.match(addCron(cchat, '* * *', 'x', true) as string, /Invalid cron/);
+  assert.match(addCron(cchat, '0 0 30 2 *', 'x', true) as string, /never matches/);
+  assert.equal(addCron(cchat, '* * * * *', '  ', true), 'The prompt is empty.');
+  const job = addCron(cchat, ' */5   * * * * ', ' derle ', true) as CronJob;
+  assert.equal(job.cron, '*/5 * * * *');
+  assert.equal(job.prompt, 'derle');
+  assert.equal(job.last, Math.floor(Date.now() / 60_000), 'eklendiği dakika tetiklenmez');
+  assert.deepEqual(listTasks(cchat).find(t => t.id === job.id), { id: job.id, kind: 'cron', label: '*/5 * * * * · derle', running: true });
+  assert.ok(stopTask(cchat, job.id) && !cchat.crons.length, '/tasks stop zamanlanmışı siler');
+
+  // Tetikleme: dakikada bir kez; tek seferlik silinir; 7 gün dolan yinelenen tetiklenmeden düşer.
+  const t0 = new Date(2026, 9, 5, 10, 0, 5).getTime();
+  const jobs: CronJob[] = [
+    { id: 'a', cron: '*/5 * * * *', prompt: 'a', recurring: true, created: t0 - 60_000 },
+    { id: 'b', cron: '0 10 * * *', prompt: 'b', recurring: false, created: t0 - 60_000 },
+    { id: 'c', cron: '* * * * *', prompt: 'c', recurring: true, created: t0 - 8 * 24 * 3600_000 },
+    { id: 'd', cron: '1 * * * *', prompt: 'd', recurring: true, created: t0 - 60_000 },
+  ];
+  assert.deepEqual(dueJobs(jobs, new Date(t0)).map(j => j.id), ['a', 'b']);
+  assert.deepEqual(jobs.map(j => j.id), ['a', 'd'], 'tek seferlik ve süresi dolan çıktı');
+  assert.deepEqual(dueJobs(jobs, new Date(t0 + 20_000)), [], 'aynı dakikada ikinci kez yok');
+  assert.deepEqual(dueJobs(jobs, new Date(t0 + 60_000)).map(j => j.id), ['d']);
+  assert.deepEqual(dueJobs(jobs, new Date(t0 + 5 * 60_000)).map(j => j.id), ['a']);
+
+  // Model araçları
+  const cdefs = toolDefs('bash', 'default', 10);
+  const cctx: any = { chat: cchat, shell: 'bash', timeoutSec: 10, signal: new AbortController().signal, resultCap: 10_000, permit: async () => ({ allow: true }), setMode: () => {} };
+  const ctool = (name: string, args: Record<string, unknown>) => runTool({ id: 'c', name, args }, cctx, cdefs);
+  let r = await ctool('cron_create', { cron: '30 14 * * *', prompt: 'raporu yaz', recurring: false });
+  assert.match(r.content, /^Scheduled cron_\d+: "30 14 \* \* \*" once, next run \d{4}-\d\d-\d\d 14:30 → raporu yaz$/);
+  const cid = cchat.crons[0].id;
+  assert.equal(cchat.crons[0].recurring, false);
+  r = await ctool('cron_create', { cron: 'her gün', prompt: 'x' });
+  assert.ok(r.meta?.isError && /Invalid cron/.test(r.content));
+  r = await ctool('cron_list', {});
+  assert.match(r.content, /^Current local time: \d{4}-\d\d-\d\d \d\d:\d\d\.\n/, 'göreli zaman için şimdiki saat');
+  assert.ok(r.content.split('\n')[1].startsWith(`${cid}: "30 14 * * *" once`));
+  r = await ctool('cron_delete', { id: 'cron_999' });
+  assert.ok(r.meta?.isError && r.content.includes(cid));
+  r = await ctool('cron_delete', { id: cid });
+  assert.equal(r.content, `Deleted ${cid}.`);
+  assert.ok((await ctool('cron_list', {})).content.endsWith('.\nNo scheduled prompts.'));
 }
 
 console.log('agent.check: tamam');

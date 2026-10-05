@@ -12,6 +12,7 @@ import { mcpTool, mcpToolDefs } from './mcp.ts';
 import { skillPrompt, type AgentDef, type Skill } from './skills.ts';
 import type { InstructionRule } from './memory.ts';
 import type { LspAccess } from './lsp.ts';
+import { CRON_TTL, fmtTime, nextRun, parseCron, type CronJob } from './cron.ts';
 
 export type Shell = 'bash' | 'powershell';
 
@@ -42,10 +43,12 @@ export interface ChatState {
   finished: string[];
   /** Arka plan görevi bitince (main: ajan boştaysa sohbeti uyandırır). */
   onTaskDone?: () => void;
+  /** Zamanlanmış istemler (/loop, cron_create); main her dakika denetler, uygulama kapanınca biter. */
+  crons: CronJob[];
 }
 
 export function newChat(root: string): ChatState {
-  return { root, cwd: root, reads: new Map(), checkpoints: [], allow: new Set(), todos: [], cpt: 3.5, finished: [] };
+  return { root, cwd: root, reads: new Map(), checkpoints: [], allow: new Set(), todos: [], cpt: 3.5, finished: [], crons: [] };
 }
 
 export type PermKind = 'read' | 'edit' | 'bash' | 'fetch' | 'plan' | 'mcp' | 'question';
@@ -410,21 +413,36 @@ export function finishedNotes(chat: ChatState, cap: number): string[] {
   });
 }
 
-/** Sohbetin arka plan görevleri (/tasks). */
-export function listTasks(chat: ChatState): { id: string; kind: 'bash' | 'agent'; label: string; running: boolean }[] {
+/** Sohbetin arka plan görevleri ve zamanlanmış istemleri (/tasks). */
+export function listTasks(chat: ChatState): { id: string; kind: 'bash' | 'agent' | 'cron'; label: string; running: boolean }[] {
   return [
     ...[...background].filter(([, b]) => b.chat === chat).map(([id, b]) => ({ id, kind: 'bash' as const, label: b.command, running: b.code === null })),
     ...[...agentTasks].filter(([, t]) => t.chat === chat).map(([id, t]) => ({ id, kind: 'agent' as const, label: `${t.name}: ${t.description}`, running: !t.result })),
+    ...chat.crons.map(j => ({ id: j.id, kind: 'cron' as const, label: `${j.cron}${j.recurring ? '' : ' (bir kez)'} · ${j.prompt}`, running: true })),
   ];
 }
 
-/** Arka plan komutunu ya da alt ajanı durdurur; yoksa false. */
-export function stopTask(id: string): boolean {
-  const b = background.get(id), t = agentTasks.get(id);
+/** Arka plan komutunu ya da alt ajanı durdurur, zamanlanmış istemi siler; yoksa false. */
+export function stopTask(chat: ChatState, id: string): boolean {
+  const b = background.get(id), t = agentTasks.get(id), j = chat.crons.findIndex(c => c.id === id);
   if (b) { killTree(b.proc); background.delete(id); reported(b.chat, id); }
   if (t) { t.controller.abort(); agentTasks.delete(id); reported(t.chat, id); }
-  return !!(b || t);
+  if (j >= 0) chat.crons.splice(j, 1);
+  return !!(b || t || j >= 0);
 }
+
+/** Zamanlanmış istem ekler; geçersiz ya da hiç tutmayan ifadede hata metni döner. */
+export function addCron(chat: ChatState, cron: string, prompt: string, recurring: boolean): CronJob | string {
+  const c = parseCron(cron);
+  if (!c) return `Invalid cron expression "${cron}". Use 5 fields: minute hour day-of-month month day-of-week, e.g. "*/10 * * * *".`;
+  if (!nextRun(c, new Date())) return `The cron expression "${cron}" never matches within a year.`;
+  if (!prompt.trim()) return 'The prompt is empty.';
+  const job: CronJob = { id: `cron_${++bgSeq}`, cron: cron.trim().split(/\s+/).join(' '), prompt: prompt.trim(), recurring, created: Date.now(), last: Math.floor(Date.now() / 60_000) }; // eklendiği dakika tetiklenmez (/loop ilk çalıştırmayı zaten yapar)
+  chat.crons.push(job);
+  return job;
+}
+
+const cronLine = (j: CronJob) => `${j.id}: "${j.cron}" ${j.recurring ? `recurring (expires ${fmtTime(new Date(j.created + CRON_TTL))})` : 'once'}, next run ${fmtTime(nextRun(parseCron(j.cron)!, new Date())!)} → ${clipMiddle(j.prompt, 200)}`;
 
 function takeUnread(b: Bg): string {
   const text = stripAnsi(b.out.slice(Math.max(0, b.read - b.dropped)));
@@ -901,8 +919,8 @@ const TOOLS: Record<string, Tool> = {
 
   kill_shell: {
     def: { name: 'kill_shell', description: 'Stop a background command or background subagent.', parameters: obj({ id: str('Background command or subagent id') }, ['id']) },
-    async run(a) {
-      if (!stopTask(String(a.id))) return err(`No background task with id ${a.id}.`);
+    async run(a, ctx) {
+      if (!stopTask(ctx.chat, String(a.id))) return err(`No background task with id ${a.id}.`);
       return { content: `Stopped ${a.id}.`, meta: { summary: 'Durduruldu' } };
     },
   },
@@ -1022,6 +1040,41 @@ const TOOLS: Record<string, Tool> = {
       const s = skills.find(s => s.name === name);
       if (!s) return err(`Unknown skill "${name}". Available skills: ${skills.map(s => s.name).join(', ') || 'none'}`);
       return { content: await skillText(s, String(a.arguments ?? '').trim(), ctx), meta: { summary: s.name } };
+    },
+  },
+
+  cron_create: {
+    def: {
+      name: 'cron_create',
+      description: 'Schedule a prompt to run in this chat later or repeatedly, e.g. check a build every 10 minutes or remind the user at a set time. The prompt runs as if the user sent it, only when the chat is idle (if you are busy, it waits until your turn ends). Uses a 5-field cron expression in the user local time zone: minute hour day-of-month month day-of-week. Examples: "*/10 * * * *" every 10 minutes, "30 14 * * *" daily at 14:30, "0 9 * * 1-5" weekdays at 9:00, "15 16 5 10 *" once on Oct 5 at 16:15 (with recurring: false). For a relative time like "in 5 minutes", call cron_list first to get the current local time. Recurring jobs expire after 7 days; all jobs end when the app closes.',
+      parameters: obj({
+        cron: str('5-field cron expression in local time'),
+        prompt: str('The prompt to run at each fire time; write it as the user would, self-contained'),
+        recurring: bool('Repeat on every match (default true); false fires once at the next match and deletes the job'),
+      }, ['cron', 'prompt']),
+    },
+    async run(a, ctx) {
+      const job = addCron(ctx.chat, String(a.cron ?? ''), String(a.prompt ?? ''), a.recurring !== false);
+      if (typeof job === 'string') return err(job);
+      return { content: `Scheduled ${cronLine(job)}`, meta: { summary: `${job.id} · ${job.cron}` } };
+    },
+  },
+
+  cron_list: {
+    def: { name: 'cron_list', description: 'List the scheduled prompts in this chat and show the current local time.', parameters: obj({}, []) },
+    async run(_a, ctx) {
+      const jobs = ctx.chat.crons;
+      return { content: `Current local time: ${fmtTime(new Date())}.\n${jobs.length ? jobs.map(cronLine).join('\n') : 'No scheduled prompts.'}`, meta: { summary: `${jobs.length} zamanlanmış` } };
+    },
+  },
+
+  cron_delete: {
+    def: { name: 'cron_delete', description: 'Delete a scheduled prompt by id.', parameters: obj({ id: str('Job id from cron_create or cron_list, e.g. cron_3') }, ['id']) },
+    async run(a, ctx) {
+      const i = ctx.chat.crons.findIndex(j => j.id === String(a.id));
+      if (i < 0) return err(`No scheduled prompt with id ${a.id}. Existing: ${ctx.chat.crons.map(j => j.id).join(', ') || 'none'}`);
+      ctx.chat.crons.splice(i, 1);
+      return { content: `Deleted ${a.id}.`, meta: { summary: 'Silindi' } };
     },
   },
 

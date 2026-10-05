@@ -23,7 +23,8 @@ import { browserAccess, cancelPick, pickElement, setupBrowser } from './browser.
 import { closeLsp, closeLspDocs, lspAccess, lspRequest, lspServers, lspStatus, lspSync, setApplyEditListener, setDiagnosticsListener } from './agent/lsp.ts'
 import { createAgent, loadAgents, loadOutputStyles, loadSkills } from './agent/skills.ts'
 import { addMarketplace, enabledPlugins, installedPlugins, installPlugin, listMarketplaces, pluginLspServers, pluginSummary, removeMarketplace, setPluginEnabled, uninstallPlugin, updateMarketplace } from './agent/plugins.ts'
-import { checkpointFiles, decode, encode, finishedNotes, isBinary, isInside, killAllBackground, listTasks, loadCheckpoints, newChat, resolveShell, rewind, saveCheckpoints, stopTask, toPosix, type ChatState } from './agent/tools.ts'
+import { dueJobs, intervalCron } from './agent/cron.ts'
+import { addCron, checkpointFiles, decode, encode, finishedNotes, isBinary, isInside, killAllBackground, listTasks, loadCheckpoints, newChat, resolveShell, rewind, saveCheckpoints, stopTask, toPosix, type ChatState } from './agent/tools.ts'
 import { git, reviewDiff } from './git.ts'
 import { killTerminals, registerIde } from './ide.ts'
 
@@ -355,7 +356,7 @@ function endSession(chatId: string, reason: string): Promise<unknown> {
   sessionHooks.delete(chatId)
   return s ? runHooks(s.hooks, 'SessionEnd', { session_id: chatId, cwd: s.root, permission_mode: settings.permissionMode ?? 'default', reason }, { root: s.root, signal: AbortSignal.timeout(10_000), names: [reason] }).catch(() => {}) : Promise.resolve()
 }
-ipcMain.on('agent-end', (_e, chatId: string, reason: string) => { void endSession(chatId, reason) })
+ipcMain.on('agent-end', (_e, chatId: string, reason: string) => { chats.get(chatId)?.crons.splice(0); void endSession(chatId, reason) })
 
 const persistCheckpoints = (chatId: string, chat: ChatState) =>
   saveCheckpoints(chat, checkpointFile(chatId)).catch(err => console.error('Kontrol noktaları kaydedilemedi:', err))
@@ -783,6 +784,7 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
     emit({ type: 'permission', request: req })
   })
   const chat = await getChat(chatId, root)
+  wakers.set(chatId, message => emit({ type: 'wake', root, project, message }))
   try {
     if (settings.chatAgent) { // dış ajan (ACP): model ve hook'lar ajanın kendisinde; Sagent'ın MCP sunucuları ajana verilir
       const agent = (await acpAgents()).agents.find(a => a.id === settings.chatAgent)
@@ -877,9 +879,24 @@ ipcMain.handle('agent-queue', async (_e, chatId: string, root: string, msg: Mess
   return true
 })
 
-/** /tasks: sohbetin arka plan komutları ve alt ajanları. */
+/** Zamanlanmış istemler (/loop, cron_create): sohbeti son çalıştığı pencerede uyandırır; ajan çalışıyorsa renderer bitince başlatır. */
+const wakers = new Map<string, (m: Message) => void>()
+setInterval(() => {
+  for (const [chatId, chat] of chats)
+    for (const j of dueJobs(chat.crons, new Date())) wakers.get(chatId)?.({ id: crypto.randomUUID(), role: 'user', content: j.prompt, auto: 'schedule' })
+}, 10_000)
+
+/** /loop: istemi aralıkla yeniden çalıştırır; ilk çalıştırmayı renderer hemen yapar. */
+ipcMain.handle('cron-loop', async (_e, chatId: string, root: string, spec: string, prompt: string) => {
+  const iv = intervalCron(spec)
+  if (!iv) return { error: `Geçersiz aralık "${spec}" (ör. 30s, 5m, 2h, 1d).` }
+  const job = addCron(await getChat(chatId, root), iv.cron, prompt, true)
+  return typeof job === 'string' ? { error: job } : { id: job.id, every: iv.every }
+})
+
+/** /tasks: sohbetin arka plan komutları, alt ajanları ve zamanlanmış istemleri. */
 ipcMain.handle('agent-tasks', async (_e, chatId: string, root: string) => listTasks(await getChat(chatId, root)))
-ipcMain.handle('agent-task-stop', (_e, id: string) => stopTask(id))
+ipcMain.handle('agent-task-stop', async (_e, chatId: string, root: string, id: string) => stopTask(await getChat(chatId, root), id))
 
 ipcMain.on('agent-permission', (_e, id: string, decision: PermissionDecision) => {
   pendingAsks.get(id)?.(decision)

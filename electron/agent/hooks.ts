@@ -89,7 +89,7 @@ export async function loadHooks(root: string | null, home = os.homedir()): Promi
 /** Claude Code'daki araç adları: kullanıcıların mevcut matcher'ları (Edit|Write, Bash…) çalışsın. */
 const CC_NAMES: Record<string, string> = {
   read_file: 'Read', edit_file: 'Edit', write_file: 'Write', glob: 'Glob', grep: 'Grep', bash: 'Bash', bash_output: 'BashOutput',
-  kill_shell: 'KillShell', todo_write: 'TodoWrite', web_fetch: 'WebFetch', web_search: 'WebSearch', skill: 'Skill', exit_plan_mode: 'ExitPlanMode', lsp: 'LSP', agent: 'Task', ask_user: 'AskUserQuestion', notebook_edit: 'NotebookEdit',
+  kill_shell: 'KillShell', todo_write: 'TodoWrite', web_fetch: 'WebFetch', web_search: 'WebSearch', skill: 'Skill', exit_plan_mode: 'ExitPlanMode', lsp: 'LSP', agent: 'Task', ask_user: 'AskUserQuestion', notebook_edit: 'NotebookEdit', cron_create: 'CronCreate', cron_list: 'CronList', cron_delete: 'CronDelete',
 };
 export const hookToolName = (name: string) => CC_NAMES[name] ?? name;
 

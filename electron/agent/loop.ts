@@ -69,7 +69,7 @@ async function environment(root: string, shell: Shell, memoryDir?: string, rules
 Project root: ${root}
 Platform: ${process.platform}
 Shell for the bash tool: ${shellLabel(shell)}
-Date: ${new Date().toISOString().slice(0, 10)}`;
+Date: ${new Date().toLocaleDateString('sv')}`;
   if (status) env += `\nGit status:\n${lines.slice(0, 20).join('\n')}${lines.length > 20 ? `\n… (${lines.length - 20} more)` : ''}`;
   if (log) env += `\nRecent commits:\n${log}`;
 
@@ -337,7 +337,7 @@ function turnSetup(o: Setup): { system: string; tools: ToolDef[] } {
   const a = o.agent, chat = o.chat;
   let tools: ToolDef[] = toolDefs(o.shell, a?.readOnly ? 'plan' : o.mode, o.timeoutSec, !!chat.skills?.some(s => s.model), o.lsp, a ? undefined : chat.agents, o.browser);
   if (o.compact) tools = tools.filter(t => COMPACT_TOOLS.has(t.name) || t.name.startsWith('mcp__'));
-  if (a) tools = tools.filter(t => t.name !== 'exit_plan_mode' && t.name !== 'ask_user' && (!a.tools || a.tools.some(n => n === t.name || n === hookToolName(t.name))));
+  if (a) tools = tools.filter(t => t.name !== 'exit_plan_mode' && t.name !== 'ask_user' && !t.name.startsWith('cron_') && (!a.tools || a.tools.some(n => n === t.name || n === hookToolName(t.name))));
   if (o.rules?.length) tools = tools.filter(t => !toolDenied(o.rules!, [t.name, hookToolName(t.name), ...(t.name === 'write_file' ? ['Edit'] : [])]));
   const base = o.compact ? COMPACT_PROMPT : BASE_PROMPT;
   const system = a

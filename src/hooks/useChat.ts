@@ -300,10 +300,10 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     if (tasks) {
       setInput('');
       const c = get(chatIdRef.current), root = c.worktree?.path ?? currentPath;
-      if (tasks[1]) setNotice((await window.sagentAPI.agentTaskStop(tasks[1])) ? { kind: 'info', text: `${tasks[1]} durduruldu.` } : { kind: 'error', text: `${tasks[1]} diye bir görev yok.` });
+      if (tasks[1]) setNotice((root && await window.sagentAPI.agentTaskStop(chatIdRef.current, root, tasks[1])) ? { kind: 'info', text: `${tasks[1]} durduruldu.` } : { kind: 'error', text: `${tasks[1]} diye bir görev yok.` });
       else {
         const list: { id: string; kind: string; label: string; running: boolean }[] = root ? await window.sagentAPI.agentTasks(chatIdRef.current, root) : [];
-        setNotice({ kind: 'info', text: list.length ? `${list.map(t => `${t.running ? '▶ çalışıyor' : '■ bitti'} · ${t.id} · ${t.label}`).join('\n')}\n/tasks stop <id> ile durdur.` : 'Bu sohbette arka plan görevi yok.' });
+        setNotice({ kind: 'info', text: list.length ? `${list.map(t => `${t.kind === 'cron' ? '⏰ zamanlanmış' : t.running ? '▶ çalışıyor' : '■ bitti'} · ${t.id} · ${t.label}`).join('\n')}\n/tasks stop <id> ile durdur.` : 'Bu sohbette arka plan görevi yok.' });
       }
       return;
     }
@@ -320,15 +320,23 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
       else setNotice({ kind: 'info', text: v.goal ? `🎯 Hedef: ${v.goal.text}` : 'Kullanım: /goal <hedef> — ajan hedef sağlanana kadar sürer. `komut` yazarsan (ör. /goal `npm test` geçsin) o komut 0 ile bitince tamam sayılır; yoksa model denetler. /goal clear kaldırır.' });
       return;
     }
+    const loop = /^\/loop(?:\s+(\d+\s*[smhd])(?=\s|$))?\s*([\s\S]*)$/i.exec(text), loopText = loop?.[2].trim() ?? '';
+    if (loop && !loopText) { setInput(''); setNotice({ kind: 'info', text: 'Kullanım: /loop [5m|2h|1d] <istem> — istemi şimdi ve sonra her aralıkta çalıştırır (varsayılan 10m, en çok 7 gün). /tasks listeler, /tasks stop <id> durdurur.' }); return; }
     const project = v.worktree?.project ?? currentPath;
     if (!project) { setNotice({ kind: 'error', text: 'Önce soldan bir proje klasörü seç.' }); return; }
     const root = v.worktree?.path ?? project;
     if (goal) patch(id, () => ({ goal: { text: goalText, check: /`([^`\n]+)`/.exec(goalText)?.[1].trim() || undefined } }));
+    let loopNote: { kind: 'info'; text: string } | null = null;
+    if (loop) {
+      const res = await window.sagentAPI.cronLoop(id, root, loop[1]?.replace(/\s/g, '') ?? '10m', loopText);
+      if (res.error) { setNotice({ kind: 'error', text: res.error }); return; }
+      loopNote = { kind: 'info', text: `🔁 Her ${res.every} tekrarlanacak (${res.id}). /tasks stop ${res.id} ile durdur.` };
+    }
 
     const userMessage: Message = {
       id: crypto.randomUUID(),
       role: 'user',
-      content: goal ? goalText : text,
+      content: goal ? goalText : loop ? loopText : text,
       images: attachedImage || element?.image ? [attachedImage, element?.image].filter((x): x is string => !!x) : undefined,
       element: element ? { ...element, image: undefined } : undefined,
       notes: notes.current.length ? notes.current : undefined,
@@ -342,7 +350,7 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     notes.current = [];
     clearContextFiles();
     setContextChats([]);
-    setNotice(null);
+    setNotice(loopNote);
     if (v.running) { // sıraya: ajan bir sonraki tur arasında görür
       patch(id, q => ({ queued: [...q.queued, userMessage] }));
       if (!(await window.sagentAPI.agentQueue(id, root, userMessage))) {
@@ -393,7 +401,10 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
   /** Arka plan görevi bitti (ya da zamanlanmış istem): ajan boşsa sohbet bildirimle başlar, çalışıyorsa bitince. */
   wakeRef.current = async (id: string, ev: Wake) => {
     const v = get(id);
-    if (v.running) { patch(id, cur => ({ wakes: [...cur.wakes ?? [], ev] })); return; }
+    if (v.running) { // aynı zamanlanmış istem birikmesin (uzun turda dakikalık döngü)
+      if (!v.wakes?.some(w => w.message.auto === 'schedule' && w.message.content === ev.message.content)) patch(id, cur => ({ wakes: [...cur.wakes ?? [], ev] }));
+      return;
+    }
     await runChat(id, ev.root, ev.project, v.messages, ev.message);
   };
 
