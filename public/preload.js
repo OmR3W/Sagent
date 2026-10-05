@@ -56,6 +56,15 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   browserPick: () => ipcRenderer.invoke('browser-pick'),
   /** "#" notu → { label } | { error } */
   memoryNote: (root, target, text) => ipcRenderer.invoke('memory-note', root, target, text),
+  memoryFile: (root, target) => ipcRenderer.invoke('memory-file', root, target),
+  agentContext: (o) => ipcRenderer.invoke('agent-context', o),
+  agentEnd: (chatId, reason) => ipcRenderer.send('agent-end', chatId, reason),
+  subagents: (root) => ipcRenderer.invoke('subagents', root),
+  subagentCreate: (root, scope, def) => ipcRenderer.invoke('subagent-create', root, scope, def),
+  subagentDelete: (root, file) => ipcRenderer.invoke('subagent-delete', root, file),
+  chatExport: (o) => ipcRenderer.invoke('chat-export', o),
+  outputStyles: (root) => ipcRenderer.invoke('output-styles', root),
+  outputStyleSet: (root, name) => ipcRenderer.invoke('output-style-set', root, name),
   browserPickCancel: () => ipcRenderer.send('browser-pick-cancel'),
   /** pty-data / pty-exit / fs-changed / git-changed / lsp-diagnostics / lsp-apply-edit / debug-event / browser-show / mcp-elicit / mcp-elicit-done dinler; dinlemeyi bırakan fonksiyonu döndürür. */
   on: (channel, callback) => {

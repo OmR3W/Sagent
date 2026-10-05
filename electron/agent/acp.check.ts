@@ -15,19 +15,21 @@ if (process.argv.includes('--agent')) {
   let authed = !process.env.FAKE_AUTH; // '1': oturum açarken, 'prompt': ilk prompt'ta (Claude Code gibi) giriş ister
   let mode = 'default';
   const sessions = new Map<string, AbortController>();
+  const mcp = new Map<string, unknown>();
   const conn = new acp.AgentSideConnection(c => ({
     async initialize() {
       return {
         protocolVersion: acp.PROTOCOL_VERSION,
-        agentCapabilities: { promptCapabilities: { image: process.env.FAKE_NOIMG !== '1' } },
+        agentCapabilities: { promptCapabilities: { image: process.env.FAKE_NOIMG !== '1' }, mcpCapabilities: { http: true } },
         authMethods: [{ id: 'key', name: 'API anahtarı' }, { id: 'term', name: 'Terminalde giriş', type: 'terminal', args: ['--login'], env: { FAKE_LOGIN: '1' } }],
       } as acp.InitializeResponse;
     },
     async authenticate(p) { if (p.methodId === 'key') authed = true; return {}; },
-    async newSession() {
+    async newSession(p) {
       if (!authed && process.env.FAKE_AUTH === '1') throw acp.RequestError.authRequired();
       const sessionId = `s${sessions.size + 1}`;
       sessions.set(sessionId, new AbortController());
+      mcp.set(sessionId, p.mcpServers);
       return { sessionId, modes: { currentModeId: mode, availableModes: ['default', 'acceptEdits', 'plan', 'bypassPermissions'].map(id => ({ id, name: id })) } };
     },
     async setSessionMode(p) { mode = p.modeId; return {}; },
@@ -75,6 +77,31 @@ if (process.argv.includes('--agent')) {
         await say(`mod=${mode}`);
         mode = 'plan';
         await c.sessionUpdate({ sessionId: sid, update: { sessionUpdate: 'current_mode_update', currentModeId: 'plan' } });
+      } else if (cmd.startsWith('mcp')) {
+        await say(JSON.stringify(mcp.get(sid)));
+      } else if (cmd.startsWith('komut ')) { // terminal/*: {command,args,limit}; çıktı araç sonucunda ve yanıtta
+        const q = JSON.parse(cmd.slice(6));
+        const t = await c.createTerminal({ sessionId: sid, command: q.command, args: q.args, env: [{ name: 'SAGENT_X', value: 'çevre' }], outputByteLimit: q.limit });
+        await c.sessionUpdate({ sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 'k1', title: 'komut', kind: 'execute', status: 'in_progress', content: [{ type: 'terminal', terminalId: t.id }] } });
+        const exit = await t.waitForExit();
+        const out = await t.currentOutput();
+        await t.release();
+        const after = await t.currentOutput().then(() => 'hâlâ var', (e: any) => e.message);
+        await c.sessionUpdate({ sessionId: sid, update: { sessionUpdate: 'tool_call_update', toolCallId: 'k1', status: 'completed' } });
+        await say(JSON.stringify({ exit: exit.exitCode, out: out.output, truncated: out.truncated, status: out.exitStatus?.exitCode, after }));
+      } else if (cmd.startsWith('uzun')) { // çalışırken çıktı, kill, sonra çıkış
+        const t = await c.createTerminal({ sessionId: sid, command: process.execPath, args: ['-e', 'console.log("başladı"); setInterval(() => {}, 1000)'] });
+        let o = await t.currentOutput();
+        for (let i = 0; i < 100 && !o.output; i++) { await new Promise(r => setTimeout(r, 50)); o = await t.currentOutput(); }
+        await t.kill();
+        const exit = await t.waitForExit();
+        await t.release();
+        await say(JSON.stringify({ first: o.output.trim(), running: o.exitStatus === null, ended: exit.exitCode !== 0 || !!exit.signal }));
+      } else if (cmd.startsWith('kalsın')) { // bırakılmayan uzun komut: durdurunca Sagent kapatır
+        const t = await c.createTerminal({ sessionId: sid, command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(cmd.slice(7).trim())}, String(process.pid)); setInterval(() => {}, 1000)`] });
+        await c.sessionUpdate({ sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 'u1', title: 'sunucu', kind: 'execute', status: 'in_progress', content: [{ type: 'terminal', terminalId: t.id }] } });
+        await new Promise(res => sessions.get(sid)!.signal.addEventListener('abort', res, { once: true }));
+        return { stopReason: 'cancelled' };
       } else if (cmd.startsWith('çök')) {
         process.stderr.write('bir şeyler ters gitti\n');
         process.exit(3);
@@ -88,7 +115,8 @@ if (process.argv.includes('--agent')) {
 
 // ---------- testler ----------
 const { TAR, registryAgents, customAgents, ensureInstalled, runAcp, connect, authMethods, authenticate, closeAcp, AcpAuthError } = await import('./acp.ts');
-const { newChat, rewind } = await import('./tools.ts');
+const { newChat, rewind, resolveShell } = await import('./tools.ts');
+const { acpMcpServers } = await import('./acp.ts');
 type Msg = import('../../src/types.ts').Message;
 type Ev = import('../../src/types.ts').AgentEvent;
 
@@ -163,7 +191,7 @@ const agent = (id: string, env: Record<string, string> = {}) => ({ id, name: `Sa
 const proj = path.join(tmp, 'proj');
 await fs.mkdir(proj);
 let mode: 'default' | 'acceptEdits' | 'plan' | 'bypass' = 'default';
-async function run(chatId: string, text: string, o: { chat?: ReturnType<typeof newChat>; transcript?: Msg[]; images?: string[]; decide?: (r: any) => any; abortAfter?: number; drain?: Msg[][]; a?: ReturnType<typeof agent> } = {}) {
+async function run(chatId: string, text: string, o: { chat?: ReturnType<typeof newChat>; transcript?: Msg[]; images?: string[]; decide?: (r: any) => any; abortAfter?: number; drain?: Msg[][]; a?: ReturnType<typeof agent>; mcpServers?: any[] } = {}) {
   const events: Ev[] = [], asks: any[] = [];
   const ac = new AbortController();
   if (o.abortAfter) setTimeout(() => ac.abort(), o.abortAfter);
@@ -176,6 +204,7 @@ async function run(chatId: string, text: string, o: { chat?: ReturnType<typeof n
     ask: async r => { asks.push(r); return o.decide ? o.decide(r) : { allow: true }; },
     getMode: () => mode, setMode: m => { mode = m; events.push({ type: 'mode', mode: m }); },
     drain: () => queue.shift() ?? [],
+    shell: resolveShell(), mcpServers: o.mcpServers,
   });
   return { messages, events, asks, user };
 }
@@ -307,6 +336,52 @@ const last = (ms: Msg[]) => ms.filter(m => m.role === 'assistant').at(-1)!.conte
   await assert.rejects(run('c9', 'naber', { a: b, transcript }), (e: Error) => e instanceof AcpAuthError);
   await authenticate(await connect(b, () => {}), 'key');
   assert.equal(last((await run('c9', 'naber', { a: b, transcript })).messages), 'ECHO:GEÇMİŞ[eski]\n\nnaber');
+}
+
+// MCP sunucuları: ACP biçimi; ajan sse desteklemiyor → atlanır ve söylenir
+{
+  const list = [
+    { name: 'yerel', config: { command: process.execPath, args: ['srv.js'], env: { K: 'v' } } },
+    { name: 'uzak', config: { url: 'https://x/mcp', headers: { Authorization: 'Bearer t' } } },
+    { name: 'eski', config: { type: 'sse', url: 'https://x/sse' } },
+  ];
+  assert.deepEqual(acpMcpServers(list as any, { http: true, sse: true }).skipped, []);
+  assert.deepEqual(acpMcpServers(list as any, null).skipped, ['uzak', 'eski']);
+  const r = await run('m1', 'mcp', { mcpServers: list });
+  assert.deepEqual(JSON.parse(last(r.messages)), [
+    { name: 'yerel', command: process.execPath, args: ['srv.js'], env: [{ name: 'K', value: 'v' }] },
+    { type: 'http', name: 'uzak', url: 'https://x/mcp', headers: [{ name: 'Authorization', value: 'Bearer t' }] },
+  ]);
+  assert.ok(r.events.some(e => e.type === 'info' && /SSE MCP sunucusu desteklemiyor; verilmedi: eski/.test(e.message)));
+  assert.equal(last((await run('m1', 'mcp')).messages), last(r.messages), 'aynı oturum: sunucular yeniden verilmez');
+}
+
+// Terminal: program + argümanlar (env, cwd = proje), kabuk satırı, çıkış kodu, sınır (karakter sınırında), kill, bırakma
+{
+  const node = (code: string, limit?: number) => `komut ${JSON.stringify({ command: process.execPath, args: ['-e', code], limit })}`;
+  let r = await run('t1', node('console.log(process.env.SAGENT_X, require("path").basename(process.cwd())); process.exit(3)'));
+  let j = JSON.parse(last(r.messages));
+  assert.deepEqual([j.exit, j.status, j.out.trim(), j.truncated], [3, 3, 'çevre proj', false]);
+  assert.match(j.after, /Bilinmeyen terminal/, 'bırakılan terminal geçersiz');
+  const res = r.messages.find(m => m.role === 'tool' && m.toolCallId === 'k1')!;
+  assert.equal(res.content.trim(), 'çevre proj', 'araç sonucunda terminal çıktısı (bırakıldıktan sonra da)');
+  r = await run('t1', node('process.stdout.write("ğ".repeat(20))', 11));
+  j = JSON.parse(last(r.messages));
+  assert.deepEqual([j.out, j.truncated], ['ğğğğğ', true]);
+  r = await run('t1', `komut ${JSON.stringify({ command: 'echo kabuk satırı' })}`);
+  assert.equal(JSON.parse(last(r.messages)).out.trim(), 'kabuk satırı');
+  r = await run('t1', `komut ${JSON.stringify({ command: 'olmayan-program-xyz', args: ['a'] })}`);
+  j = JSON.parse(last(r.messages));
+  assert.ok(j.exit !== 0 && /ENOENT|olmayan-program-xyz/.test(j.out), JSON.stringify(j));
+  r = await run('t1', 'uzun');
+  assert.deepEqual(JSON.parse(last(r.messages)), { first: 'başladı', running: true, ended: true });
+  // durdurma: ajanın bırakmadığı komut da kapanır
+  const pidFile = path.join(tmp, 'pid.txt');
+  await run('t2', `kalsın ${pidFile}`, { abortAfter: 1500 });
+  const pid = Number(await fs.readFile(pidFile, 'utf8'));
+  let alive = true;
+  for (let i = 0; i < 50 && alive; i++) { try { process.kill(pid, 0); await new Promise(res => setTimeout(res, 100)); } catch { alive = false; } }
+  assert.ok(!alive, 'durdurulan turdaki komut kapatıldı');
 }
 
 // Ajan çökerse: stderr'li hata; sonraki koşu yeni süreçle

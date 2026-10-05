@@ -2,25 +2,26 @@ import { app, BrowserWindow, ipcMain, dialog, Notification, safeStorage, shell }
 import path from 'node:path'
 import fs from 'node:fs/promises'
 import fsSync from 'node:fs'
+import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 import crypto from 'node:crypto'
 import { LMStudioClient } from '@lmstudio/sdk'
 import { DEFAULT_SETTINGS, type AgentEvent, type Goal, type McpServerStatus, type Message, type PermissionDecision, type PermissionMode, type PermissionRequest, type PluginOp, type PluginsState, type SagentSettings } from '../src/types.ts'
 import { chat as llmChat, ollama, roleModel, type LlmConfig } from './agent/llm.ts'
 import { cleanCompletion, COMMIT_SYSTEM, commitPrompt, COMPLETE_SYSTEM, cleanNextEdit, EDIT_SYSTEM, editPrompt, FIM_STOP, fimPrompt, NEXT_EDIT_SYSTEM, nextEditPrompt, stripFence, type InlineEditRequest, type NextEditRequest } from './agent/assist.ts'
-import { compactNow, pastChatText, reviewText, runAgent, sideQuestion } from './agent/loop.ts'
+import { chatMarkdown, compactNow, contextReport, pastChatText, reviewText, runAgent, sideQuestion } from './agent/loop.ts'
 import { fold, searchChat } from '../src/text.ts'
-import { closeMcp, type ElicitPrompt, loginMcp, logoutMcp, mcpMentions, mcpPrompts, mcpResources, setMcpElicitHandler, syncMcp } from './agent/mcp.ts'
+import { activeMcpConfigs, closeMcp, type ElicitPrompt, loginMcp, logoutMcp, mcpMentions, mcpPrompts, mcpResources, setMcpElicitHandler, syncMcp } from './agent/mcp.ts'
 import { elicitContent } from './agent/elicit.ts'
 import { authenticate as acpAuthenticate, authMethods as acpAuthMethods, closeAcp, connect as acpConnect, customAgents, REGISTRY_URL, registryAgents, runAcp, type AcpAgent } from './agent/acp.ts'
 import type { ElicitResult } from '@modelcontextprotocol/sdk/types.js'
 import { setMcpAuthStore } from './agent/mcpAuth.ts'
-import { editPermission, loadHooks, settingsPath as claudeSettings, type Hook, type SettingsScope } from './agent/hooks.ts'
+import { editPermission, editSettings, loadHooks, runHooks, settingsPath as claudeSettings, type Hook, type SettingsScope } from './agent/hooks.ts'
 import { parseRules, type Rule } from './agent/rules.ts'
-import { appendNote, memoryDir, noteFile, type NoteTarget } from './agent/memory.ts'
+import { appendNote, initText, memoryDir, noteFile, type NoteTarget } from './agent/memory.ts'
 import { browserAccess, cancelPick, pickElement, setupBrowser } from './browser.ts'
 import { closeLsp, closeLspDocs, lspAccess, lspRequest, lspServers, lspStatus, lspSync, setApplyEditListener, setDiagnosticsListener } from './agent/lsp.ts'
-import { loadSkills } from './agent/skills.ts'
+import { createAgent, loadAgents, loadOutputStyles, loadSkills } from './agent/skills.ts'
 import { addMarketplace, enabledPlugins, installedPlugins, installPlugin, listMarketplaces, pluginLspServers, pluginSummary, removeMarketplace, setPluginEnabled, uninstallPlugin, updateMarketplace } from './agent/plugins.ts'
 import { checkpointFiles, decode, encode, isBinary, isInside, killAllBackground, loadCheckpoints, newChat, resolveShell, rewind, saveCheckpoints, toPosix, type ChatState } from './agent/tools.ts'
 import { git, reviewDiff } from './git.ts'
@@ -307,7 +308,15 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
 
-app.on('before-quit', () => {
+let sessionsEnded = false
+app.on('before-quit', e => {
+  // Önce SessionEnd hook'ları (en çok 10 sn); bitince çıkış yeniden başlar.
+  if (!sessionsEnded && [...sessionHooks.values()].some(s => s.hooks.some(h => h.event === 'SessionEnd'))) {
+    e.preventDefault()
+    sessionsEnded = true
+    Promise.all([...sessionHooks.keys()].map(id => endSession(id, 'prompt_input_exit'))).finally(() => app.quit())
+    return
+  }
   killAllBackground() // önce: sonraki iptallerin süreç öldürmesi de beklemeli olur
   for (const r of runs.values()) r.controller.abort()
   killTerminals()
@@ -338,6 +347,15 @@ async function getChat(chatId: string, root: string): Promise<ChatState> {
   await chatLoads.get(chatId)
   return chat
 }
+
+/** SessionStart'ı çalışmış sohbetler: SessionEnd hook'u sohbet temizlenince ya da uygulama kapanırken çalışır. */
+const sessionHooks = new Map<string, { hooks: Hook[]; root: string }>()
+function endSession(chatId: string, reason: string): Promise<unknown> {
+  const s = sessionHooks.get(chatId)
+  sessionHooks.delete(chatId)
+  return s ? runHooks(s.hooks, 'SessionEnd', { session_id: chatId, cwd: s.root, permission_mode: settings.permissionMode ?? 'default', reason }, { root: s.root, signal: AbortSignal.timeout(10_000), names: [reason] }).catch(() => {}) : Promise.resolve()
+}
+ipcMain.on('agent-end', (_e, chatId: string, reason: string) => { void endSession(chatId, reason) })
 
 const persistCheckpoints = (chatId: string, chat: ChatState) =>
   saveCheckpoints(chat, checkpointFile(chatId)).catch(err => console.error('Kontrol noktaları kaydedilemedi:', err))
@@ -394,6 +412,8 @@ async function expandAttachments(msg: Message, chat: ChatState): Promise<Message
     // ponytail: bağlamın ~%45'i (en çok 60k karakter); sığmayan dosyaları model kendisi okur.
     out.push(reviewText(r, Math.round(Math.min(60_000, (settings.contextLength || 32_768) * 0.45 * 3.5))))
   }
+  const init = /^\/init(?:\s+([\s\S]*))?$/.exec(msg.content.trim())
+  if (init) out.push(await initText(chat.root, init[1]?.trim() ?? ''))
   const ide = msg.ide
   if (ide) {
     const file = rel(path.resolve(chat.root, ide.path))
@@ -576,6 +596,61 @@ ipcMain.handle('memory-note', async (_e, root: string | null, target: NoteTarget
   } catch (e) { return { error: describeError(e) } }
 })
 
+/** Seçili çıktı stili: Claude ayar dosyalarındaki "outputStyle" (Claude Code ile ortak); yoksa ya da "default" ise yok. */
+async function styleOf(project: string | null) {
+  const name = (await loadHooks(project)).outputStyle?.toLowerCase()
+  return name && name !== 'default' ? (await loadOutputStyles(project)).find(s => s.name.toLowerCase() === name) : undefined
+}
+
+/** /output-style: stiller ve seçili olan. */
+ipcMain.handle('output-styles', async (_e, root: string | null) => ({
+  current: (await styleOf(root))?.name ?? 'default',
+  styles: [{ name: 'default', description: "Sagent'ın normal kodlama talimatları" }, ...(await loadOutputStyles(root)).map(({ name, description, scope }) => ({ name, description, scope }))],
+}))
+
+/** Seçim projenin yerel ayarına (settings.local.json), proje yoksa kullanıcı ayarına yazılır; yeni sohbet turunda geçerli. */
+ipcMain.handle('output-style-set', async (_e, root: string | null, name: string) => {
+  const style = name.toLowerCase() === 'default' ? { name: 'default' } : (await loadOutputStyles(root)).find(s => s.name.toLowerCase() === name.trim().toLowerCase())
+  if (!style) return { error: `Böyle bir çıktı stili yok: ${name}` }
+  try {
+    const file = root ? claudeSettings('local', root) : claudeSettings('user', '')
+    await editSettings(file, j => { j.outputStyle = style.name })
+    if (root) await excludeLocal(root, '.claude/settings.local.json')
+    return { name: style.name }
+  } catch (e) { return { error: describeError(e) } }
+})
+
+/** /agents: alt ajanlar (yerleşik, proje, kullanıcı, plugin). */
+ipcMain.handle('subagents', async (_e, root: string | null) =>
+  (await loadAgents(root)).map(({ name, description, tools, model, scope, file }) => ({ name, description, tools, model, scope, file })))
+
+ipcMain.handle('subagent-create', async (_e, root: string | null, scope: 'project' | 'user', def: { name: string; description: string; tools?: string; model?: string; prompt: string }) => {
+  if (scope === 'project' && !root) return { error: 'Önce bir proje aç.' }
+  try {
+    return { file: await createAgent(path.join(scope === 'user' ? os.homedir() : root!, '.claude', 'agents'), def) }
+  } catch (e) { return { error: describeError(e) } }
+})
+
+/** Silinen alt ajan çöp kutusuna gider; yalnız listedeki proje/kullanıcı dosyaları. */
+ipcMain.handle('subagent-delete', async (_e, root: string | null, file: string) => {
+  const a = (await loadAgents(root)).find(x => x.file === file && x.scope !== 'plugin')
+  if (!a) return { error: 'Alt ajan bulunamadı.' }
+  try { await shell.trashItem(file); return {} } catch (e) { return { error: describeError(e) } }
+})
+
+/** /memory: hafıza dosyasının yolu (editörde açılır); yoksa boş oluşturulur. auto = otomatik hafızanın MEMORY.md'si. */
+ipcMain.handle('memory-file', async (_e, root: string | null, target: NoteTarget | 'auto') => {
+  if (target !== 'user' && !root) return { error: 'Önce bir proje aç.' }
+  try {
+    const file = target === 'auto' ? path.join(await memoryDir(root!), 'MEMORY.md') : await noteFile(root ?? '', target)
+    const created = !fsSync.existsSync(file)
+    await fs.mkdir(path.dirname(file), { recursive: true })
+    await fs.writeFile(file, '', { flag: 'a' })
+    if (created && target === 'local' && root) await excludeLocal(root, 'CLAUDE.local.md')
+    return { file }
+  } catch (e) { return { error: describeError(e) } }
+})
+
 /**
  * Kullanıcının kendi eklediği/sildiği kural. Proje allow kuralları onay anahtarına girdiği için önceki içerik onaylıysa
  * (ya da onaylanacak bir şey yoksa) yeni anahtar da onaylı sayılır; onaylanmamış proje hook'ları böyle aklanmaz.
@@ -704,7 +779,7 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
   })
   const chat = await getChat(chatId, root)
   try {
-    if (settings.chatAgent) { // dış ajan (ACP): model, MCP ve hook'lar ajanın kendisinde
+    if (settings.chatAgent) { // dış ajan (ACP): model ve hook'lar ajanın kendisinde; Sagent'ın MCP sunucuları ajana verilir
       const agent = (await acpAgents()).agents.find(a => a.id === settings.chatAgent)
       if (!agent) throw new Error(`Ajan bulunamadı: ${settings.chatAgent} (Ayarlar → Ajanlar)`)
       if (goal) emit({ type: 'info', message: `/goal yalnız Sagent ajanında çalışır; ${agent.name} hedefi denetlemez.` })
@@ -719,6 +794,8 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
         getMode: () => settings.permissionMode ?? 'default',
         setMode,
         drain: () => queue.splice(0),
+        shell: resolveShell(settings.shell),
+        mcpServers: await activeMcpConfigs(project || null, mcpFile(), mcpApproved),
       })
       return { messages: result, queued: queue }
     }
@@ -734,6 +811,7 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
     emit({ type: 'status', text: 'Model hazırlanıyor…' })
     const { llm, ctx } = await resolveLlm(text => emit({ type: 'status', text }))
     const { hooks, rules } = await approvedSettings(project, ask, emit)
+    sessionHooks.set(chatId, { hooks, root })
     const result = await runAgent({
       chat, llm, ctx,
       shell: resolveShell(settings.shell),
@@ -759,6 +837,7 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
       browser: browserAccess(!!settings.vision),
       memoryDir: settings.autoMemory === false ? undefined : await memoryDir(root),
       repoMapTokens: settings.repoMapTokens ?? 1024,
+      style: await styleOf(project),
     })
     return { messages: result, queued: queue } // eklenemeden kalanlar (durdurma vb.) giriş kutusuna döner
   } catch (err) {
@@ -805,8 +884,12 @@ ipcMain.handle('agent-compact', async (_e, chatId: string, root: string, message
   const run = startRun(chatId)
   const { signal } = run.controller
   try {
+    // PreCompact: onay sormadan, yalnız onaylı (ya da kullanıcı) hook'lar.
+    const h = await loadHooks(root)
+    const hooks = !h.projectKey || settings.permissionMode === 'bypass' || (settings.hooksApproved ?? []).includes(h.projectKey) ? h.hooks : h.hooks.filter(x => x.scope === 'user')
+    const pre = await runHooks(hooks, 'PreCompact', { session_id: chatId, cwd: root, permission_mode: settings.permissionMode ?? 'default', trigger: 'manual', custom_instructions: focus ?? '' }, { root, signal, names: ['manual'] })
     const { llm, ctx } = (await roleLlm('summary', () => {})) ?? await resolveLlm(() => {})
-    return { messages: await compactNow(messages, llm, ctx, (await getChat(chatId, root)).cpt, signal, focus) }
+    return { notices: pre.notices, messages: await compactNow(messages, llm, ctx, (await getChat(chatId, root)).cpt, signal, focus) }
   } catch (err) {
     return { error: signal.aborted ? 'Durduruldu.' : describeError(err) }
   } finally {
@@ -832,6 +915,7 @@ ipcMain.handle('agent-btw', async (e, { chatId, root, project = root, messages, 
       browser: settings.vision ? 'vision' : 'text',
       compact: settings.promptProfile === 'compact',
       rules: (await loadHooks(project)).rules, // araç listesini yalnız deny kuralları daraltır; onay gerekmez
+      style: await styleOf(project),
       mode: settings.permissionMode ?? 'default',
       transcript: messages, question, signal: controller.signal,
       onText: text => { if (!sender.isDestroyed()) sender.send('agent-event', chatId, { type: 'btw', text } satisfies AgentEvent) },
@@ -846,14 +930,58 @@ ipcMain.handle('agent-btw', async (e, { chatId, root, project = root, messages, 
 
 ipcMain.on('agent-btw-stop', (_e, chatId: string) => btws.get(chatId)?.abort())
 
+/** /context: bağlamın dökümü. Model yüklenmez: ctx son turdan (yoksa ayardan) gelir. */
+ipcMain.handle('agent-context', async (_e, { chatId, root, project = root, messages, usage }: { chatId: string; root: string; project?: string; messages: Message[]; usage?: { contextTokens?: number; promptTokens?: number } | null }) => {
+  if (settings.chatAgent) return { error: 'Bu sohbeti dış ajan (ACP) yürütüyor; bağlamı onun içinde.' }
+  try {
+    const ctx = usage?.contextTokens || settings.contextLength || (settings.apiProvider === 'anthropic' ? 200_000 : 32_768)
+    const text = await contextReport({
+      chat: await getChat(chatId, root),
+      shell: resolveShell(settings.shell),
+      timeoutSec: settings.commandTimeoutSec || 120,
+      lsp: settings.lsp !== false,
+      browser: settings.vision ? 'vision' : 'text',
+      compact: settings.promptProfile === 'compact',
+      rules: (await loadHooks(project)).rules,
+      style: await styleOf(project),
+      mode: settings.permissionMode ?? 'default',
+      transcript: messages,
+      ctx, reserved: Math.min(settings.maxOutputTokens || 8192, Math.floor(ctx / 2)),
+      memoryDir: settings.autoMemory === false ? undefined : await memoryDir(root),
+      measured: usage?.promptTokens,
+    })
+    return { text: usage?.contextTokens || settings.contextLength ? text : `${text}
+(Bağlam boyu tahmini: model henüz yüklenmedi ve ayarda bağlam boyu otomatik.)` }
+  } catch (e) { return { error: describeError(e) } }
+})
+
+/** /export: sohbet Markdown olarak; dosya adı verilmezse kaydetme penceresi. */
+ipcMain.handle('chat-export', async (e, { root, messages, file }: { root: string | null; messages: Message[]; file?: string }) => {
+  try {
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[T:]/g, '-')
+    let target = file ? path.resolve(root ?? app.getPath('documents'), file) : undefined
+    if (!target) {
+      const win = BrowserWindow.fromWebContents(e.sender)
+      const opts = { defaultPath: path.join(root ?? app.getPath('documents'), `sohbet-${stamp}.md`), filters: [{ name: 'Markdown', extensions: ['md'] }] }
+      const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
+      if (r.canceled || !r.filePath) return {}
+      target = r.filePath
+    }
+    await fs.mkdir(path.dirname(target), { recursive: true })
+    await fs.writeFile(target, chatMarkdown(messages))
+    return { file: target }
+  } catch (err) { return { error: describeError(err) } }
+})
+
 // ---------- MCP ----------
 
 const mcpFile = () => path.join(app.getPath('userData'), 'mcp.json')
 /** Aynı MCP uyarısını her mesajda tekrarlamamak için. */
 const mcpReported = new Set<string>()
+const mcpApproved = (key: string) => (settings.mcpApproved ?? []).includes(key)
 
 function mcpSync(root: string | null): Promise<McpServerStatus[]> {
-  return syncMcp(root || null, mcpFile(), key => (settings.mcpApproved ?? []).includes(key))
+  return syncMcp(root || null, mcpFile(), mcpApproved)
 }
 
 ipcMain.handle('mcp-status', (_e, root: string | null) => mcpSync(root))

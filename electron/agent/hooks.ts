@@ -1,6 +1,6 @@
 // Claude Code uyumlu hook'lar: ~/.claude/settings.json ile projedeki .claude/settings.json ve
 // .claude/settings.local.json içindeki "hooks" + etkin plugin'lerin hooks/hooks.json'u (kullanıcı kapsamında). Girdi stdin'e JSON, çıkış kodu 2 = engelle, JSON çıktı desteklenir.
-// ponytail: sadece "command" türü ve aşağıdaki olaylar; prompt hook'ları, updatedInput, PreCompact/Notification/SessionEnd yok.
+// ponytail: sadece "command" türü ve aşağıdaki olaylar; prompt hook'ları, updatedInput ve Notification'ın idle_prompt'u yok.
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,8 +9,8 @@ import { findGitBash, killTree, spawnShell, type Shell } from './tools.ts';
 import { parseRules, type Rule } from './rules.ts';
 import { enabledPlugins, pluginEnv, pluginHookConfigs } from './plugins.ts';
 
-export type HookEvent = 'PreToolUse' | 'PostToolUse' | 'UserPromptSubmit' | 'Stop' | 'SubagentStop' | 'SessionStart';
-const EVENTS: HookEvent[] = ['PreToolUse', 'PostToolUse', 'UserPromptSubmit', 'Stop', 'SubagentStop', 'SessionStart'];
+const EVENTS = ['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'UserPromptSubmit', 'Stop', 'SubagentStart', 'SubagentStop', 'SessionStart', 'SessionEnd', 'PreCompact', 'Notification'] as const;
+export type HookEvent = typeof EVENTS[number];
 
 export interface Hook {
   event: HookEvent; matcher: string; command: string; timeout: number; scope: 'user' | 'project';
@@ -24,6 +24,8 @@ export interface HookSet {
   /** Proje hook'ları ya da proje allow kuralları varsa onay anahtarı (içerik değişince değişir). */
   projectKey: string | null;
   errors: string[];
+  /** Seçili çıktı stili ("outputStyle"; yerel > proje > kullanıcı). */
+  outputStyle?: string;
 }
 
 export type SettingsScope = 'user' | 'project' | 'local';
@@ -31,21 +33,26 @@ export const settingsPath = (scope: SettingsScope, root: string, home = os.homed
   scope === 'user' ? path.join(home, '.claude', 'settings.json') : path.join(root, '.claude', scope === 'local' ? 'settings.local.json' : 'settings.json');
 
 /** Ayar dosyasındaki permissions[kind] listesine kural ekler/çıkarır; diğer alanlar korunur, bozuk JSON'un üzerine yazılmaz. */
-export async function editPermission(file: string, kind: Rule['kind'], text: string, add: boolean): Promise<void> {
+/** Ayar dosyasını okuyup fn ile değiştirir, diğer anahtarlara dokunmadan yazar. */
+export async function editSettings(file: string, fn: (j: any) => void): Promise<void> {
   const raw = await fs.readFile(file, 'utf8').catch((e: NodeJS.ErrnoException) => { if (e.code === 'ENOENT') return '{}'; throw e; });
   const j = JSON.parse(raw);
-  const p = (j.permissions ??= {});
-  const list: string[] = Array.isArray(p[kind]) ? p[kind] : [];
-  p[kind] = add ? [...new Set([...list, text])] : list.filter(t => t !== text);
+  fn(j);
   await fs.mkdir(path.dirname(file), { recursive: true });
   await fs.writeFile(file, `${JSON.stringify(j, null, 2)}\n`);
 }
+
+export const editPermission = (file: string, kind: Rule['kind'], text: string, add: boolean) => editSettings(file, j => {
+  const p = (j.permissions ??= {});
+  const list: string[] = Array.isArray(p[kind]) ? p[kind] : [];
+  p[kind] = add ? [...new Set([...list, text])] : list.filter(t => t !== text);
+});
 
 export async function loadHooks(root: string | null, home = os.homedir()): Promise<HookSet> {
   const files: [string, Hook['scope']][] = [[settingsPath('user', '', home), 'user']];
   if (root) files.push([settingsPath('project', root), 'project'], [settingsPath('local', root), 'project']);
   const hooks: Hook[] = [], rules: Rule[] = [], errors: string[] = [];
-  let disabled = false;
+  let disabled = false, outputStyle: string | undefined;
   const addGroups = (config: unknown, scope: Hook['scope'], env?: Record<string, string>) => {
     for (const [event, groups] of Object.entries(config && typeof config === 'object' ? config : {})) {
       if (!EVENTS.includes(event as HookEvent) || !Array.isArray(groups)) continue;
@@ -64,6 +71,7 @@ export async function loadHooks(root: string | null, home = os.homedir()): Promi
     let j;
     try { j = JSON.parse(text); } catch (e) { errors.push(`${file}: ${(e as Error).message}`); continue; }
     if (j?.disableAllHooks === true) disabled = true;
+    if (typeof j?.outputStyle === 'string') outputStyle = j.outputStyle;
     rules.push(...parseRules(j?.permissions, scope));
     addGroups(j?.hooks, scope);
   }
@@ -75,13 +83,13 @@ export async function loadHooks(root: string | null, home = os.homedir()): Promi
   const allow = rules.filter(r => r.scope === 'project' && r.kind === 'allow').map(r => r.text);
   const projectKey = project.length || allow.length
     ? crypto.createHash('sha256').update(JSON.stringify(allow.length ? [root, project, allow] : [root, project])).digest('hex').slice(0, 16) : null;
-  return { hooks, rules, projectKey, errors };
+  return { hooks, rules, projectKey, errors, outputStyle };
 }
 
 /** Claude Code'daki araç adları: kullanıcıların mevcut matcher'ları (Edit|Write, Bash…) çalışsın. */
 const CC_NAMES: Record<string, string> = {
   read_file: 'Read', edit_file: 'Edit', write_file: 'Write', glob: 'Glob', grep: 'Grep', bash: 'Bash', bash_output: 'BashOutput',
-  kill_shell: 'KillShell', todo_write: 'TodoWrite', web_fetch: 'WebFetch', web_search: 'WebSearch', skill: 'Skill', exit_plan_mode: 'ExitPlanMode', lsp: 'LSP', agent: 'Task',
+  kill_shell: 'KillShell', todo_write: 'TodoWrite', web_fetch: 'WebFetch', web_search: 'WebSearch', skill: 'Skill', exit_plan_mode: 'ExitPlanMode', lsp: 'LSP', agent: 'Task', ask_user: 'AskUserQuestion', notebook_edit: 'NotebookEdit',
 };
 export const hookToolName = (name: string) => CC_NAMES[name] ?? name;
 
@@ -98,7 +106,9 @@ export function matches(matcher: string, names: string[]): boolean {
 
 /** Dosya araçlarına Claude Code'daki gibi mutlak file_path eklenir. */
 export function hookToolInput(name: string, args: Record<string, unknown>, root: string): Record<string, unknown> {
-  return typeof args.path === 'string' && ['read_file', 'edit_file', 'write_file'].includes(name) ? { ...args, file_path: path.resolve(root, args.path) } : args;
+  if (typeof args.path !== 'string') return args;
+  if (name === 'notebook_edit') return { ...args, notebook_path: path.resolve(root, args.path) };
+  return ['read_file', 'edit_file', 'write_file'].includes(name) ? { ...args, file_path: path.resolve(root, args.path) } : args;
 }
 
 export interface HookOutcome {

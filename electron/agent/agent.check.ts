@@ -3,18 +3,18 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import type { AgentEvent, Message } from '../../src/types.ts';
 import { actionSchema, extractTextToolCalls, parseAction, partialString, roleModel, splitThink, toAnthropic, toOllama, toOpenAI, type LlmConfig } from './llm.ts';
-import { applyEdit, bashKey, checkpointFiles, htmlToText, killAllBackground, listProjectFiles, loadCheckpoints, newChat, parseDuckDuckGo, rewind, runTool, saveCheckpoints, skillText, toolDefs } from './tools.ts';
+import { applyEdit, bashKey, checkpointFiles, htmlToText, killAllBackground, listProjectFiles, loadCheckpoints, newChat, parseDuckDuckGo, rewind, runTool, saveCheckpoints, skillText, toolDefs, userQuestions } from './tools.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import http from 'node:http';
 import { decide, parseRules, toolDenied } from './rules.ts';
-import { alwaysRule, autoAllowed, cutIndex, modelView, pastChatText, reviewText, runAgent, sideQuestion, type RunOptions } from './loop.ts';
-import { loadAgents, loadSkills, parseFrontmatter, skillList, skillPrompt } from './skills.ts';
+import { alwaysRule, autoAllowed, chatMarkdown, contextReport, cutIndex, modelView, pastChatText, reviewText, runAgent, sideQuestion, type RunOptions } from './loop.ts';
+import { createAgent, loadAgents, loadOutputStyles, loadSkills, parseFrontmatter, skillList, skillPrompt } from './skills.ts';
 import { cleanCompletion, cleanNextEdit, fimPrompt, stripFence } from './assist.ts';
-import { editPermission, hookToolName, interpret, loadHooks, matches, runHooks, settingsPath, type HookOutcome } from './hooks.ts';
+import { editPermission, editSettings, hookToolName, interpret, loadHooks, matches, runHooks, settingsPath, type HookOutcome } from './hooks.ts';
 import { closeLsp, lspAccess, lspServers, lspStatus } from './lsp.ts';
 import { definitions, repoMap } from './repomap.ts';
-import { appendNote, instructionDocs, loadRules, memoryDir, memorySection, noteFile, patternList, scopedInstructions } from './memory.ts';
+import { appendNote, importedDocs, initText, instructionDocs, loadRules, memoryDir, memorySection, noteFile, patternList, scopedInstructions } from './memory.ts';
 
 // applyEdit
 const ok = (r: ReturnType<typeof applyEdit>) => { assert.ok(!('error' in r), JSON.stringify(r)); return r as Exclude<typeof r, { error: string }>; };
@@ -319,6 +319,47 @@ const agents = await loadAgents(ap);
 assert.deepEqual(agents.map(a => a.name).filter(n => n !== 'nodesc'), ['reviewer', 'general-purpose', 'Explore'], 'açıklamasız dosya atlanır, yerleşikler sonda');
 assert.deepEqual(agents[0].tools, ['Read', 'Grep']);
 assert.equal(agents[0].model, 'haiku');
+assert.deepEqual([agents[0].scope, agents[0].file, agents.at(-1)!.scope], ['project', path.join(ap, '.claude', 'agents', 'reviewer.md'), undefined]);
+{
+  const dir = path.join(ap, 'yeni-agents');
+  const f = await createAgent(dir, { name: 'test-yazar', description: 'Test\n yazar', tools: ' Read,  Write ', model: '', prompt: '\nTest yaz.\n' });
+  assert.equal(fs.readFileSync(f, 'utf8'), '---\nname: test-yazar\ndescription: Test yazar\ntools: Read, Write\n---\n\nTest yaz.\n');
+  await assert.rejects(createAgent(dir, { name: 'test-yazar', description: 'x', prompt: '' }), /zaten var/);
+  await assert.rejects(createAgent(dir, { name: 'Kötü Ad', description: 'x', prompt: '' }), /küçük harf/);
+  await assert.rejects(createAgent(dir, { name: 'bos', description: ' ', prompt: '' }), /Açıklama gerekli/);
+  const back = (await loadAgents(null, ap)).find(a => a.name === 'test-yazar');
+  assert.equal(back, undefined, 'başka klasör yüklenmez');
+  fs.renameSync(dir, path.join(ap, 'home-agents'));
+  fs.mkdirSync(path.join(ap, 'h', '.claude'), { recursive: true });
+  fs.renameSync(path.join(ap, 'home-agents'), path.join(ap, 'h', '.claude', 'agents'));
+  const mine = (await loadAgents(null, path.join(ap, 'h'))).find(a => a.name === 'test-yazar')!;
+  assert.deepEqual([mine.scope, mine.description, mine.tools, mine.prompt], ['user', 'Test yazar', ['Read', 'Write'], 'Test yaz.'], 'oluşturulan dosya geri okunur');
+  fs.rmSync(path.join(ap, 'h'), { recursive: true });
+}
+// Çıktı stilleri: yerleşikler, proje/kişisel dosyalar (proje önce, büyük/küçük harf duyarsız), seçim ayar dosyasında (yerel > proje > kullanıcı)
+{
+  const h = path.join(ap, 'sh'), sd = path.join(ap, '.claude', 'output-styles');
+  fs.mkdirSync(path.join(h, '.claude', 'output-styles'), { recursive: true });
+  fs.mkdirSync(sd, { recursive: true });
+  fs.writeFileSync(path.join(sd, 'kisa.md'), '---\nname: Kısa\ndescription: Tek cümle\nkeep-coding-instructions: true\n---\nAnswer in one sentence.\n');
+  fs.writeFileSync(path.join(h, '.claude', 'output-styles', 'k.md'), '---\nname: kısa\n---\nKişisel kopya\n');
+  fs.writeFileSync(path.join(h, '.claude', 'output-styles', 'bos.md'), '---\nname: Boş\n---\n');
+  fs.writeFileSync(path.join(h, '.claude', 'output-styles', 'Explanatory.md'), 'Benim açıklayıcım');
+  const styles = await loadOutputStyles(ap, h);
+  assert.deepEqual(styles.map(s => [s.name, s.scope, s.keepCoding]), [['Kısa', 'project', true], ['Explanatory', 'user', false], ['Learning', undefined, true]], 'proje önce; boş gövde atlanır; aynı ad yerleşiği ezer');
+  assert.equal(styles[0].prompt, 'Answer in one sentence.');
+  assert.equal((await loadHooks(ap, h)).outputStyle, undefined);
+  await editSettings(settingsPath('user', '', h), j => { j.outputStyle = 'Learning'; });
+  assert.equal((await loadHooks(ap, h)).outputStyle, 'Learning');
+  await editPermission(settingsPath('local', ap), 'allow', 'Bash(ls)', true);
+  await editSettings(settingsPath('local', ap), j => { j.outputStyle = 'Kısa'; });
+  const local = JSON.parse(fs.readFileSync(settingsPath('local', ap), 'utf8'));
+  assert.deepEqual(local, { permissions: { allow: ['Bash(ls)'] }, outputStyle: 'Kısa' }, 'diğer anahtarlar korunur');
+  assert.equal((await loadHooks(ap, h)).outputStyle, 'Kısa', 'yerel ayar kullanıcınınkini ezer');
+  fs.rmSync(h, { recursive: true });
+  fs.rmSync(sd, { recursive: true });
+  fs.rmSync(settingsPath('local', ap));
+}
 
 // Görev modelleri: ajan dosyasının model: alanı > rol ayarı > ana model
 {
@@ -362,6 +403,7 @@ const srv = http.createServer((req, res) => {
       return sse(res, { content: 'REPORT: nothing found' });
     }
     if (last.content === 'go') { queue.push({ id: 'q1', role: 'user', content: 'also this' }); return sse(res, call('agent', { description: 'ara', prompt: 'look', subagent_type: 'Explore' })); }
+    if (last.content === 'stil') return sse(res, call('agent', { description: 's', prompt: 'look', subagent_type: 'Explore' }));
     if (last.content === 'par') return sse(res, { tool_calls: ['pa', 'pb'].map((p, i) => ({ index: i, id: p, function: { name: 'agent', arguments: JSON.stringify({ description: p, prompt: p }) } })) });
     if (last.content === 'also this') { queue.push({ id: 'q2', role: 'user', content: 'one more' }); return sse(res, { content: 'done' }); }
     return sse(res, { content: 'ok' });
@@ -403,6 +445,18 @@ const par = await runAgent({
   ctx: 32_000, shell: 'bash', maxTurns: 10, timeoutSec: 10, transcript: [], userMessage: { role: 'user', content: 'par' },
   signal: sig, emit: () => {}, ask: async () => ({ allow: true }), getMode: () => 'default', setMode: () => {}, describeError: e => String(e), hooks: [], sessionId: 's',
 });
+// Çıktı stili: ana ajanın talimatı stil (kodlama talimatları olmadan); alt ajan etkilenmez.
+const before = reqs.length;
+await runAgent({
+  chat: newChat(ap), llm: { kind: 'openai', url: `http://127.0.0.1:${(srv.address() as any).port}/v1/chat/completions`, model: 'fake', maxTokens: 512 },
+  ctx: 32_000, shell: 'bash', maxTurns: 10, timeoutSec: 10, transcript: [], userMessage: { role: 'user', content: 'stil' },
+  signal: sig, emit: () => {}, ask: async () => ({ allow: true }), getMode: () => 'default', setMode: () => {}, describeError: e => String(e), hooks: [], sessionId: 's',
+  style: { name: 'Korsan', description: '', prompt: 'Talk like a pirate.', keepCoding: false },
+});
+const styled = reqs.slice(before).map(r => r.messages[0].content as string);
+assert.equal(styled.length, 4, 'ana → alt ajan (2 istek) → ana');
+assert.ok([styled[0], styled[3]].every(t => t.includes('# Output style: Korsan\nTalk like a pirate.') && !t.includes('# How to work') && t.includes('# Environment')), styled[0]);
+assert.ok([styled[1], styled[2]].every(t => !t.includes('Korsan') && t.includes('# How to work')), 'alt ajana stil uygulanmaz');
 srv.close();
 assert.ok(together, 'aynı mesajdaki iki agent çağrısı aynı anda çalışır');
 assert.deepEqual(par.filter(m => m.role === 'tool').map(m => [m.toolCallId, m.content]), [['pa', 'REPORT pa'], ['pb', 'REPORT pb']], 'sonuçlar çağrı sırasıyla');
@@ -413,7 +467,7 @@ const sub = reqs[1];
 assert.deepEqual([reqs[0].model, sub.model], ['fake', 'sub:-'], 'alt ajan, alt ajan modeliyle');
 assert.ok(sub.messages[0].content.includes('You are read-only'), 'Explore talimatı sistem promptunda');
 assert.deepEqual(sub.messages.slice(1), [{ role: 'user', content: 'look' }], 'alt ajan konuşmayı görmez');
-assert.ok(!names(sub).some((n: string) => ['agent', 'edit_file', 'write_file', 'exit_plan_mode'].includes(n)) && names(sub).includes('grep'), 'Explore: salt okunur, iç içe ajan yok');
+assert.ok(!names(sub).some((n: string) => ['agent', 'edit_file', 'write_file', 'exit_plan_mode', 'ask_user'].includes(n)) && names(sub).includes('grep'), 'Explore: salt okunur, iç içe ajan yok');
 assert.deepEqual(tr.map(m => `${m.role}:${m.content.slice(0, 30)}`), [
   'user:go', 'assistant:', 'tool:REPORT: nothing found', 'user:also this', 'assistant:done', 'user:one more', 'assistant:ok',
 ], 'rapor araç sonucu; sıradaki mesajlar araç sonucundan sonra ve bitişte eklenir');
@@ -428,6 +482,78 @@ fs.rmSync(ap, { recursive: true });
   assert.ok(t.includes('+a') && t.includes('+c') && !t.includes('xxx'), t);
   assert.ok(t.includes('read these files yourself (read_file, or git diff -- <path>): big.ts') && t.includes('focus on: güvenlik'));
   assert.ok(!reviewText({ target: 't', focus: '', stat: '', files }, 10).includes('<diff>'), 'hiçbiri sığmazsa boş diff bloğu yok');
+}
+
+// /context: bölümler, dosya dökümü, boş alan; /export: Markdown (araç çıktısı katlanır, içindeki ``` kapanmaz).
+{
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-')), mdir = path.join(tmp, 'mem');
+  fs.writeFileSync(path.join(tmp, 'CLAUDE.md'), 'K'.repeat(3500));
+  fs.mkdirSync(mdir);
+  fs.writeFileSync(path.join(mdir, 'MEMORY.md'), '- [a](a.md) — x');
+  const transcript: Message[] = [
+    { role: 'user', content: 'dosyayı oku' },
+    { role: 'assistant', content: 'okuyorum', toolCalls: [{ id: 't1', name: 'read_file', args: { path: 'a.md' } }] },
+    { role: 'tool', toolCallId: 't1', name: 'read_file', content: 'satır\n```js\nkod\n```', meta: { summary: '4 satır' } },
+    { role: 'assistant', content: 'bitti' },
+  ];
+  const rep = await contextReport({ chat: newChat(tmp), shell: 'bash', timeoutSec: 60, lsp: true, browser: 'text', mode: 'default', transcript, ctx: 32_000, reserved: 8_000, memoryDir: mdir, measured: 9_100 });
+  const line = (l: string) => rep.split('\n').find(x => x.trimStart().startsWith(l));
+  assert.match(rep, /^Bağlam: ~\d+(\.\d)?k \/ 32\.0k token \(%\d+\) · son istekte ölçülen 9\.1k\n\[[█▒░]{40}\]/, rep);
+  assert.match(line('CLAUDE.md')!, /1\.0k\s+%3\.1$/, 'dosya: 3500 karakter / 3.5');
+  assert.ok(line('MEMORY.md') && line('Araçlar') && line('Sistem talimatı') && line('Mesajlar') && !line('MCP araçları'), rep);
+  assert.match(line('Yanıta ayrılan')!, /8\.0k\s+%25\.0$/);
+  const md = chatMarkdown(transcript, new Date(2026, 9, 5, 14, 3));
+  assert.ok(md.startsWith('# dosyayı oku\n\n_Sagent sohbeti · 05.10.2026'), md);
+  assert.ok(md.includes('## Kullanıcı\n\ndosyayı oku') && md.includes('## Sagent\n\nokuyorum\n\n<details><summary>read_file {"path":"a.md"} — 4 satır</summary>\n\n````\nsatır\n```js\nkod\n```\n````\n\n</details>') && md.endsWith('## Sagent\n\nbitti\n'), md);
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+// Hook olayları uçtan uca: PostToolUseFailure (bağlam araç sonucuna), Notification (izin sorulunca), SubagentStart (bağlam alt ajana), PreCompact (otomatik özet).
+{
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hookev-')), log = path.join(tmp, 'log.txt').replaceAll('\\', '/');
+  const js = path.join(tmp, 'h.cjs').replaceAll('\\', '/');
+  fs.writeFileSync(js, `let s = ''; process.stdin.on('data', d => s += d).on('end', () => {
+  const j = JSON.parse(s), e = j.hook_event_name;
+  const x = e === 'PostToolUseFailure' ? j.tool_name + ':' + j.tool_use_id + ':' + /yok/.test(j.error) : e === 'Notification' ? j.notification_type + ':' + j.message : e === 'SubagentStart' ? j.agent_type + ':' + !!j.agent_id : e === 'PreCompact' ? j.trigger : '';
+  require('fs').appendFileSync('${log}', e + '|' + x + '\\n');
+  if (e === 'PostToolUseFailure' || e === 'SubagentStart') console.log(JSON.stringify({ hookSpecificOutput: { additionalContext: 'EK-' + e } }));
+});`);
+  const hooks = (['PostToolUseFailure', 'Notification', 'SubagentStart', 'PreCompact'] as const).map(event => ({ event, matcher: '', command: `node "${js}"`, timeout: 20, scope: 'user' as const }));
+  const reqs: any[] = [];
+  const srv = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', c => (body += c));
+    req.on('end', () => {
+      const j = JSON.parse(body), msgs = j.messages, last = msgs.at(-1);
+      reqs.push(j);
+      if (msgs[0].content.startsWith('You are summarizing')) return sse(res, { content: 'ÖZET' });
+      if (msgs[1]?.content.startsWith('look')) return sse(res, { content: 'REPORT' });
+      if (last.role === 'user' && last.content === 'hooks') return sse(res, { tool_calls: [
+        { index: 0, id: 'f1', function: { name: 'read_file', arguments: '{"path":"yok.txt"}' } },
+        { index: 1, id: 'b1', function: { name: 'bash', arguments: '{"command":"echo selam"}' } },
+      ] });
+      if (last.role === 'tool' && last.tool_call_id === 'b1') return sse(res, { tool_calls: [{ index: 0, id: 'a1', function: { name: 'agent', arguments: '{"subagent_type":"general-purpose","description":"d","prompt":"look"}' } }] });
+      return sse(res, { content: 'ok' });
+    });
+  }).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  const llm = { kind: 'openai' as const, url: `http://127.0.0.1:${(srv.address() as any).port}/v1/chat/completions`, model: 'fake', maxTokens: 512 };
+  const base = { llm, ctx: 32_000, shell: 'bash' as const, maxTurns: 10, timeoutSec: 20, signal: sig, emit: () => {}, ask: async () => ({ allow: true }), getMode: () => 'default' as const, setMode: () => {}, describeError: (e: unknown) => String(e), hooks, sessionId: 'hs' };
+  const out = await runAgent({ ...base, chat: newChat(tmp), transcript: [], userMessage: { role: 'user', content: 'hooks' } });
+  const failRes = out.find(m => m.toolCallId === 'f1')!;
+  assert.ok(failRes.meta?.isError && failRes.content.endsWith('[PostToolUseFailure hook context] EK-PostToolUseFailure'), failRes.content);
+  assert.ok(!out.find(m => m.toolCallId === 'b1')!.content.includes('hook context'), 'başarılı araçta PostToolUseFailure yok');
+  assert.ok(reqs.some(r => r.messages[1]?.content === 'look\n\nEK-SubagentStart'), 'SubagentStart bağlamı alt ajanın görevine eklenir');
+  await runAgent({ ...base, chat: newChat(tmp), transcript: bigChat('h'), userMessage: { role: 'user', content: 'sum' } });
+  for (let i = 0; i < 50 && fs.readFileSync(log, 'utf8').split('\n').length < 5; i++) await new Promise(r => setTimeout(r, 100)); // Notification beklenmeden çalışır
+  assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n').sort(), [
+    'Notification|permission_prompt:Sagent needs your permission to use Bash',
+    'PostToolUseFailure|Read:f1:true',
+    'PreCompact|auto',
+    'SubagentStart|general-purpose:true',
+  ]);
+  srv.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
 }
 
 // Kontrol noktaları diske yazılır, yeni oturumda okunup geri alınabilir (yeni dosya silinir, ikili içerik aynen döner).
@@ -699,6 +825,27 @@ fs.rmSync(ap, { recursive: true });
   assert.deepEqual(docs.map(d => d.split('\n')[0]), ["## ~/.claude/CLAUDE.md (the user's instructions for all projects)", '## .claude/CLAUDE.md', '## CLAUDE.local.md']);
   assert.deepEqual(docs.map(d => d.split('\n')[1]), ['KULLANICI', 'GIZLI', 'YEREL']);
 
+  // @içe aktarma: dosyaya göre göreli, @~/, iç içe (5 kat), döngü/tekrar yok, kod içindekiler ve olmayan yollar sayılmaz.
+  fs.writeFileSync(path.join(repo, 'CLAUDE.local.md'), 'YEREL\nBkz. @docs/a.md ve @~/kisisel.md. Mail: x@docs/a.md, `@gizli.md`, @kimse\n```\n@gizli.md\n```');
+  fs.mkdirSync(path.join(repo, 'docs'));
+  fs.writeFileSync(path.join(repo, 'docs', 'a.md'), 'A İÇERİK @b.md @../CLAUDE.local.md');
+  fs.writeFileSync(path.join(repo, 'docs', 'b.md'), 'B İÇERİK @a.md');
+  fs.writeFileSync(path.join(repo, 'gizli.md'), 'GİZLİ');
+  fs.writeFileSync(path.join(home, 'kisisel.md'), 'KİŞİSEL');
+  const idocs = await instructionDocs(repo, home);
+  assert.deepEqual(idocs.slice(3).map(d => d.split('\n').slice(0, 2).join(' | ')), [
+    '## docs/a.md (imported by CLAUDE.local.md) | A İÇERİK @b.md @../CLAUDE.local.md',
+    '## docs/b.md (imported by docs/a.md) | B İÇERİK @a.md',
+    '## ~/kisisel.md (imported by CLAUDE.local.md) | KİŞİSEL',
+  ]);
+  const chain = path.join(tmp, 'zincir');
+  fs.mkdirSync(chain);
+  for (let i = 0; i < 8; i++) fs.writeFileSync(path.join(chain, `${i}.md`), `Z${i} @${i + 1}.md`);
+  assert.deepEqual((await importedDocs('@0.md', path.join(chain, 'kok.md'), new Set(), home)).map(d => d.text.split(' ')[0]), ['Z0', 'Z1', 'Z2', 'Z3', 'Z4'], 'en çok 5 kat');
+  fs.writeFileSync(path.join(repo, 'CLAUDE.local.md'), 'YEREL');
+  assert.match(await initText(repo, 'testlere odaklan'), /improve the existing \.claude\/CLAUDE\.md[\s\S]*Do not remove[\s\S]*The user also asked: testlere odaklan[\s\S]*edit_file/);
+  assert.match(await initText(tmp, ''), /create CLAUDE\.md[\s\S]*write_file/);
+
   assert.match(await memorySection(dir), /## MEMORY\.md\n\(empty\)$/);
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'MEMORY.md'), Array.from({ length: 205 }, (_, i) => `- satır ${i}`).join('\n'));
@@ -944,6 +1091,101 @@ fs.rmSync(ap, { recursive: true });
   assert.ok(breqs[0].tools.some((t: any) => t.function.name === 'browser'), 'browser aracı sunuldu');
   assert.deepEqual(out.find(m => m.role === 'tool')?.images, [IMG], 'görsel transkriptte');
   assert.deepEqual(breqs[1].messages.at(-1).content[1], { type: 'image_url', image_url: { url: IMG } }, 'görsel modele gitti');
+}
+
+// ask_user: bypass'ta da sorulur; küçük modellerin düz metin seçenekleri / metin olarak liste kabul edilir; cevap ve reddetme modele gider.
+{
+  assert.equal(autoAllowed('bypass', { kind: 'question', request: { tool: 'ask_user', title: '' } }, newChat(os.tmpdir())), false);
+  assert.deepEqual(userQuestions(JSON.stringify([{ question: 'Hangi dil?', options: ['TS', { label: 'JS', description: 'düz' }], multi_select: true }])),
+    [{ question: 'Hangi dil?', header: undefined, options: [{ label: 'TS' }, { label: 'JS', description: 'düz' }], multiSelect: true }]);
+  assert.equal(userQuestions([{ question: 'Tek?', options: ['a'] }]), null, 'en az iki seçenek');
+  assert.equal(userQuestions([]), null);
+  let asked: any;
+  const qctx = (d: any) => ({ chat: newChat(os.tmpdir()), shell: 'bash' as const, timeoutSec: 10, signal: sig, resultCap: 10_000, permit: async (a: any) => { asked = a; return d; }, setMode: () => {} });
+  const defs = toolDefs('bash', 'plan', 10);
+  assert.ok(defs.some(d => d.name === 'ask_user'), 'plan modunda da var');
+  const args = { questions: [{ question: 'Veritabanı?', header: 'DB', options: [{ label: 'SQLite' }, { label: 'Postgres' }] }, { question: 'Test?', options: ['Var', 'Yok'] }] };
+  let r = await runTool({ id: 'q', name: 'ask_user', args }, qctx({ allow: true, answers: ['Postgres', 'kendi cevabım'] }), defs);
+  assert.equal(asked.kind, 'question');
+  assert.equal(asked.request.questions.length, 2);
+  assert.equal(r.content, 'The user answered: "Veritabanı?" = "Postgres", "Test?" = "kendi cevabım". Continue with these answers in mind.');
+  r = await runTool({ id: 'q', name: 'ask_user', args }, qctx({ allow: false }), defs);
+  assert.match(r.content, /^The user did not answer\. Do not ask the same questions again/);
+  r = await runTool({ id: 'q', name: 'ask_user', args: { questions: 'bozuk' } }, qctx({ allow: true }), defs);
+  assert.ok(r.meta?.isError);
+}
+
+// read_file: PDF (sayfa aralığı), notebook (hücre + çıktı), görsel (vision); notebook_edit
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'media-'));
+  // 12 sayfalık en küçük PDF, her sayfada "Sayfa N metni". Nesneler: 1 katalog, 2 sayfalar, 3 yazı tipi, sonra her sayfa için içerik + sayfa.
+  const pageNo = (n: number) => 5 + 2 * (n - 1);
+  const objs = ['<< /Type /Catalog /Pages 2 0 R >>', `<< /Type /Pages /Kids [${Array.from({ length: 12 }, (_, i) => `${pageNo(i + 1)} 0 R`).join(' ')}] /Count 12 >>`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+  for (let n = 1; n <= 12; n++) {
+    const text = `BT /F1 12 Tf 72 720 Td (Sayfa ${n} metni) Tj ET`;
+    objs.push(`<< /Length ${text.length} >>\nstream\n${text}\nendstream`);
+    objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${pageNo(n) - 1} 0 R >>`);
+  }
+  let pdf = '%PDF-1.4\n';
+  const offs: number[] = [];
+  objs.forEach((o, i) => { offs.push(pdf.length); pdf += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  const xref = pdf.length;
+  pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offs.map(o => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  fs.writeFileSync(path.join(dir, 'k.pdf'), pdf, 'latin1');
+
+  const mctx = (vision = false) => ({ chat: newChat(dir), shell: 'bash' as const, timeoutSec: 10, signal: sig, resultCap: 10_000, permit: async () => ({ allow: true }), setMode: () => {}, vision });
+  const defs = toolDefs('bash', 'default', 10);
+  const ctx = mctx();
+  const tool = (name: string, args: Record<string, unknown>, c: any = ctx) => runTool({ id: 'm', name, args }, c, defs);
+  let r = await tool('read_file', { path: 'k.pdf' });
+  assert.match(r.content, /--- Page 1 ---\nSayfa 1 metni/);
+  assert.ok(r.content.includes('Sayfa 10 metni') && !r.content.includes('Sayfa 11 metni'), 'varsayılan ilk 10 sayfa');
+  assert.match(r.content, /\[Showing pages 1-10 of 12\. Use pages="11-12" to read more\.\]/);
+  assert.equal(r.meta?.summary, '10 sayfa / 12');
+  r = await tool('read_file', { path: 'k.pdf', pages: '12' });
+  assert.ok(r.content.includes('Sayfa 12 metni') && !r.content.includes('Showing'));
+  assert.match((await tool('read_file', { path: 'k.pdf', pages: '5-3' })).content, /pages must look like/);
+  fs.writeFileSync(path.join(dir, 'bozuk.pdf'), '%PDF-1.4 bozuk');
+  assert.match((await tool('read_file', { path: 'bozuk.pdf' })).content, /^Error: Could not read the PDF/);
+
+  const nb = { cells: [
+    { cell_type: 'markdown', id: 'm1', metadata: {}, source: ['# Başlık\n', 'açıklama'] },
+    { cell_type: 'code', id: 'c1', metadata: {}, execution_count: 1, source: ['print(1+1)'], outputs: [{ output_type: 'stream', name: 'stdout', text: ['2\n'] }, { output_type: 'display_data', data: { 'image/png': 'iVBORw0KGgo=', 'text/plain': ['<Figure>'] } }] },
+  ], metadata: { language_info: { name: 'python' } }, nbformat: 4, nbformat_minor: 5 };
+  fs.writeFileSync(path.join(dir, 'n.ipynb'), JSON.stringify(nb, null, 1).replace(/\n/g, '\r\n') + '\r\n');
+  r = await tool('read_file', { path: 'n.ipynb' });
+  assert.ok(r.content.startsWith('Jupyter notebook (python), 2 cells.'));
+  assert.ok(r.content.includes('<cell id="m1" type="markdown">\n# Başlık\naçıklama\n</cell>'));
+  assert.ok(r.content.includes('<cell id="c1" type="code">\nprint(1+1)\n</cell>\n<outputs>\n2\n\n<Figure>\n</outputs>'), r.content);
+  assert.equal(r.images, undefined, 'vision kapalı: çıktı görseli gönderilmez');
+  assert.deepEqual((await tool('read_file', { path: 'n.ipynb' }, mctx(true))).images, ['data:image/png;base64,iVBORw0KGgo=']);
+
+  assert.match((await tool('notebook_edit', { path: 'n.ipynb', cell_id: 'c1', new_source: 'x' }, mctx())).content, /must read n\.ipynb/, 'önce okunmalı');
+  r = await tool('notebook_edit', { path: 'n.ipynb', cell_id: 'c1', new_source: 'print(2)\nprint(3)' });
+  assert.equal(r.content, 'Replaced cell c1 in n.ipynb. It now has 2 cells.');
+  let raw = fs.readFileSync(path.join(dir, 'n.ipynb'), 'utf8');
+  assert.ok(raw.includes('\r\n "cells": [') && raw.endsWith('}\r\n'), 'girinti, CRLF ve son satır korunur');
+  let saved = JSON.parse(raw);
+  assert.deepEqual(saved.cells[1].source, ['print(2)\n', 'print(3)']);
+  assert.deepEqual([saved.cells[1].outputs, saved.cells[1].execution_count], [[], null], 'çıktılar temizlenir');
+  await tool('notebook_edit', { path: 'n.ipynb', cell_id: 'm1', new_source: 'import os', cell_type: 'code', edit_mode: 'insert' });
+  await tool('notebook_edit', { path: 'n.ipynb', new_source: 'İlk', cell_type: 'markdown', edit_mode: 'insert' });
+  saved = JSON.parse(fs.readFileSync(path.join(dir, 'n.ipynb'), 'utf8'));
+  assert.deepEqual(saved.cells.map((c: any) => [c.cell_type, c.source.join('')]), [['markdown', 'İlk'], ['markdown', '# Başlık\naçıklama'], ['code', 'import os'], ['code', 'print(2)\nprint(3)']]);
+  assert.match(saved.cells[2].id, /^[0-9a-f]{8}$/, 'nbformat 4.5: yeni hücreye id');
+  assert.deepEqual([saved.cells[2].outputs, saved.cells[0].outputs], [[], undefined]);
+  r = await tool('notebook_edit', { path: 'n.ipynb', cell_id: 'm1', edit_mode: 'delete' });
+  assert.equal(r.content, 'Deleted cell m1 in n.ipynb. It now has 3 cells.');
+  assert.match((await tool('notebook_edit', { path: 'n.ipynb', cell_id: 'yok', new_source: 'x' })).content, /Cell "yok" not found\. Cell ids: [0-9a-f]+, [0-9a-f]+, c1/);
+  assert.match((await tool('notebook_edit', { path: 'k.pdf', cell_id: 'x' })).content, /only edits \.ipynb/);
+  assert.equal(ctx.chat.checkpoints.length, 0, 'checkpoint yoksa da çalışır');
+
+  fs.writeFileSync(path.join(dir, 'g.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
+  r = await tool('read_file', { path: 'g.png' });
+  assert.ok(r.meta?.isError && /image input is off/.test(r.content));
+  r = await tool('read_file', { path: 'g.png' }, mctx(true));
+  assert.deepEqual(r.images, ['data:image/png;base64,iVBORw0KGgo=']);
+  assert.ok(!r.meta?.isError);
 }
 
 // bash_output bekleme (Await): çıktı eşleşene, süreç bitene ya da süre dolana kadar; ilk okumada görülmüş çıktı sayılmaz.

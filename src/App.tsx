@@ -113,6 +113,10 @@ function App() {
     deleteSession,
     getIdeContext: () => (ide ? editorRef.current?.context() ?? null : null),
     openSettings: section => { setSettingsSection(section); setShowSettings(true); },
+    openFile: p => openFile(p),
+    model: settings.apiModel,
+    localModels: settings.apiProvider === 'local' || settings.apiProvider === 'ollama',
+    onModelChange: m => updateSetting('apiModel', m),
   });
 
   useEffect(() => {
@@ -404,6 +408,7 @@ Projeye birleştirilmemiş değişiklikler kaybolur.`)) await window.sagentAPI.w
           root={project.root}
           section={settingsSection}
           onRunInTerminal={cmd => { setShowSettings(false); setSettingsSection(undefined); runInTerminal(cmd); }}
+          onOpenFile={p => { setShowSettings(false); setSettingsSection(undefined); openFile(p); }}
         />
       )}
       <ElicitDialog />

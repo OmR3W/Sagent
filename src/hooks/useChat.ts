@@ -36,6 +36,12 @@ interface Options {
   getIdeContext: () => IdeContext | null;
   /** /permissions, /plugin: Ayarlar'ı o bölümde (öğe id'si) açar. */
   openSettings: (section: string) => void;
+  /** /memory: dosyayı editörde açar. */
+  openFile: (path: string) => void;
+  /** /model: seçili model; yerel sağlayıcıda ad yüklü modellerle eşleştirilir. */
+  model: string;
+  localModels: boolean;
+  onModelChange: (model: string) => void;
 }
 
 const EMPTY = { text: '', reasoning: '' };
@@ -65,7 +71,7 @@ interface View {
 const blank = (messages: Message[] = [], worktree?: Worktree): View =>
   ({ messages, running: false, streaming: EMPTY, status: '', asks: [], notice: null, usage: null, queued: [], worktree, btw: null });
 
-export function useChat({ currentPath, contextFiles, clearContextFiles, mode, onModeChange, saveSession, deleteSession, getIdeContext, openSettings }: Options) {
+export function useChat({ currentPath, contextFiles, clearContextFiles, mode, onModeChange, saveSession, deleteSession, getIdeContext, openSettings, openFile, model, localModels, onModelChange }: Options) {
   const [input, setInput] = useState('');
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const [element, setElement] = useState<PickedElement | null>(null);
@@ -187,7 +193,7 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     finish(id);
     if (res.error) patch(id, () => ({ notice: { kind: 'error', text: res.error } }));
     else {
-      patch(id, () => ({ messages: res.messages, notice: { kind: 'info', text: 'Konuşma özetlendi; model bundan sonra özeti ve yeni mesajları görecek.' } }));
+      patch(id, () => ({ messages: res.messages, notice: { kind: 'info', text: ['Konuşma özetlendi; model bundan sonra özeti ve yeni mesajları görecek.', ...res.notices ?? []].join('\n') } }));
       save(id, res.messages);
     }
   };
@@ -216,11 +222,64 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     if (text === '/permissions') { setInput(''); openSettings('settings-permissions'); return; }
     if (text === '/plugin' || text === '/plugins') { setInput(''); openSettings('settings-plugins'); return; }
     if (text === '/mcp') { setInput(''); openSettings('settings-mcp'); return; }
-    if (text === '/agents') { setInput(''); openSettings('settings-agents'); return; }
+    if (text === '/agents') { setInput(''); openSettings('settings-subagents'); return; }
+    const mem = /^\/memory(?:\s+(\S+))?$/.exec(text);
+    if (mem) {
+      const target = ({ proje: 'project', project: 'project', yerel: 'local', local: 'local', kullanıcı: 'user', user: 'user', oto: 'auto', auto: 'auto' } as const)[mem[1] ?? 'project'];
+      setInput('');
+      if (!target) { setNotice({ kind: 'info', text: 'Kullanım: /memory [proje|yerel|kullanıcı|oto] — CLAUDE.md, CLAUDE.local.md, ~/.claude/CLAUDE.md ya da otomatik hafızanın MEMORY.md dosyasını editörde açar.' }); return; }
+      const res = await window.sagentAPI.memoryFile(get(chatIdRef.current).worktree?.path ?? currentPath, target);
+      if (res.error) setNotice({ kind: 'error', text: res.error });
+      else openFile(res.file);
+      return;
+    }
+    const mdl = /^\/model(?:\s+(\S+))?$/.exec(text);
+    if (mdl) {
+      setInput('');
+      const ids: string[] = localModels ? (await window.sagentAPI.getLocalModels()).map((m: { id: string }) => m.id) : [];
+      const q = mdl[1];
+      if (!q) { setNotice({ kind: 'info', text: `Model: ${model || '(seçilmedi)'}${ids.length ? `\nYüklü modeller:\n${ids.map(i => `  ${i}`).join('\n')}` : ''}\n/model <ad> ile değiştir.` }); return; }
+      const hits = ids.includes(q) ? [q] : ids.filter(i => i.toLowerCase().includes(q.toLowerCase()));
+      if (ids.length && hits.length !== 1) { setNotice({ kind: 'error', text: hits.length ? `Birden çok model eşleşti: ${hits.join(', ')}` : `"${q}" bulunamadı. Yüklü modeller: ${ids.join(', ')}` }); return; }
+      onModelChange(hits[0] ?? q);
+      setNotice({ kind: 'info', text: `Model: ${hits[0] ?? q} (sonraki mesajdan itibaren)` });
+      return;
+    }
+    if (text === '/context') {
+      setInput('');
+      const c = get(chatIdRef.current), proj = c.worktree?.project ?? currentPath;
+      if (!proj) { setNotice({ kind: 'error', text: 'Önce soldan bir proje klasörü seç.' }); return; }
+      const res = await window.sagentAPI.agentContext({ chatId: chatIdRef.current, root: c.worktree?.path ?? proj, project: proj, messages: c.messages, usage: c.usage });
+      setNotice(res.error ? { kind: 'error', text: res.error } : { kind: 'info', text: res.text });
+      return;
+    }
+    const sty = /^\/output-style(?:\s+(.+))?$/.exec(text);
+    if (sty) {
+      setInput('');
+      const proj = get(chatIdRef.current).worktree?.project ?? currentPath;
+      if (!sty[1]) {
+        const r = await window.sagentAPI.outputStyles(proj);
+        setNotice({ kind: 'info', text: `Çıktı stili: ${r.current}\n${r.styles.map((s: { name: string; description: string }) => `  ${s.name === r.current ? '●' : '○'} ${s.name}${s.description ? ` — ${s.description}` : ''}`).join('\n')}\n/output-style <ad> ile değiştir; kendi stillerin: .claude/output-styles/*.md` });
+        return;
+      }
+      const r = await window.sagentAPI.outputStyleSet(proj, sty[1].trim());
+      setNotice(r.error ? { kind: 'error', text: r.error } : { kind: 'info', text: `Çıktı stili: ${r.name} (sonraki mesajdan itibaren${proj ? '; .claude/settings.local.json' : ''})` });
+      return;
+    }
+    const exp = /^\/export(?:\s+([\s\S]+))?$/.exec(text);
+    if (exp) {
+      setInput('');
+      const c = get(chatIdRef.current);
+      if (!c.messages.length) { setNotice({ kind: 'info', text: 'Dışa aktarılacak mesaj yok.' }); return; }
+      const res = await window.sagentAPI.chatExport({ root: c.worktree?.path ?? currentPath, messages: c.messages, file: exp[1]?.trim() });
+      if (res.error) setNotice({ kind: 'error', text: `Dışa aktarılamadı: ${res.error}` });
+      else if (res.file) { openFile(res.file); setNotice({ kind: 'info', text: `Sohbet kaydedildi: ${res.file}` }); }
+      return;
+    }
     if (text === '/btw' || text.startsWith('/btw ')) { setInput(''); askBtw(text.slice(4).trim()); return; }
     const id = chatIdRef.current, v = get(id);
     if (v.running && /^\/[\w:-]+(\s|$)/.test(text)) { setNotice({ kind: 'info', text: 'Komutlar ajan çalışırken kullanılamaz; bitmesini bekle ya da durdur.' }); return; }
-    if (text === '/clear') { setInput(''); loadChat(null, []); return; }
+    if (text === '/clear') { setInput(''); window.sagentAPI.agentEnd(id, 'clear'); loadChat(null, []); return; }
     if (text === '/compact' || text.startsWith('/compact ')) { setInput(''); compact(text.slice(8).trim()); return; }
     const bo = /^\/best-of-n(?:\s+(\d+))?(?:\s+([\s\S]*))?$/.exec(text);
     if (bo) { setInput(''); bestOfN(Number(bo[1]), bo[2]?.trim() ?? ''); return; }

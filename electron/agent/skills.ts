@@ -5,7 +5,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { enabledPlugins, pluginAgentFiles, pluginSkillFiles, substitute, type Plugin } from './plugins.ts';
+import { enabledPlugins, pluginAgentFiles, pluginOutputStyleFiles, pluginSkillFiles, substitute, type Plugin } from './plugins.ts';
 
 export interface Skill {
   name: string;
@@ -116,6 +116,9 @@ export interface AgentDef {
   readOnly?: boolean;
   /** Frontmatter model: (model adı, Claude Code takma adı ya da inherit). */
   model?: string;
+  /** Nereden geldi (yerleşikte yok). */
+  scope?: 'project' | 'user' | 'plugin';
+  file?: string;
 }
 
 const BUILTIN_AGENTS: AgentDef[] = [
@@ -129,21 +132,90 @@ const BUILTIN_AGENTS: AgentDef[] = [
 
 /** Claude Code uyumlu alt ajanlar: .claude/agents/<ad>.md; aynı ad: proje > kişisel > yerleşik. */
 // ponytail: `disallowedTools` yok sayılır.
+/** Yeni alt ajan dosyası (Claude Code biçimi): <kapsam>/.claude/agents/<ad>.md. Varsa üzerine yazmaz. */
+export async function createAgent(dir: string, a: { name: string; description: string; tools?: string; model?: string; prompt: string }): Promise<string> {
+  const name = a.name.trim();
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) throw new Error('Ad küçük harf, rakam ve tire olmalı (ör. code-reviewer).');
+  const line = (v?: string) => (v ?? '').replace(/\s+/g, ' ').trim();
+  if (!line(a.description)) throw new Error('Açıklama gerekli: ana ajan bu alt ajanı ne zaman kullanacağını buradan anlar.');
+  const file = path.join(dir, `${name}.md`);
+  const head = [`name: ${name}`, `description: ${line(a.description)}`, ...(line(a.tools) ? [`tools: ${line(a.tools)}`] : []), ...(line(a.model) ? [`model: ${line(a.model)}`] : [])];
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(file, `---\n${head.join('\n')}\n---\n\n${a.prompt.trim()}\n`, { flag: 'wx' }).catch((e: NodeJS.ErrnoException) => {
+    throw e.code === 'EEXIST' ? new Error(`${name} adında bir alt ajan zaten var.`) : e;
+  });
+  return file;
+}
+
+export interface OutputStyle {
+  name: string;
+  description: string;
+  prompt: string;
+  /** false (özel stillerde varsayılan): Sagent'ın kodlama talimatları çıkar, stil talimatı yerine geçer. */
+  keepCoding: boolean;
+  scope?: 'project' | 'user' | 'plugin';
+  file?: string;
+}
+
+const BUILTIN_STYLES: OutputStyle[] = [
+  {
+    name: 'Explanatory', keepCoding: true,
+    description: 'Görevi yaparken seçimlerini ve kod tabanındaki desenleri kısa öğretici notlarla açıklar.',
+    prompt: `Besides doing the task, help the user understand this codebase and your decisions. Before and after you write code, add short insights specific to this code (not general programming facts) in this form:
+"★ Insight ─────────────────────────────────────
+[2-3 key points]
+─────────────────────────────────────────────────"
+Insights go in the conversation, never in the code. Being thorough is more important than being brief in this style.`,
+  },
+  {
+    name: 'Learning', keepCoding: true,
+    description: 'Birlikte yapar: tasarım kararı içeren küçük kod parçalarını (2-10 satır) sana yazdırır, kalanını kendisi yapar.',
+    prompt: `The user wants to learn by doing. Do the routine work yourself, but when a piece of code involves a real design decision (business logic, error handling strategy, choosing between approaches) and is 2-10 lines, let the user write it:
+1. Prepare everything around it, then add a TODO(human) marker at that spot in the file (exactly one at a time).
+2. Stop and ask the user to write it, in this form:
+"● Learn by Doing
+Context: [what is built and why this part matters]
+Your task: [the function or section, in which file, and the TODO(human) marker]
+Guidance: [trade-offs and things to consider]"
+3. Wait for their code. After they write it, briefly explain one insight about it.
+Also add short "★ Insight" notes about patterns in this codebase as you work.`,
+  },
+];
+
+/** Çıktı stilleri: yerleşikler + .claude/output-styles/*.md (proje > kişisel) + plugin'ler. "default" listede yok. */
+export async function loadOutputStyles(root: string | null, home = os.homedir()): Promise<OutputStyle[]> {
+  const found = new Map<string, OutputStyle>();
+  const add = async (file: string, scope: OutputStyle['scope'], plugin?: Plugin) => {
+    const text = await fs.readFile(file, 'utf8').catch(() => '');
+    const { data, body } = parseFrontmatter(plugin ? substitute(text, plugin) : text);
+    const base = (data.name || path.basename(file, '.md')).trim();
+    const name = plugin && base ? `${plugin.name}:${base}` : base;
+    if (!name || found.has(name.toLowerCase()) || !body.trim()) return;
+    found.set(name.toLowerCase(), { name, description: data.description ?? '', prompt: body.trim(), keepCoding: data['keep-coding-instructions'] === 'true', scope, file });
+  };
+  for (const [dir, scope] of [...(root ? [[path.join(root, '.claude', 'output-styles'), 'project'] as const] : []), [path.join(home, '.claude', 'output-styles'), 'user'] as const]) {
+    for (const f of (await fs.readdir(dir).catch(() => [])).filter(f => f.endsWith('.md')).sort()) await add(path.join(dir, f), scope);
+  }
+  for (const p of await enabledPlugins(root, home)) for (const f of await pluginOutputStyleFiles(p)) await add(f, 'plugin', p);
+  for (const s of BUILTIN_STYLES) if (!found.has(s.name.toLowerCase())) found.set(s.name.toLowerCase(), s);
+  return [...found.values()];
+}
+
 export async function loadAgents(root: string | null, home = os.homedir()): Promise<AgentDef[]> {
   const found = new Map<string, AgentDef>();
-  const add = async (file: string, plugin?: Plugin) => {
+  const add = async (file: string, scope: AgentDef['scope'], plugin?: Plugin) => {
     const text = await fs.readFile(file, 'utf8').catch(() => '');
     const { data, body } = parseFrontmatter(plugin ? substitute(text, plugin) : text);
     const base = (data.name || path.basename(file, '.md')).trim();
     const name = plugin && base ? `${plugin.name}:${base}` : base;
     if (!name || found.has(name) || !data.description) return;
     const tools = data.tools?.split(',').map(t => t.trim()).filter(Boolean);
-    found.set(name, { name, description: data.description, prompt: body.trim(), tools: tools?.length ? tools : undefined, model: data.model?.trim() || undefined });
+    found.set(name, { name, description: data.description, prompt: body.trim(), tools: tools?.length ? tools : undefined, model: data.model?.trim() || undefined, scope, file });
   };
-  for (const dir of [...(root ? [path.join(root, '.claude', 'agents')] : []), path.join(home, '.claude', 'agents')]) {
-    for (const f of (await fs.readdir(dir).catch(() => [])).filter(f => f.endsWith('.md'))) await add(path.join(dir, f));
+  for (const [dir, scope] of [...(root ? [[path.join(root, '.claude', 'agents'), 'project'] as const] : []), [path.join(home, '.claude', 'agents'), 'user'] as const]) {
+    for (const f of (await fs.readdir(dir).catch(() => [])).filter(f => f.endsWith('.md'))) await add(path.join(dir, f), scope);
   }
-  for (const p of await enabledPlugins(root, home)) for (const f of await pluginAgentFiles(p)) await add(f, p);
+  for (const p of await enabledPlugins(root, home)) for (const f of await pluginAgentFiles(p)) await add(f, 'plugin', p);
   for (const a of BUILTIN_AGENTS) if (!found.has(a.name)) found.set(a.name, a);
   return [...found.values()];
 }

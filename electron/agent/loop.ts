@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { AgentEvent, Goal, Message, PermissionDecision, PermissionMode, PermissionRequest, ToolCall } from '../../src/types.ts';
 import { chat as llmChat, type LlmConfig, type ToolDef } from './llm.ts';
-import { loadAgents, loadSkills, skillList, type AgentDef } from './skills.ts';
+import { loadAgents, loadSkills, skillList, type AgentDef, type OutputStyle } from './skills.ts';
 import { mcpInstructions, mcpPrompt } from './mcp.ts';
 import { hookToolInput, hookToolName, runHooks, type Hook, type HookEvent } from './hooks.ts';
 import type { LspAccess } from './lsp.ts';
@@ -48,6 +48,9 @@ const COMPACT_TOOLS = new Set(['read_file', 'edit_file', 'write_file', 'glob', '
 const CONTINUE_NUDGE = '[Your previous reply was cut off by the output token limit. Continue exactly where it stopped, without repeating anything or adding an introduction.]';
 const THINK_NUDGE = '[Your reasoning used up the whole output budget before you answered. Think briefly this time and give your answer.]';
 
+/** Kodlama talimatları istenmeyen çıktı stilinin altındaki temel (Claude Code'da keep-coding-instructions: false). */
+const STYLE_BASE = `You are Sagent, an AI agent working on the user's computer. You can read, search and change files and run commands with your tools. Always respond in the language the user writes in. Never run destructive commands unless the user explicitly asked for it.`;
+
 const PLAN_PROMPT = `# Plan mode is active
 The user wants to review a plan before anything changes. Do not modify files or run commands that change anything. Research with the read-only tools, then call exit_plan_mode with a concise plan. If the user only asked a question, answer it directly without exit_plan_mode.`;
 
@@ -84,7 +87,7 @@ const SAFE_COMMAND = /^(ls|dir|pwd|git (status|log|diff|show)|where|which|node -
 
 /** Sormadan izin verilir mi? */
 export function autoAllowed(mode: PermissionMode, ask: PermAsk, chat: ChatState): boolean {
-  if (ask.kind === 'plan') return false;
+  if (ask.kind === 'plan' || ask.kind === 'question') return false; // soru izin değil: bypass'ta da sorulur
   if (ask.kind === 'read' && ask.path && isInside(chat.root, ask.path)) return true;
   if ((ask.kind === 'read' || ask.kind === 'edit') && ask.path && chat.memoryDir && isInside(chat.memoryDir, ask.path)) return true;
   if (mode === 'bypass') return true;
@@ -231,7 +234,7 @@ const summaryMessage = (text: string): Message => ({
 });
 
 type Model = { llm: LlmConfig; ctx: number };
-interface Budget extends Model { fixedChars: number; signal: AbortSignal; status: (t: string) => void; summary?: () => Promise<Model | undefined> }
+interface Budget extends Model { fixedChars: number; signal: AbortSignal; status: (t: string) => void; summary?: () => Promise<Model | undefined>; /** Özetten hemen önce (PreCompact hook'u). */ preCompact?: () => Promise<unknown> }
 
 /** Gerekirse eski araç çıktılarını düşürür, yetmezse eski kısmı özetler. transcript yerinde değişir. */
 async function fitContext(transcript: Message[], chat: ChatState, b: Budget): Promise<void> {
@@ -254,6 +257,7 @@ async function fitContext(transcript: Message[], chat: ChatState, b: Budget): Pr
   if (k > from + 1 && k < transcript.length) {
     b.status('Bağlam doldu, eski konuşma özetleniyor…');
     try {
+      await b.preCompact?.();
       const s = (await b.summary?.()) ?? b;
       const text = await summarize(s.llm, modelView(transcript.slice(0, k)), Math.min(budget, (s.ctx - s.llm.maxTokens) * chat.cpt) * 0.8, b.signal);
       transcript.splice(k, 0, summaryMessage(text));
@@ -320,9 +324,11 @@ export interface RunOptions {
   goal?: Goal & { maxChecks: number };
   /** Görev modeli (alt ajan için ajan dosyasının model: alanı önce gelir); undefined = ana model. */
   roleLlm?: (role: 'subagent' | 'summary', model?: string) => Promise<Model | undefined>;
+  /** Çıktı stili (/output-style); alt ajanlara uygulanmaz. */
+  style?: OutputStyle;
 }
 
-type Setup = Pick<RunOptions, 'chat' | 'shell' | 'timeoutSec' | 'compact' | 'rules' | 'agent'> & { lsp: boolean; browser?: false | 'text' | 'vision'; mode: PermissionMode; env: string };
+type Setup = Pick<RunOptions, 'chat' | 'shell' | 'timeoutSec' | 'compact' | 'rules' | 'agent' | 'style'> & { lsp: boolean; browser?: false | 'text' | 'vision'; mode: PermissionMode; env: string };
 const browserFlag = (b?: BrowserAccess) => (b ? (b.vision ? 'vision' : 'text') : false) as Setup['browser'];
 
 /** Turun sistem talimatı ve araçları. /btw de bunu kullanır: önek ana ajanınkiyle aynı kalır, sunucu önbelleği paylaşılır. */
@@ -330,12 +336,12 @@ function turnSetup(o: Setup): { system: string; tools: ToolDef[] } {
   const a = o.agent, chat = o.chat;
   let tools: ToolDef[] = toolDefs(o.shell, a?.readOnly ? 'plan' : o.mode, o.timeoutSec, !!chat.skills?.some(s => s.model), o.lsp, a ? undefined : chat.agents, o.browser);
   if (o.compact) tools = tools.filter(t => COMPACT_TOOLS.has(t.name) || t.name.startsWith('mcp__'));
-  if (a) tools = tools.filter(t => t.name !== 'exit_plan_mode' && (!a.tools || a.tools.some(n => n === t.name || n === hookToolName(t.name))));
+  if (a) tools = tools.filter(t => t.name !== 'exit_plan_mode' && t.name !== 'ask_user' && (!a.tools || a.tools.some(n => n === t.name || n === hookToolName(t.name))));
   if (o.rules?.length) tools = tools.filter(t => !toolDenied(o.rules!, [t.name, hookToolName(t.name), ...(t.name === 'write_file' ? ['Edit'] : [])]));
   const base = o.compact ? COMPACT_PROMPT : BASE_PROMPT;
   const system = a
     ? `${base}\n\n${SUBAGENT_PROMPT}${a.prompt ? `\n\n${a.prompt}` : ''}\n\n${o.env}`
-    : `${base}\n\n${o.env}${o.mode === 'plan' ? `\n\n${PLAN_PROMPT}` : ''}`;
+    : `${o.style ? `${o.style.keepCoding ? base : STYLE_BASE}\n\n# Output style: ${o.style.name}\n${o.style.prompt}` : base}\n\n${o.env}${o.mode === 'plan' ? `\n\n${PLAN_PROMPT}` : ''}`;
   return { system, tools };
 }
 
@@ -375,6 +381,66 @@ export async function sideQuestion(o: SideOptions): Promise<string> {
   return res.text.trim();
 }
 
+const kTok = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+
+/** /context: bağlamın neyle dolduğu. Token ≈ karakter / sohbette ölçülen oran (henüz ölçülmediyse 3.5). */
+export async function contextReport(o: Omit<SideOptions, 'llm' | 'question' | 'signal' | 'onText'> & { ctx: number; reserved: number; memoryDir?: string; measured?: number }): Promise<string> {
+  const chat = o.chat;
+  // Henüz çalışmamış sohbet: SessionStart hook'u ve repo haritası ilk turda eklenir, burada yok.
+  const skills = chat.skills ?? await loadSkills(chat.root);
+  const env = chat.env ?? [await environment(chat.root, o.shell, o.memoryDir), skillList(skills), mcpInstructions()].filter(Boolean).join('\n\n');
+  const { system, tools } = turnSetup({ ...o, chat: { ...chat, skills, agents: chat.agents ?? await loadAgents(chat.root) }, env });
+  const tok = (chars: number) => Math.round(chars / chat.cpt);
+  const files = (await instructionDocs(chat.root)).map(d => ({ label: d.slice(3, d.indexOf('\n')).replace(/ \(the user's .*\)$/, ''), chars: d.length }));
+  for (const r of chat.rules ?? await loadRules(chat.root)) if (!r.paths) files.push({ label: r.label, chars: r.label.length + r.text.length + 4 });
+  if (o.memoryDir) files.push({ label: 'MEMORY.md (otomatik hafıza ve talimatı)', chars: (await memorySection(o.memoryDir)).length });
+  const fileChars = files.reduce((n, f) => n + f.chars, 0);
+  const mcp = tools.filter(t => t.name.startsWith('mcp__'));
+  const parts: [string, number][] = [
+    ['Sistem talimatı', tok(system.length - env.length)],
+    ['Ortam (git, skill listesi, repo haritası…)', tok(Math.max(0, env.length - fileChars))],
+    ['Hafıza ve talimat dosyaları', tok(Math.min(fileChars, env.length))],
+    ['Araçlar', tok(JSON.stringify(tools.filter(t => !t.name.startsWith('mcp__'))).length)],
+    ['MCP araçları', mcp.length ? tok(JSON.stringify(mcp).length) : 0],
+    ['Mesajlar', tok(modelView(o.transcript).reduce((n, m) => n + charsOf(m), 0))],
+  ];
+  const used = parts.reduce((n, [, t]) => n + t, 0);
+  const free = Math.max(0, o.ctx - o.reserved - used);
+  const width = 40, cells = (t: number) => Math.round((t / o.ctx) * width);
+  const bar = '█'.repeat(Math.min(width, cells(used))) + '▒'.repeat(Math.min(width - Math.min(width, cells(used)), cells(o.reserved))) + '░'.repeat(Math.max(0, width - cells(used) - cells(o.reserved)));
+  const row = (label: string, t: number) => `  ${label.padEnd(44)} ${kTok(t).padStart(6)}  %${((t / o.ctx) * 100).toFixed(1)}`;
+  return [
+    `Bağlam: ~${kTok(used)} / ${kTok(o.ctx)} token (%${Math.round((used / o.ctx) * 100)})${o.measured ? ` · son istekte ölçülen ${kTok(o.measured)}` : ''}`,
+    `[${bar}]`,
+    ...parts.filter(([, t]) => t > 0).map(([l, t]) => row(l, t)),
+    row('Yanıta ayrılan', o.reserved),
+    row('Boş', free),
+    ...(files.length ? ['Hafıza ve talimat dosyaları:', ...files.map(f => row(`  ${f.label}`, tok(f.chars)))] : []),
+    ...(mcp.length ? [`MCP araçları: ${mcp.length} (${[...new Set(mcp.map(t => t.name.split('__')[1]))].join(', ')})`] : []),
+  ].join('\n');
+}
+
+/** /export: sohbetin Markdown'u (kullanıcının gördüğü her şey: araç çağrıları ve çıktıları katlanır bloklarda). */
+export function chatMarkdown(messages: Message[], date = new Date()): string {
+  const title = messages.find(m => m.role === 'user')?.content.split('\n')[0].slice(0, 80) || 'Sohbet';
+  const fence = (s: string) => { const n = Math.max(2, ...(s.match(/`+/g) ?? []).map(b => b.length)) + 1; return `${'`'.repeat(n)}\n${s}\n${'`'.repeat(n)}`; };
+  const results = new Map(messages.filter(m => m.role === 'tool').map(m => [m.toolCallId, m]));
+  const out = [`# ${title}`, `_Sagent sohbeti · ${date.toLocaleString('tr-TR')}_`];
+  for (const m of messages) {
+    if (m.summary) out.push(`## Özet (öncesi bağlamdan çıkarıldı)\n\n${m.content}`);
+    else if (m.role === 'user') out.push(`## Kullanıcı\n\n${m.content}`);
+    else if (m.role === 'assistant') {
+      const calls = (m.toolCalls ?? []).map(c => {
+        const r = results.get(c.id);
+        const head = `${c.name} ${JSON.stringify(c.args).slice(0, 200)}${r?.meta?.summary ? ` — ${r.meta.summary}` : ''}`.replace(/</g, '&lt;');
+        return r ? `<details><summary>${head}</summary>\n\n${fence(r.content.trim())}\n\n</details>` : `- ${head}`;
+      });
+      if (m.content.trim() || calls.length) out.push(`## Sagent\n\n${[m.content.trim(), ...calls].filter(Boolean).join('\n\n')}`);
+    }
+  }
+  return `${out.join('\n\n')}\n`;
+}
+
 /** agent aracı: aynı model, izinler ve geri alma noktalarıyla ama boş bir konuşmayla çalışır; sadece son raporu döner. */
 // ponytail: alt ajanlar aynı klasörde çalışır (worktree izolasyonu yok); paralel olanlar aynı dosyayı düzenlerse çakışabilir.
 async function runSubagent(o: RunOptions, type: string, prompt: string, description: string): Promise<ToolResult> {
@@ -389,10 +455,13 @@ async function runSubagent(o: RunOptions, type: string, prompt: string, descript
     if (o.signal.aborted) throw e;
     return { content: `Error: the model for subagent "${def.name}" could not be prepared: ${o.describeError(e)}`, meta: { isError: true, summary: 'Alt ajan modeli hazırlanamadı' } };
   }
+  const agentId = crypto.randomUUID();
+  const start = await runHooks(o.hooks, 'SubagentStart', { session_id: o.sessionId, cwd: o.chat.cwd, agent_id: agentId, agent_type: def.name }, { root: o.chat.root, signal: o.signal, names: [def.name] });
+  start.notices.forEach(message => o.emit({ type: 'info', message }));
   const transcript = await runAgent({
     ...o, ...model,
     chat: { ...o.chat, todos: [] }, // okumalar, "hep izin ver"ler ve geri alma noktaları ortak; cwd ve todo'lar ayrı
-    agent: def, transcript: [], userMessage: { role: 'user', content: prompt }, drain: undefined,
+    agent: def, transcript: [], userMessage: { role: 'user', content: start.context.length ? `${prompt}\n\n${start.context.join('\n\n')}` : prompt }, drain: undefined,
     emit: e => {
       if (e.type === 'error') errors.push(e.message);
       else if (e.type === 'info') o.emit(e);
@@ -450,6 +519,8 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
     if (rule?.kind === 'allow') return { allow: true };
     if (rule?.kind !== 'ask' && autoAllowed(o.getMode(), ask, chat)) return { allow: true };
     const label = alwaysLabel(ask, chat);
+    // Kullanıcıdan cevap bekleniyor: Notification hook'u (ses, masaüstü bildirimi…); kartı bekletmez.
+    void hook('Notification', { message: ask.kind === 'question' ? 'Sagent has a question for you' : `Sagent needs your permission to use ${hookToolName(ask.request.tool)}`, notification_type: 'permission_prompt' }, ['permission_prompt']).catch(() => {});
     const d = await o.ask({ ...ask.request, id: crypto.randomUUID(), alwaysLabel: label });
     if (d.allow && d.always && label) {
       if (ask.kind === 'edit') o.setMode('acceptEdits');
@@ -460,7 +531,7 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
     return d;
   };
   const toolCtx: ToolContext = {
-    chat, shell: o.shell, timeoutSec: o.timeoutSec, signal, resultCap: resultCapFor(o.ctx), permit, setMode: o.setMode, lsp: o.lsp, browser: o.browser,
+    chat, shell: o.shell, timeoutSec: o.timeoutSec, signal, resultCap: resultCapFor(o.ctx), permit, setMode: o.setMode, lsp: o.lsp, browser: o.browser, vision: o.browser?.vision,
     subagent: o.agent ? undefined : (type, prompt, description) => runSubagent(o, type, prompt, description),
   };
 
@@ -555,7 +626,7 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
       const mode = o.getMode();
       const { system, tools } = turnSetup({ ...o, lsp: !!o.lsp, browser: browserFlag(o.browser), mode, env: chat.env! });
       const fixedChars = system.length + JSON.stringify(tools).length;
-      await fitContext(transcript, chat, { llm: o.llm, ctx: o.ctx, fixedChars, signal, status: text => emit({ type: 'status', text }), summary: summaryModel });
+      await fitContext(transcript, chat, { llm: o.llm, ctx: o.ctx, fixedChars, signal, status: text => emit({ type: 'status', text }), summary: summaryModel, preCompact: () => hook('PreCompact', { trigger: 'auto', custom_instructions: '' }, ['auto']) });
       const view = modelView(transcript);
       // Araç sonucundan sonra (model iş ortasında) düşük temperature; kullanıcıya ilk yanıtta ayardaki değer.
       const llm: LlmConfig = { ...o.llm, ...nudge?.llm };
@@ -682,7 +753,7 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
           return reply('Error: this exact call was repeated too many times.', { isError: true, summary: 'Tekrar döngüsü' });
         }
         const names = [hookToolName(call.name), call.name];
-        const toolInput = { tool_name: names[0], tool_input: hookToolInput(call.name, call.args, chat.root) };
+        const toolInput = { tool_name: names[0], tool_input: hookToolInput(call.name, call.args, chat.root), tool_use_id: call.id };
         const pre = await hook('PreToolUse', toolInput, names);
         if (pre.stop) stop = true;
         if (pre.block || pre.stop) return reply(`Error: blocked by a PreToolUse hook: ${pre.block ?? pre.stop}`, { isError: true, summary: 'Hook engelledi' });
@@ -693,6 +764,10 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
           if (post.block) content += `\n\n[PostToolUse hook] ${post.block}`;
           if (post.context.length) content += `\n\n[PostToolUse hook context] ${post.context.join('\n')}`;
           if (post.stop) stop = true;
+        } else if (!r.rejected) {
+          const fail = await hook('PostToolUseFailure', { ...toolInput, error: r.content, is_interrupt: signal.aborted }, names);
+          if (fail.context.length) content += `\n\n[PostToolUseFailure hook context] ${fail.context.join('\n')}`;
+          if (fail.stop) stop = true;
         }
         if (seen === 3) content += '\n\n[Note: you have made this exact call 3 times. Its result will not change; try a different approach.]';
         if (r.rejected) stop = true;

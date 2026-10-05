@@ -5,7 +5,7 @@ import fsSync from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync, execFileSync, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import ignoreLib from 'ignore';
-import type { PermissionDecision, PermissionMode, PermissionRequest, Todo, ToolCall, ToolMeta } from '../../src/types.ts';
+import type { PermissionDecision, PermissionMode, PermissionRequest, Todo, ToolCall, ToolMeta, UserQuestion } from '../../src/types.ts';
 import type { ToolDef } from './llm.ts';
 import { splitLeadingCd, andToPowerShell } from '../shell.ts';
 import { mcpTool, mcpToolDefs } from './mcp.ts';
@@ -44,7 +44,7 @@ export function newChat(root: string): ChatState {
   return { root, cwd: root, reads: new Map(), checkpoints: [], allow: new Set(), todos: [], cpt: 3.5 };
 }
 
-export type PermKind = 'read' | 'edit' | 'bash' | 'fetch' | 'plan' | 'mcp';
+export type PermKind = 'read' | 'edit' | 'bash' | 'fetch' | 'plan' | 'mcp' | 'question';
 export interface PermAsk {
   kind: PermKind;
   /** "Oturum boyunca" izninin anahtarı; yoksa o seçenek sunulmaz. */
@@ -69,6 +69,8 @@ export interface ToolContext {
   subagent?: (type: string, prompt: string, description: string) => Promise<ToolResult>;
   /** Gömülü tarayıcı (Electron main); yoksa browser aracı hata döner. */
   browser?: BrowserAccess;
+  /** Model görsel görebilir (ayar): read_file görselleri modele gönderir. */
+  vision?: boolean;
 }
 
 /** browser aracının eylemlerini çalıştıran taraf (electron/browser.ts). cap: sonuç metninin karakter sınırı. */
@@ -109,6 +111,70 @@ export function resolvePath(ctx: ToolContext, p: string): string {
   let s = String(p).trim();
   if (process.platform === 'win32') s = s.replace(/^\/([a-zA-Z])(\/|$)/, '$1:/');
   return path.resolve(ctx.chat.root, s);
+}
+
+// ---------- Görsel / PDF / notebook ----------
+
+const IMAGE_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp' };
+const MAX_IMAGE = 5 * 1024 * 1024;
+
+/** "3" ya da "1-5" → [ilk, son] (1 tabanlı, dahil). */
+export function pageRange(spec: unknown, total: number): [number, number] | null {
+  const m = /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(String(spec ?? ''));
+  if (!m) return null;
+  const a = Number(m[1]), b = Math.min(total, Number(m[2] ?? m[1]));
+  return a >= 1 && a <= b ? [a, b] : null;
+}
+
+async function readPdf(buf: Buffer, pages: unknown, cap: number): Promise<ToolResult> {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const task = pdfjs.getDocument({ data: new Uint8Array(buf), useSystemFonts: false, verbosity: 0 });
+  try {
+    const doc = await task.promise;
+    const total = doc.numPages;
+    const range = pages === undefined || pages === '' ? [1, Math.min(total, 10)] as [number, number] : pageRange(pages, total);
+    if (!range) return err(`pages must look like "3" or "1-5" within 1-${total}.`);
+    if (range[1] - range[0] >= 20) return err('Read at most 20 pages per call.');
+    const parts: string[] = [];
+    for (let n = range[0]; n <= range[1]; n++) {
+      const page = await doc.getPage(n);
+      const tc = await page.getTextContent();
+      let text = '';
+      for (const it of tc.items as { str?: string; hasEOL?: boolean }[]) text += (it.str ?? '') + (it.hasEOL ? '\n' : '');
+      parts.push(`--- Page ${n} ---\n${text.trim() || '(no text on this page; it may be a scanned image)'}`);
+    }
+    let content = clipMiddle(parts.join('\n\n'), cap);
+    if (range[1] < total) content += `\n\n[Showing pages ${range[0]}-${range[1]} of ${total}. Use pages="${range[1] + 1}-${Math.min(total, range[1] + 10)}" to read more.]`;
+    return { content, meta: { summary: `${range[1] - range[0] + 1} sayfa / ${total}` } };
+  } finally {
+    await task.destroy();
+  }
+}
+
+const cellSource = (s: unknown) => (Array.isArray(s) ? s.join('') : String(s ?? ''));
+const toCellSource = (s: string) => s.split(/(?<=\n)/);
+
+function readNotebook(raw: string, cap: number, vision: boolean): ToolResult {
+  let nb: any;
+  try { nb = JSON.parse(raw); } catch { return err('This .ipynb file is not valid JSON.'); }
+  if (!Array.isArray(nb?.cells)) return err('This .ipynb file has no cells list.');
+  const lang = nb.metadata?.language_info?.name ?? nb.metadata?.kernelspec?.language ?? '';
+  const images: string[] = [];
+  const cells = nb.cells.map((c: any, i: number) => {
+    const outs = (c.outputs ?? []).map((o: any) => {
+      if (o.output_type === 'stream') return cellSource(o.text);
+      if (o.output_type === 'error') return `${o.ename}: ${o.evalue}`;
+      const png = o.data?.['image/png'];
+      if (png && vision && images.length < 3) images.push(`data:image/png;base64,${cellSource(png).replace(/\s/g, '')}`);
+      return o.data?.['text/plain'] ? cellSource(o.data['text/plain']) : png ? '[image output]' : '';
+    }).filter(Boolean).join('\n');
+    return `<cell id="${c.id ?? i}" type="${c.cell_type}">\n${cellSource(c.source)}\n</cell>${outs ? `\n<outputs>\n${clipMiddle(outs, 2000)}\n</outputs>` : ''}`;
+  });
+  return {
+    content: clipMiddle(`Jupyter notebook${lang ? ` (${lang})` : ''}, ${cells.length} cells. Edit cells with notebook_edit using the cell id.\n\n${cells.join('\n\n')}`, cap),
+    meta: { summary: `${cells.length} hücre` },
+    images: images.length ? images : undefined,
+  };
 }
 
 /** Proje içi okumalar da buradan geçer: izin kuralları (deny/ask) uygulanabilsin. */
@@ -375,8 +441,8 @@ const TOOLS: Record<string, Tool> = {
   read_file: {
     def: {
       name: 'read_file',
-      description: 'Read a text file. Returns lines as `N<TAB>content` where N is the line number. Reads up to 2000 lines; use offset/limit for longer files. Always read a file before editing it.',
-      parameters: obj({ path: str('File path, relative to the project root or absolute'), offset: int('1-based line number to start from'), limit: int('Number of lines to read') }, ['path']),
+      description: 'Read a file. Text files return lines as `N<TAB>content` where N is the line number; up to 2000 lines, use offset/limit for longer files. Also reads PDFs (text, up to 20 pages per call via pages, e.g. "1-5"), Jupyter notebooks (.ipynb: cells with their outputs) and images (png/jpg/gif/webp, shown to you when image input is on). Always read a file before editing it.',
+      parameters: obj({ path: str('File path, relative to the project root or absolute'), offset: int('1-based line number to start from'), limit: int('Number of lines to read'), pages: str('PDF only: page range like "3" or "1-5"') }, ['path']),
     },
     async run(a, ctx) {
       const abs = resolvePath(ctx, a.path);
@@ -385,9 +451,18 @@ const TOOLS: Record<string, Tool> = {
       const st = await fs.stat(abs).catch(() => null);
       if (!st) return err(`File not found: ${a.path}`, 'Bulunamadı');
       if (st.isDirectory()) return err(`${a.path} is a directory. Use glob to list its files.`);
+      const ext = path.extname(abs).toLowerCase();
+      const mime = IMAGE_TYPES[ext];
+      if (mime) {
+        if (!ctx.vision) return err(`${a.path} is an image, and image input is off (Settings → vision). Ask the user to describe it or turn it on.`, 'Görsel (kapalı)');
+        if (st.size > MAX_IMAGE) return err(`${a.path} is larger than 5 MB.`, 'Görsel çok büyük');
+        return { content: `Image ${relOf(ctx, abs)} (${Math.round(st.size / 1024)} KB) is attached.`, images: [`data:${mime};base64,${(await fs.readFile(abs)).toString('base64')}`], meta: { summary: 'Görsel' } };
+      }
       const buf = await fs.readFile(abs);
+      if (ext === '.pdf') return readPdf(buf, a.pages, ctx.resultCap).catch(e => err(`Could not read the PDF: ${e?.message ?? e}`, 'PDF okunamadı'));
       if (isBinary(buf)) return err(`${a.path} is a binary file.`, 'İkili dosya');
       ctx.chat.reads.set(abs, st.mtimeMs);
+      if (ext === '.ipynb') return readNotebook(decode(buf).text, ctx.resultCap, !!ctx.vision);
       const lines = decode(buf).text.split(/\r?\n/);
       if (lines.length === 1 && !lines[0]) return { content: '(file is empty)', meta: { summary: 'Boş dosya' } };
       const from = Math.max(1, Number(a.offset) || 1);
@@ -474,6 +549,64 @@ const TOOLS: Record<string, Tool> = {
       const n = content.split('\n').length;
       const diags = await ctx.lsp?.diagnose(abs, content, ctx.signal) ?? '';
       return { content: `${st ? 'Overwrote' : 'Created'} ${rel} (${n} lines).${diags && `\n\n${diags}`}`, meta: { summary: `${n} satır ${st ? 'yazıldı' : 'oluşturuldu'}` } };
+    },
+  },
+
+  notebook_edit: {
+    mutating: true,
+    def: {
+      name: 'notebook_edit',
+      description: 'Edit a Jupyter notebook (.ipynb) cell: replace its source, insert a new cell after it, or delete it. Get cell ids from read_file first. Replacing a code cell clears its outputs.',
+      parameters: obj({
+        path: str('Notebook path'),
+        cell_id: str('Cell id from read_file. For insert: the new cell goes after this one (omit to insert at the start).'),
+        new_source: str('New cell source (not needed for delete)'),
+        cell_type: { type: 'string', enum: ['code', 'markdown'], description: 'Cell type (required for insert; changes the type on replace)' },
+        edit_mode: { type: 'string', enum: ['replace', 'insert', 'delete'], description: 'Default replace' },
+      }, ['path']),
+    },
+    async run(a, ctx) {
+      const abs = resolvePath(ctx, a.path);
+      if (path.extname(abs).toLowerCase() !== '.ipynb') return err('notebook_edit only edits .ipynb files; use edit_file for other files.');
+      if (!fsSync.existsSync(abs)) return err(`File not found: ${a.path}`, 'Bulunamadı');
+      const stale = await staleCheck(ctx, abs, a.path);
+      if (stale) return stale;
+      const buf = await fs.readFile(abs);
+      const { text: raw, enc } = decode(buf);
+      let nb: any;
+      try { nb = JSON.parse(raw); } catch { return err('This .ipynb file is not valid JSON.'); }
+      const cells: any[] = nb.cells ?? [];
+      const mode = ['insert', 'delete'].includes(a.edit_mode) ? a.edit_mode as 'insert' | 'delete' : 'replace';
+      const id = a.cell_id === undefined || a.cell_id === null ? '' : String(a.cell_id);
+      const at = id ? cells.findIndex((c, i) => (c.id ?? String(i)) === id) : -1;
+      if ((mode !== 'insert' || id) && at < 0) return err(`Cell "${id}" not found. Cell ids: ${cells.map((c, i) => c.id ?? i).join(', ')}`, 'Hücre yok');
+      const source = String(a.new_source ?? '');
+      const type = a.cell_type === 'markdown' ? 'markdown' : a.cell_type === 'code' ? 'code' : undefined;
+      const before = mode === 'insert' ? '' : cellSource(cells[at].source);
+      const rel = relOf(ctx, abs);
+      const label = mode === 'insert' ? 'yeni hücre' : `hücre ${id}`;
+      const d = await ctx.permit({ kind: 'edit', path: abs, request: { tool: 'notebook_edit', title: `Notebook ${mode === 'delete' ? 'sil' : 'düzenle'}: ${rel} (${label})`, before, after: mode === 'delete' ? '' : source } });
+      if (!d.allow) return denied(d);
+      if (mode === 'delete') cells.splice(at, 1);
+      else if (mode === 'insert') {
+        const t = type ?? 'code';
+        const cell: any = { cell_type: t, ...(nb.nbformat > 4 || (nb.nbformat === 4 && nb.nbformat_minor >= 5) ? { id: crypto.randomUUID().slice(0, 8) } : {}), metadata: {}, source: toCellSource(source) };
+        if (t === 'code') Object.assign(cell, { execution_count: null, outputs: [] });
+        cells.splice(at + 1, 0, cell);
+      } else {
+        const c = cells[at];
+        c.source = toCellSource(source);
+        if (type) c.cell_type = type;
+        if (c.cell_type === 'code') Object.assign(c, { execution_count: null, outputs: [] });
+        else { delete c.outputs; delete c.execution_count; }
+      }
+      nb.cells = cells;
+      const indent = /^\{\r?\n( +)"/.exec(raw)?.[1].length ?? 1;
+      let out = JSON.stringify(nb, null, indent) + (/\n$/.test(raw) ? '\n' : '');
+      if (raw.includes('\r\n')) out = out.replace(/\n/g, '\r\n');
+      checkpoint(ctx, abs, buf);
+      await writeTracked(ctx, abs, encode(out, enc));
+      return { content: `${mode === 'delete' ? 'Deleted' : mode === 'insert' ? 'Inserted' : 'Replaced'} ${label === 'yeni hücre' ? 'a new cell' : `cell ${id}`} in ${rel}. It now has ${cells.length} cells.`, meta: { summary: mode === 'delete' ? 'Hücre silindi' : mode === 'insert' ? 'Hücre eklendi' : 'Hücre değişti' } };
     },
   },
 
@@ -829,6 +962,36 @@ const TOOLS: Record<string, Tool> = {
     },
   },
 
+  ask_user: {
+    def: {
+      name: 'ask_user',
+      description: 'Ask the user 1-4 multiple-choice questions and wait for the answers. Use it when you need a decision only the user can make (requirements, preferences, a choice between approaches) and the code cannot tell you. Do not use it to ask permission for an action (tools ask for that themselves) or for plan approval (use exit_plan_mode). The user can always type their own answer instead of picking an option.',
+      parameters: obj({
+        questions: {
+          type: 'array', minItems: 1, maxItems: 4,
+          items: obj({
+            question: str('The full question, ending with a question mark'),
+            header: str('Very short label, at most 12 characters'),
+            options: { type: 'array', minItems: 2, maxItems: 4, items: obj({ label: str('Option text, 1-5 words'), description: str('What choosing it means') }, ['label']) },
+            multi_select: bool('Allow choosing several options (default false)'),
+          }, ['question', 'options']),
+        },
+      }, ['questions']),
+    },
+    async run(a, ctx) {
+      const qs = userQuestions(a.questions);
+      if (!qs) return err('questions must be a list of 1-4 questions, each with a question and 2-4 options.');
+      const d = await ctx.permit({ kind: 'question', request: { tool: 'ask_user', title: qs.length > 1 ? 'Ajanın soruları' : 'Ajanın sorusu', questions: qs } });
+      if (!d.allow || d.answers?.length !== qs.length) {
+        return { content: `The user did not answer${d.feedback ? ` and said: ${d.feedback}` : ''}. Do not ask the same questions again; continue with your best judgment or explain what you need.`, meta: { summary: 'Cevaplanmadı' } };
+      }
+      return {
+        content: `The user answered: ${qs.map((q, i) => `"${q.question}" = "${d.answers![i]}"`).join(', ')}. Continue with these answers in mind.`,
+        meta: { summary: d.answers.join(' · ') },
+      };
+    },
+  },
+
   exit_plan_mode: {
     def: {
       name: 'exit_plan_mode',
@@ -847,6 +1010,22 @@ const TOOLS: Record<string, Tool> = {
     },
   },
 };
+
+/** ask_user girdisi: küçük modeller listeyi metin olarak ya da seçenekleri düz metin dizisi olarak gönderebilir. */
+export function userQuestions(raw: unknown): UserQuestion[] | null {
+  let list = raw;
+  if (typeof list === 'string') { try { list = JSON.parse(list); } catch { return null; } }
+  if (!Array.isArray(list) || !list.length || list.length > 4) return null;
+  const qs: UserQuestion[] = [];
+  for (const q of list) {
+    const options = (Array.isArray(q?.options) ? q.options : [])
+      .map((o: any) => (typeof o === 'string' ? { label: o } : { label: String(o?.label ?? ''), description: o?.description ? String(o.description) : undefined }))
+      .filter((o: { label: string }) => o.label.trim());
+    if (typeof q?.question !== 'string' || !q.question.trim() || options.length < 2) return null;
+    qs.push({ question: q.question.trim(), header: q.header ? String(q.header).slice(0, 20) : undefined, options: options.slice(0, 4), multiSelect: !!(q.multi_select ?? q.multiSelect) });
+  }
+  return qs;
+}
 
 export function parseDuckDuckGo(html: string): { title: string; url: string; snippet: string }[] {
   const results: { title: string; url: string; snippet: string }[] = [];

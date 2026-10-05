@@ -255,6 +255,15 @@ export interface PermissionRequest {
   url?: string;
   /** Doluysa "oturum boyunca izin ver" seçeneği bu açıklamayla gösterilir. */
   alwaysLabel?: string;
+  /** ask_user: ajanın kullanıcıya seçenekli soruları. */
+  questions?: UserQuestion[];
+}
+
+export interface UserQuestion {
+  question: string;
+  header?: string;
+  options: { label: string; description?: string }[];
+  multiSelect?: boolean;
 }
 
 export interface PermissionDecision {
@@ -263,6 +272,8 @@ export interface PermissionDecision {
   feedback?: string;
   /** Plan onayında geçilecek mod. */
   mode?: PermissionMode;
+  /** ask_user: soru başına cevap (çoklu seçim ", " ile birleşik). */
+  answers?: string[];
 }
 
 export type AgentEvent =

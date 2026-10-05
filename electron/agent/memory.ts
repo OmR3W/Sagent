@@ -26,16 +26,60 @@ export async function memoryDir(root: string, home = os.homedir()): Promise<stri
   return path.join(home, '.claude', 'projects', path.resolve(base).replace(/[^a-zA-Z0-9]/g, '-'), 'memory');
 }
 
-/** Kullanıcı + proje talimatları, "## dosya" başlıklarıyla. */
+const MAX_IMPORT_DEPTH = 5;
+
+/** Talimat dosyasındaki @yol içe aktarmaları (Claude Code gibi): dosyaya göre göreli, @~/ ev dizini; kod bloğu ve `kod` içindekiler sayılmaz, en çok 5 kat. Olmayan yol (@kişi) yok sayılır. */
+export async function importedDocs(text: string, file: string, seen: Set<string>, home = os.homedir(), depth = 0): Promise<{ file: string; from: string; text: string }[]> {
+  if (depth >= MAX_IMPORT_DEPTH) return [];
+  const out: { file: string; from: string; text: string }[] = [];
+  const prose = text.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`/g, '');
+  for (const m of prose.matchAll(/(?<=^|\s)@(\S+)/gm)) {
+    const ref = m[1].replace(/[),.;:!?]+$/, '');
+    const abs = /^~[\\/]/.test(ref) ? path.join(home, ref.slice(2)) : path.resolve(path.dirname(file), ref);
+    if (seen.has(abs)) continue;
+    seen.add(abs);
+    const body = await fs.readFile(abs, 'utf8').catch(() => null); // yok ya da klasör
+    if (!body?.trim()) continue;
+    out.push({ file: abs, from: file, text: body.trim().slice(0, 20_000) });
+    out.push(...await importedDocs(body, abs, seen, home, depth + 1));
+  }
+  return out;
+}
+
+/** Kullanıcı + proje talimatları (ve içe aktardıkları), "## dosya" başlıklarıyla. */
 export async function instructionDocs(root: string, home = os.homedir()): Promise<string[]> {
   const docs: string[] = [];
-  const add = async (file: string, label: string) => {
-    const text = await fs.readFile(file, 'utf8').catch(() => '');
-    if (text.trim()) docs.push(`## ${label}\n${text.trim().slice(0, 20_000)}`);
+  const userFile = path.join(home, '.claude', 'CLAUDE.md');
+  const files: [string, string][] = [[userFile, '~/.claude/CLAUDE.md (the user\'s instructions for all projects)'], ...PROJECT_FILES.map(f => [path.join(root, f), f] as [string, string])];
+  const seen = new Set(files.map(([f]) => path.resolve(f)));
+  const show = (abs: string) => {
+    const r = path.relative(root, abs), h = path.relative(home, abs);
+    return (!r.startsWith('..') && !path.isAbsolute(r) ? r : !h.startsWith('..') && !path.isAbsolute(h) ? `~/${h}` : abs).split(path.sep).join('/');
   };
-  await add(path.join(home, '.claude', 'CLAUDE.md'), '~/.claude/CLAUDE.md (the user\'s instructions for all projects)');
-  for (const f of PROJECT_FILES) await add(path.join(root, f), f);
+  for (const [file, label] of files) {
+    const text = await fs.readFile(file, 'utf8').catch(() => '');
+    if (!text.trim()) continue;
+    docs.push(`## ${label}\n${text.trim().slice(0, 20_000)}`);
+    for (const d of await importedDocs(text, file, seen, home)) docs.push(`## ${show(d.file)} (imported by ${d.from === userFile ? '~/.claude/CLAUDE.md' : show(d.from)})\n${d.text}`);
+  }
   return docs;
+}
+
+/** /init: modelden kod tabanını inceleyip proje talimat dosyasını yazmasını ister (varsa iyileştirir). */
+export async function initText(root: string, focus: string): Promise<string> {
+  const file = await noteFile(root, 'project');
+  const name = path.relative(root, file).split(path.sep).join('/');
+  const exists = await fs.stat(file).then(s => s.isFile(), () => false);
+  return `The user ran /init. Analyze this codebase and ${exists ? `improve the existing ${name}` : `create ${name}`} in the project root. Future agent sessions in this repository load it as instructions, so it must help them get productive fast.
+
+Include:
+- The commands people actually use here: install, build, lint, typecheck, run all tests and run a single test, start the app. Take them from package.json scripts, Makefile, pyproject, CI config and the like; do not invent any.
+- The big-picture architecture that takes reading several files to understand: main parts, how data and control flow between them, where the entry points are, non-obvious conventions and constraints.
+- The important parts of existing guidance: README, CONTRIBUTING, .cursorrules or .cursor/rules, .github/copilot-instructions.md, AGENTS.md.
+
+Leave out: a listing of every file or component, generic advice ("write tests", "handle errors"), and sections you would have to make up ("Tips", "Support"). Keep it short and specific to this repository.${exists ? `\nKeep what is still correct in ${name}; fix what is outdated and add what is missing. Do not remove the user's own rules.` : ''}${focus ? `\nThe user also asked: ${focus}` : ''}
+
+Read the files you need first (glob, grep, read_file), then write the file with ${exists ? 'edit_file' : 'write_file'}. Write the file in English; reply to the user in Turkish with a two or three line summary of what you wrote.`;
 }
 
 export interface InstructionRule { label: string; paths?: string[]; text: string }
@@ -70,8 +114,11 @@ export async function scopedInstructions(root: string, abs: string, rules: Instr
   for (let i = 1; i <= parts.length; i++) {
     const dir = parts.slice(0, i).join('/');
     for (const f of ['SAGENT.md', 'AGENTS.md', 'CLAUDE.md']) {
-      const text = await fs.readFile(path.join(root, dir, f), 'utf8').catch(() => '');
-      if (text.trim()) out.push({ label: `${dir}/${f}`, text: text.trim().slice(0, 20_000) });
+      const file = path.join(root, dir, f);
+      const text = await fs.readFile(file, 'utf8').catch(() => '');
+      if (!text.trim()) continue;
+      out.push({ label: `${dir}/${f}`, text: text.trim().slice(0, 20_000) });
+      for (const d of await importedDocs(text, file, new Set([file]))) out.push({ label: `${path.relative(root, d.file).split(path.sep).join('/')} (imported by ${dir}/${f})`, text: d.text });
     }
   }
   return out;

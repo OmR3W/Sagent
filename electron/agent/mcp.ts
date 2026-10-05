@@ -192,8 +192,8 @@ export function closeMcp(name?: string) {
   }
 }
 
-/** Yapılandırmayı okur, değişen/silinen sunucuları kapatır, yenilerini bağlar ve durumları döndürür. */
-export async function syncMcp(root: string | null, userFile: string, isApproved: (key: string) => boolean, home?: string): Promise<McpServerStatus[]> {
+/** Kullanıcı + plugin + proje yapılandırması; aynı adda proje sunucusu kullanıcınınkini ezer. Okunamayan dosyalar problems'ta. */
+async function configured(root: string | null, userFile: string, isApproved: (key: string) => boolean, home?: string) {
   const problems: McpServerStatus[] = [];
   const desired = new Map<string, { scope: Scope; config: McpServerConfig }>();
   const load = async (file: string, scope: Scope) => {
@@ -208,14 +208,28 @@ export async function syncMcp(root: string | null, userFile: string, isApproved:
   for (const p of await enabledPlugins(root, home)) {
     try { for (const [name, config] of Object.entries(await pluginMcpServers(p))) desired.set(name, { scope: 'user', config }); } catch { /* bozuk yapılandırma: plugin'in diğer parçaları çalışsın */ }
   }
-  if (root) await load(path.join(root, '.mcp.json'), 'project'); // aynı adda proje sunucusu kullanıcınınkini ezer
-
+  if (root) await load(path.join(root, '.mcp.json'), 'project');
   const wanted = [...desired].map(([name, { scope, config }]) => {
     const hash = crypto.createHash('sha256').update(JSON.stringify([scope === 'project' ? root : '', config])).digest('hex').slice(0, 16);
     const approvalKey = `${name}:${hash}`;
     const state = config.disabled ? 'disabled' as const : scope === 'project' && !isApproved(approvalKey) ? 'pending' as const : 'on' as const;
     return { name, scope, config, hash, approvalKey, state };
   });
+  return { wanted, problems };
+}
+
+/** Açık (onaylı, kapatılmamış) sunucuların ${VAR}'ları açılmış yapılandırması: dış ajanlara (ACP) geçirmek için. */
+export async function activeMcpConfigs(root: string | null, userFile: string, isApproved: (key: string) => boolean, home?: string) {
+  const { wanted } = await configured(root, userFile, isApproved, home);
+  return wanted.filter(w => w.state === 'on').map(w => {
+    const c = expand(w.config) as McpServerConfig;
+    return { name: w.name, config: { ...c, cwd: c.cwd ? path.resolve(root ?? '.', c.cwd) : w.scope === 'project' ? root ?? undefined : undefined } };
+  });
+}
+
+/** Yapılandırmayı okur, değişen/silinen sunucuları kapatır, yenilerini bağlar ve durumları döndürür. */
+export async function syncMcp(root: string | null, userFile: string, isApproved: (key: string) => boolean, home?: string): Promise<McpServerStatus[]> {
+  const { wanted, problems } = await configured(root, userFile, isApproved, home);
   for (const [name, e] of servers) {
     const w = wanted.find(x => x.name === name);
     if (!w || w.state !== 'on' || w.hash !== e.hash) closeMcp(name);

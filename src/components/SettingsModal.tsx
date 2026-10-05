@@ -5,6 +5,7 @@ import { McpSettings } from './McpSettings';
 import { AgentSettings } from './AgentSettings';
 import { PluginSettings } from './PluginSettings';
 import { PermissionSettings } from './PermissionSettings';
+import { SubagentSettings } from './SubagentSettings';
 
 interface SettingsModalProps {
   settings: SagentSettings;
@@ -15,6 +16,8 @@ interface SettingsModalProps {
   section?: string;
   /** Ajan girişi gibi terminalde çalışacak komut. */
   onRunInTerminal: (command: string) => void;
+  /** Alt ajan dosyasını editörde aç (ayarlar kapanır). */
+  onOpenFile: (path: string) => void;
 }
 
 const LSP_EXAMPLE = `{
@@ -72,7 +75,7 @@ const ROLE_MODELS = [
   ['commitModel', 'Commit mesajı modeli', 'Git panelindeki ✨ (mesajı model yazsın) düğmesi.'],
 ] as const
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate, onClose, root, section, onRunInTerminal }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate, onClose, root, section, onRunInTerminal, onOpenFile }) => {
   const [localModels, setLocalModels] = useState<{ id: string }[]>([]);
   const [modelMaxCtx, setModelMaxCtx] = useState(0);
   const isLocal = settings.apiProvider === 'local' || settings.apiProvider === 'ollama';
@@ -498,6 +501,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
 
         <h4 className="settings-section-title" id="settings-permissions">İzin kuralları</h4>
         <PermissionSettings root={root} />
+
+        <h4 className="settings-section-title" id="settings-subagents">Alt ajanlar</h4>
+        <SubagentSettings root={root} onOpenFile={onOpenFile} />
 
         <h4 className="settings-section-title" id="settings-agents">Ajanlar (ACP)</h4>
         <AgentSettings settings={settings} onUpdate={onUpdate} onRunInTerminal={onRunInTerminal} />

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ElicitResult } from '@modelcontextprotocol/sdk/types.js';
 import { elicitContent, elicitFields } from './elicit.ts';
-import { closeMcp, type ElicitPrompt, mcpInstructions, mcpMentions, mcpPrompt, mcpPrompts, mcpResources, mcpTool, mcpToolDefs, setMcpElicitHandler, syncMcp } from './mcp.ts';
+import { activeMcpConfigs, closeMcp, type ElicitPrompt, mcpInstructions, mcpMentions, mcpPrompt, mcpPrompts, mcpResources, mcpTool, mcpToolDefs, setMcpElicitHandler, syncMcp } from './mcp.ts';
 
 // form doğrulaması (sunucusuz)
 {
@@ -91,6 +91,7 @@ try {
   assert.equal(st.echo.state, 'pending', 'proje sunucusu onaysız başlamaz');
   assert.equal(st.broken.state, 'pending');
   assert.equal(mcpToolDefs('default').length, 0);
+  assert.deepEqual(await activeMcpConfigs(dir, userFile, k => approved.has(k)), [], 'onaysız/kapalı sunucu dış ajana da verilmez');
 
   approved.add(st.echo.approvalKey!);
   approved.add(st.broken.approvalKey!);
@@ -99,6 +100,8 @@ try {
   assert.deepEqual(st.echo.tools, ['pic', 'grow', 'echo', 'write', 'ask']);
   assert.equal(st.broken.state, 'failed');
   assert.match(st.broken.error ?? '', /ENOENT|not found|not recognized|bulunamad/i);
+  const active = await activeMcpConfigs(dir, userFile, k => approved.has(k));
+  assert.deepEqual(active.map(a => [a.name, a.config.env?.GREETING, a.config.cwd]), [['echo', 'merhaba', process.cwd()], ['broken', undefined, dir]]);
 
   assert.deepEqual(mcpToolDefs('default').map(t => t.name), ['mcp__echo__pic', 'mcp__echo__grow', 'mcp__echo__echo', 'mcp__echo__write', 'mcp__echo__ask', 'list_mcp_resources', 'read_mcp_resource']);
   assert.deepEqual(mcpToolDefs('plan').map(t => t.name), ['mcp__echo__echo', 'list_mcp_resources', 'read_mcp_resource'], 'plan modunda sadece salt-okunur');

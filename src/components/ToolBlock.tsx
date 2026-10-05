@@ -79,6 +79,8 @@ export function toolLabel(call: ToolCall): [string, string] {
     case 'web_fetch': return ['Fetch', clip(a.url)];
     case 'web_search': return ['WebSearch', clip(a.query)];
     case 'exit_plan_mode': return ['Plan', ''];
+    case 'notebook_edit': return ['NotebookEdit', `${clip(a.path)}${a.cell_id ? ` · ${a.cell_id}` : ''}`];
+    case 'ask_user': return ['Soru', clip(Array.isArray(a.questions) ? a.questions.map((q: any) => q?.question).join(' / ') : '', 120)];
     case 'agent': return [`Agent · ${a.subagent_type || 'general-purpose'}`, clip(a.description)];
     case 'skill': return ['Skill', `${clip(a.name, 60)}${a.arguments ? ` ${clip(a.arguments, 60)}` : ''}`];
     default: {

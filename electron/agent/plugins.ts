@@ -1,8 +1,8 @@
 // Claude Code plugin'leri. Depo Claude Code ile ortak: ~/.claude/plugins (known_marketplaces.json, installed_plugins.json v2,
 // marketplaces/<pazar>, cache/<pazar>/<plugin>/<sürüm>) ve settings.json "enabledPlugins"; biri kurduğunu diğeri de kullanır.
-// Etkin plugin'in skill, komut, ajan, hook, MCP ve LSP'leri "plugin:ad" adıyla yüklenir; ${CLAUDE_PLUGIN_ROOT} ve
+// Etkin plugin'in skill, komut, ajan, çıktı stili, hook, MCP ve LSP'leri "plugin:ad" adıyla yüklenir; ${CLAUDE_PLUGIN_ROOT} ve
 // ${CLAUDE_PLUGIN_DATA} yerine konur.
-// ponytail: npm kaynağı, output-styles, plugin ayarları (userConfig) ve otomatik güncelleme yok; "Kur" yeniden kurar.
+// ponytail: npm kaynağı, plugin ayarları (userConfig) ve otomatik güncelleme yok; "Kur" yeniden kurar.
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -145,6 +145,7 @@ export async function pluginSkillFiles(p: Plugin): Promise<{ name: string; file:
 }
 
 export const pluginAgentFiles = (p: Plugin) => mdFiles(extraPaths(p, 'agents', ['agents']));
+export const pluginOutputStyleFiles = (p: Plugin) => mdFiles(extraPaths(p, 'outputStyles', ['output-styles']));
 
 /** Nesne ya da JSON dosyası yolu (listesi); dosyalarda `key` altındaki kısım. */
 async function configs(p: Plugin, key: string, defFile: string, inner: string): Promise<Record<string, any>[]> {

@@ -9,7 +9,8 @@ import { Readable, Writable } from 'node:stream';
 import { spawn, type ChildProcess } from 'node:child_process';
 import * as acp from '@agentclientprotocol/sdk';
 import type { AgentEvent, EditDiff, Message, PermissionDecision, PermissionMode, PermissionRequest, ToolCall, ToolMeta } from '../../src/types.ts';
-import { decode, encode, isInside, killTree, toPosix, type ChatState } from './tools.ts';
+import { decode, encode, isInside, killTree, spawnShell, toPosix, type ChatState, type Shell } from './tools.ts';
+import type { McpServerConfig } from './mcp.ts';
 import { spawnExe, which } from './lsp.ts';
 
 export const REGISTRY_URL = 'https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json';
@@ -109,8 +110,10 @@ interface Turn {
   onUpdate: (u: acp.SessionUpdate) => void;
   call: (id: string) => ToolCall | undefined;
 }
-interface Session { id: string; chat: ChatState; turn?: Turn; modes?: acp.SessionModeState | null; seq: number }
-interface Conn { agent: AcpAgent; proc: ChildProcess; conn: acp.ClientSideConnection; init: acp.InitializeResponse; stderr: string; dead?: string; sessions: Map<string, Session>; died: Promise<never> }
+interface Session { id: string; chat: ChatState; shell: Shell; turn?: Turn; modes?: acp.SessionModeState | null; seq: number }
+/** Ajanın istediği komut (terminal/create). Bırakılınca (release) çıktısı tur sonuna kadar araç sonucunda gösterilmek üzere kalır. */
+interface Term { sessionId: string; proc: ChildProcess; out: string; truncated: boolean; limit: number; exited: Promise<acp.TerminalExitStatus>; status?: acp.TerminalExitStatus; released?: boolean }
+interface Conn { agent: AcpAgent; proc: ChildProcess; conn: acp.ClientSideConnection; init: acp.InitializeResponse; stderr: string; dead?: string; sessions: Map<string, Session>; terminals: Map<string, Term>; died: Promise<never> }
 
 const conns = new Map<string, Promise<Conn>>();
 /** chatId → ajan oturumu. Sohbetin kökü ya da ajanı değişirse yeni oturum açılır. */
@@ -204,6 +207,76 @@ class SagentClient implements acp.Client {
     s.chat.reads.set(p.path, (await fs.stat(p.path)).mtimeMs);
     return {};
   }
+
+  // ---- terminal/*: ajanın komutları Sagent'ta çalışır (izni ajan requestPermission ile önceden ister) ----
+  async createTerminal(p: acp.CreateTerminalRequest): Promise<acp.CreateTerminalResponse> {
+    const s = this.session(p.sessionId);
+    const cwd = p.cwd ?? s.chat.root;
+    if (!path.isAbsolute(cwd)) throw acp.RequestError.invalidParams(undefined, `Yol mutlak olmalı: ${cwd}`);
+    const env = Object.fromEntries((p.env ?? []).map(e => [e.name, e.value]));
+    // Argümansız, boşluklu komut ("npm test") kabuk satırıdır: Sagent'ın kabuğunda; değilse program doğrudan.
+    const proc = !p.args?.length && /\s/.test(p.command.trim())
+      ? spawnShell(p.command, cwd, s.shell, 'ignore', env)
+      : spawnExe(which(p.command) ?? p.command, p.args ?? [], { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
+    const t = { sessionId: p.sessionId, proc, out: '', truncated: false, limit: p.outputByteLimit ?? 1_000_000 } as Term;
+    const add = (d: string) => {
+      t.out += d;
+      if (Buffer.byteLength(t.out) <= t.limit) return;
+      t.out = Buffer.from(t.out).subarray(-t.limit).toString().replace(/^�+/, ''); // baştan, karakter sınırında kesilir
+      t.truncated = true;
+    };
+    proc.stdout!.setEncoding('utf8').on('data', add);
+    proc.stderr!.setEncoding('utf8').on('data', add);
+    t.exited = new Promise(res => {
+      proc.on('error', e => { add(`${e.message}\n`); res(t.status ??= { exitCode: null, signal: null }); });
+      proc.on('close', (exitCode, signal) => res(t.status ??= { exitCode, signal }));
+    });
+    const terminalId = crypto.randomUUID();
+    this.c.terminals.set(terminalId, t);
+    return { terminalId };
+  }
+
+  private term(p: { sessionId: string; terminalId: string }) {
+    const t = this.c.terminals.get(p.terminalId);
+    if (!t || t.released || t.sessionId !== p.sessionId) throw acp.RequestError.invalidParams(undefined, `Bilinmeyen terminal: ${p.terminalId}`);
+    return t;
+  }
+
+  async terminalOutput(p: acp.TerminalOutputRequest): Promise<acp.TerminalOutputResponse> {
+    const t = this.term(p);
+    return { output: t.out, truncated: t.truncated, exitStatus: t.status ?? null };
+  }
+
+  async waitForTerminalExit(p: acp.WaitForTerminalExitRequest): Promise<acp.WaitForTerminalExitResponse> {
+    return await this.term(p).exited;
+  }
+
+  async killTerminal(p: acp.KillTerminalRequest): Promise<acp.KillTerminalResponse> {
+    killTree(this.term(p).proc);
+    return {};
+  }
+
+  async releaseTerminal(p: acp.ReleaseTerminalRequest): Promise<acp.ReleaseTerminalResponse> {
+    const t = this.term(p);
+    killTree(t.proc);
+    t.released = true;
+    return {};
+  }
+}
+
+/** Sagent'ın MCP sunucuları ajanın biçiminde; ajanın desteklemediği taşıma (http/sse) atlanır. */
+export function acpMcpServers(list: { name: string; config: McpServerConfig }[], caps?: acp.McpCapabilities | null): { servers: acp.McpServer[]; skipped: string[] } {
+  const servers: acp.McpServer[] = [], skipped: string[] = [];
+  const pairs = (o?: Record<string, string>) => Object.entries(o ?? {}).map(([name, value]) => ({ name, value }));
+  // ponytail: stdio'nun cwd'si ve OAuth girişi ACP'de yok; ajan sunucuyu kendi klasöründe başlatır, OAuth'u kendisi yapar.
+  for (const { name, config: c } of list) {
+    if (c.url) {
+      const type = c.type === 'sse' ? 'sse' : 'http';
+      if (caps?.[type]) servers.push({ type, name, url: c.url, headers: pairs(c.headers) });
+      else skipped.push(name);
+    } else if (c.command) servers.push({ name, command: which(c.command) ?? c.command, args: c.args ?? [], env: pairs(c.env) });
+  }
+  return { servers, skipped };
 }
 
 /** İstek ajan ölünce de biter; bağlantı kapandıysa süreç çıkışını kısa bekler (stderr'li hata daha açıklayıcı). */
@@ -230,12 +303,13 @@ export function connect(a: AcpAgent, status: (t: string) => void, signal?: Abort
     const proc = spawnExe(exe, a.args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, ...a.env } });
     const client = new SagentClient();
     const conn = new acp.ClientSideConnection(() => client, acp.ndJsonStream(Writable.toWeb(proc.stdin!), Readable.toWeb(proc.stdout!) as ReadableStream<Uint8Array>));
-    const c = client.c = { agent: a, proc, conn, stderr: '', sessions: new Map() } as unknown as Conn;
+    const c = client.c = { agent: a, proc, conn, stderr: '', sessions: new Map(), terminals: new Map() } as unknown as Conn;
     proc.stderr!.setEncoding('utf8').on('data', d => { c.stderr = (c.stderr + d).slice(-4000); });
     proc.stdin!.on('error', () => {});
     c.died = new Promise<never>((_, fail) => {
       const bye = (why: string) => {
         c.dead ??= describeExit(c, why);
+        for (const t of c.terminals.values()) killTree(t.proc);
         if (conns.get(a.id) === p) conns.delete(a.id);
         for (const [k, v] of chatSessions) if (v.conn === c) chatSessions.delete(k);
         fail(new Error(c.dead));
@@ -247,8 +321,7 @@ export function connect(a: AcpAgent, status: (t: string) => void, signal?: Abort
     try {
       c.init = await raceDeath(c, conn.initialize({
         protocolVersion: acp.PROTOCOL_VERSION,
-        clientCapabilities: { fs: { readTextFile: true, writeTextFile: true }, auth: { terminal: true } },
-        // ponytail: terminal yeteneği yok; ajan komutları kendisi çalıştırır. Sagent terminalinde göstermek için terminal/* eklenir.
+        clientCapabilities: { fs: { readTextFile: true, writeTextFile: true }, terminal: true, auth: { terminal: true } },
         clientInfo: { name: 'sagent', title: 'Sagent', version: '0.1.0' },
       }));
     } catch (e) {
@@ -308,6 +381,10 @@ export interface AcpRunOptions {
   setMode: (m: PermissionMode) => void;
   /** Çalışırken yazılan mesajlar: tur bitince ajana sırayla gider. */
   drain: () => Message[];
+  /** Ajanın terminal/create ile istediği kabuk satırları bu kabukta. */
+  shell: Shell;
+  /** Sagent'ın açık MCP sunucuları: yeni oturumda ajana verilir. */
+  mcpServers?: { name: string; config: McpServerConfig }[];
 }
 
 const textOf = (m: Message) => (m.attached ? `${m.content}\n\n${m.attached}` : m.content) || '';
@@ -325,19 +402,22 @@ export async function runAcp(o: AcpRunOptions): Promise<Message[]> {
   if (!entry || entry.agentId !== o.agent.id || entry.root !== o.chat.root || entry.conn !== c) {
     status(`${o.agent.name} oturumu açılıyor…`);
     let r: acp.NewSessionResponse;
+    // ponytail: sunucular oturum açılırken verilir; sohbet ortasında MCP ayarı değişirse yeni sohbette geçerli olur.
+    const { servers, skipped } = acpMcpServers(o.mcpServers ?? [], c.init.agentCapabilities?.mcpCapabilities);
+    if (skipped.length) o.emit({ type: 'info', message: `${o.agent.name} HTTP/SSE MCP sunucusu desteklemiyor; verilmedi: ${skipped.join(', ')}` });
     try {
-      // ponytail: Sagent'ın MCP sunucuları ajana geçirilmez; Claude Code aynı ~/.claude.json'u kendisi okur.
-      r = await raceDeath(c, c.conn.newSession({ cwd: o.chat.root, mcpServers: [] }));
+      r = await raceDeath(c, c.conn.newSession({ cwd: o.chat.root, mcpServers: servers }));
     } catch (e) {
       throw authError(e);
     }
-    const session: Session = { id: r.sessionId, chat: o.chat, modes: r.modes, seq: 0 };
+    const session: Session = { id: r.sessionId, chat: o.chat, shell: o.shell, modes: r.modes, seq: 0 };
     c.sessions.set(r.sessionId, session);
     entry = { agentId: o.agent.id, root: o.chat.root, session, conn: c };
     chatSessions.set(o.chatId, entry);
   }
   const s = entry.session;
   s.chat = o.chat;
+  s.shell = o.shell;
   const fresh = s.seq++ === 0;
 
   // Sagent modu ajanın oturum moduna (destekliyorsa)
@@ -357,7 +437,7 @@ export async function runAcp(o: AcpRunOptions): Promise<Message[]> {
   const finishCall = (id: string, state: 'completed' | 'failed' | 'interrupted') => {
     const x = calls.get(id);
     if (!x || out.some(m => m.role === 'tool' && m.toolCallId === id)) return;
-    const text = (x.content ?? []).map(b => (b.type === 'content' ? blockText(b.content) : b.type === 'diff' ? `${b.path} güncellendi` : '')).filter(Boolean).join('\n')
+    const text = (x.content ?? []).map(b => (b.type === 'content' ? blockText(b.content) : b.type === 'diff' ? `${b.path} güncellendi` : c.terminals.get(b.terminalId)?.out ?? '')).filter(Boolean).join('\n')
       || (x.raw === undefined ? '' : typeof x.raw === 'string' ? x.raw : JSON.stringify(x.raw, null, 2));
     const meta: ToolMeta = {
       isError: state !== 'completed' || undefined,
@@ -464,6 +544,12 @@ export async function runAcp(o: AcpRunOptions): Promise<Message[]> {
     o.signal.removeEventListener('abort', cancel);
     s.turn = undefined;
     for (const id of calls.keys()) finishCall(id, 'interrupted'); // sonuçsuz kalan çağrılar (durdurma, ajan kapanması)
+    // Bırakılanlar artık gösterilmez; durdurulduysa ajanın kapatmadığı komutlar da biter (arka plan komutları turlar arası sürebilir).
+    for (const [id, t] of c.terminals) {
+      if (t.sessionId !== s.id) continue;
+      if (o.signal.aborted) killTree(t.proc);
+      if (t.released) c.terminals.delete(id);
+    }
   }
   return all();
 }
