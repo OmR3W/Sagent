@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   writeFile: (path, content) => ipcRenderer.invoke('write-file', path, content),
   listFiles: (root) => ipcRenderer.invoke('list-files', root),
   listSkills: (root) => ipcRenderer.invoke('list-skills', root),
+  mcpResources: (root) => ipcRenderer.invoke('mcp-resources', root),
   complete: (prefix, suffix) => ipcRenderer.invoke('complete', prefix, suffix),
   inlineEdit: (req) => ipcRenderer.invoke('inline-edit', req),
   predictEdit: (req) => ipcRenderer.invoke('predict-edit', req),

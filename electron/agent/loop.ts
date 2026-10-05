@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import type { AgentEvent, Goal, Message, PermissionDecision, PermissionMode, PermissionRequest, ToolCall } from '../../src/types.ts';
 import { chat as llmChat, type LlmConfig, type ToolDef } from './llm.ts';
 import { loadAgents, loadSkills, skillList, type AgentDef } from './skills.ts';
+import { mcpInstructions, mcpPrompt } from './mcp.ts';
 import { hookToolInput, hookToolName, runHooks, type Hook, type HookEvent } from './hooks.ts';
 import type { LspAccess } from './lsp.ts';
 import type { BrowserAccess } from './tools.ts';
@@ -41,7 +42,7 @@ const COMPACT_PROMPT = `You are Sagent, a coding agent working in the user's pro
 - Make the smallest change that solves the task, then verify it with a build or test when you can.
 - If a tool fails, read the error and try something different.
 - Be brief. When done, say what you changed.`;
-const COMPACT_TOOLS = new Set(['read_file', 'edit_file', 'write_file', 'glob', 'grep', 'bash', 'bash_output', 'todo_write', 'exit_plan_mode']);
+const COMPACT_TOOLS = new Set(['read_file', 'edit_file', 'write_file', 'glob', 'grep', 'bash', 'bash_output', 'todo_write', 'exit_plan_mode', 'list_mcp_resources', 'read_mcp_resource']);
 
 /** Sonraki isteğe eklenir, konuşmaya yazılmaz. */
 const CONTINUE_NUDGE = '[Your previous reply was cut off by the output token limit. Continue exactly where it stopped, without repeating anything or adding an introduction.]';
@@ -438,7 +439,7 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
       emit({ type: 'status', text: 'Repo haritası hazırlanıyor…' });
       map = await repoMap(chat.root, Math.min(o.repoMapTokens, o.ctx * 0.05) * 3.5).catch(() => '');
     }
-    chat.env = [await environment(chat.root, o.shell, o.memoryDir, chat.rules), map, skillList(chat.skills), startContext].filter(Boolean).join('\n\n');
+    chat.env = [await environment(chat.root, o.shell, o.memoryDir, chat.rules), map, skillList(chat.skills), mcpInstructions(), startContext].filter(Boolean).join('\n\n');
   }
   publish();
 
@@ -489,10 +490,19 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
     // "/ad argümanlar": kullanıcının çağırdığı skill mesaja gömülür (komutları izin sisteminden geçer).
     const slash = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(o.userMessage.content.trim());
     const invoked = slash && (await loadSkills(chat.root)).find(s => s.user && s.name === slash[1]);
-    if (invoked) {
-      const text = `The user invoked the /${invoked.name} skill. Follow its instructions:\n\n${await skillText(invoked, slash[2]?.trim() ?? '', toolCtx)}`;
-      transcript[transcript.length - 1] = { ...o.userMessage, attached: [text, o.userMessage.attached].filter(Boolean).join('\n\n') };
+    let text = invoked && `The user invoked the /${invoked.name} skill. Follow its instructions:\n\n${await skillText(invoked, slash[2]?.trim() ?? '', toolCtx)}`;
+    // MCP prompt'u: /mcp__sunucu__prompt argümanlar → sunucudan alınan mesaj.
+    if (!text && slash?.[1].startsWith('mcp__')) {
+      try {
+        const prompt = await mcpPrompt(slash[1], slash[2] ?? '', signal);
+        if (prompt !== undefined) text = `The user invoked the /${slash[1]} prompt from an MCP server:\n\n${prompt}`;
+      } catch (e) {
+        if (signal.aborted) return [...o.transcript];
+        emit({ type: 'error', message: `MCP prompt'u alınamadı: ${o.describeError(e)}` });
+        return [...o.transcript];
+      }
     }
+    if (text) transcript[transcript.length - 1] = { ...o.userMessage, attached: [text, o.userMessage.attached].filter(Boolean).join('\n\n') };
     if (o.goal) {
       const u = transcript[transcript.length - 1];
       transcript[transcript.length - 1] = { ...u, attached: [u.attached, goalNote(o.goal)].filter(Boolean).join('\n\n') };

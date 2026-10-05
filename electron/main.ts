@@ -10,7 +10,7 @@ import { chat as llmChat, ollama, roleModel, type LlmConfig } from './agent/llm.
 import { cleanCompletion, COMMIT_SYSTEM, commitPrompt, COMPLETE_SYSTEM, cleanNextEdit, EDIT_SYSTEM, editPrompt, FIM_STOP, fimPrompt, NEXT_EDIT_SYSTEM, nextEditPrompt, stripFence, type InlineEditRequest, type NextEditRequest } from './agent/assist.ts'
 import { compactNow, pastChatText, reviewText, runAgent, sideQuestion } from './agent/loop.ts'
 import { fold, searchChat } from '../src/text.ts'
-import { closeMcp, syncMcp } from './agent/mcp.ts'
+import { closeMcp, mcpMentions, mcpPrompts, mcpResources, syncMcp } from './agent/mcp.ts'
 import { editPermission, loadHooks, settingsPath as claudeSettings, type Hook, type SettingsScope } from './agent/hooks.ts'
 import { parseRules, type Rule } from './agent/rules.ts'
 import { appendNote, memoryDir, noteFile, type NoteTarget } from './agent/memory.ts'
@@ -378,6 +378,8 @@ async function expandAttachments(msg: Message, chat: ChatState): Promise<Message
       past.push(`<past_chat title="${String(s.title ?? c.title).replace(/"/g, "'")}" updated="${s.updatedAt}">\n${pastChatText(s.messages ?? [], chatChars)}\n</past_chat>`)
     } catch { /* silinmiş sohbet: atla */ }
   }
+  const resources = await mcpMentions(msg.content)
+  if (resources.length) out.push(`The user referenced these MCP resources:\n${resources.join('\n')}`)
   if (past.length) out.push(`The user referenced these earlier chats for context (they are not part of this conversation):\n${past.join('\n')}`)
   const review = /^\/review(?:\s+([\s\S]*))?$/.exec(msg.content.trim())
   if (review) {
@@ -512,8 +514,15 @@ ipcMain.handle('git-commit-message', async (_e, root: string) => {
   }
 })
 
-ipcMain.handle('list-skills', async (_e, root: string | null) =>
-  (await loadSkills(root)).filter(s => s.user).map(({ name, description, hint }) => ({ name, description, hint })))
+/** Menüler açılırken MCP sunucuları bağlanır; yavaş olan (ilk npx indirmesi) menüyü en çok 2 sn bekletir, sonraki açılışta gelir. */
+const mcpWarm = (root: string | null) => Promise.race([mcpSync(root).catch(() => {}), new Promise(r => setTimeout(r, 2000))])
+
+ipcMain.handle('list-skills', async (_e, root: string | null) => {
+  const [skills] = await Promise.all([loadSkills(root), mcpWarm(root)])
+  return [...skills.filter(s => s.user).map(({ name, description, hint }) => ({ name, description, hint })), ...mcpPrompts()]
+})
+
+ipcMain.handle('mcp-resources', async (_e, root: string | null) => { await mcpWarm(root); return mcpResources() })
 
 /** Reddedilen proje hook yapılandırmaları: bu oturumda tekrar sorulmaz. */
 const hooksDenied = new Set<string>()
@@ -622,13 +631,13 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
   })
   const chat = await getChat(chatId, root)
   try {
-    const user = await expandAttachments(userMessage, chat)
     emit({ type: 'status', text: 'MCP sunucuları hazırlanıyor…' })
     const problems = (await mcpSync(project)).filter(st => st.state === 'pending' || st.state === 'failed')
       .map(st => st.state === 'pending' ? `${st.name}: proje MCP sunucusu onay bekliyor (Ayarlar → MCP)` : `${st.name}: MCP sunucusu bağlanamadı (${st.error?.split('\n')[0]})`)
       .filter(p => !mcpReported.has(p))
     problems.forEach(p => mcpReported.add(p))
     if (problems.length) emit({ type: 'info', message: problems.join('\n') })
+    const user = await expandAttachments(userMessage, chat) // @sunucu:uri anmaları bağlı MCP sunucularından okunur
     emit({ type: 'status', text: 'Model hazırlanıyor…' })
     const { llm, ctx } = await resolveLlm(text => emit({ type: 'status', text }))
     const { hooks, rules } = await approvedSettings(project, ask, emit)

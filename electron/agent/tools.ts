@@ -939,18 +939,22 @@ function browserDef(def: ToolDef, vision: boolean): ToolDef {
   return { ...def, parameters: p, description: def.description.replace('{screenshot}', vision ? '- screenshot: image of the visible page (layout, colors, visual bugs)\n' : '') };
 }
 
-/** MCP aracı: her çağrı onaylanır ("oturum boyunca" izni araç bazında). */
+/** MCP aracı: her çağrı onaylanır ("oturum boyunca" izni araç bazında); kaynak okuma araçları sormaz. */
 async function runMcp(call: ToolCall, ctx: ToolContext): Promise<ToolResult> {
   const t = mcpTool(call.name);
   if (!t) return err(`MCP server for "${call.name}" is not connected.`);
-  const d = await ctx.permit({
-    kind: 'mcp', key: call.name,
-    request: { tool: call.name, title: `MCP: ${t.server} → ${t.tool}`, command: JSON.stringify(call.args, null, 2) },
-  });
-  if (!d.allow) return denied(d);
+  if (t.ask) {
+    const d = await ctx.permit({
+      kind: 'mcp', key: call.name,
+      request: { tool: call.name, title: `MCP: ${t.server} → ${t.tool}`, command: JSON.stringify(call.args, null, 2) },
+    });
+    if (!d.allow) return denied(d);
+  }
   const r = await t.run(call.args, ctx.signal, ctx.timeoutSec);
+  const vision = !!ctx.browser?.vision && r.images.length > 0;
+  const text = r.images.length && !vision ? `${r.text}\n[the images were not sent: vision is off for this model]` : r.text;
   const first = r.text.trim().split('\n')[0].slice(0, 80);
-  return { content: clipMiddle(r.text, ctx.resultCap), meta: { isError: r.isError || undefined, summary: first } };
+  return { content: clipMiddle(text, ctx.resultCap), images: vision ? r.images : undefined, meta: { isError: r.isError || undefined, summary: first } };
 }
 
 /** Çağrı çalıştırılamıyorsa sebebi: bilinmeyen araç, bozuk JSON ya da eksik zorunlu parametre. */

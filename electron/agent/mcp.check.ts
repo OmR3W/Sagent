@@ -3,13 +3,24 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { closeMcp, mcpTool, mcpToolDefs, syncMcp } from './mcp.ts';
+import { closeMcp, mcpInstructions, mcpMentions, mcpPrompt, mcpPrompts, mcpResources, mcpTool, mcpToolDefs, syncMcp } from './mcp.ts';
 
 const SERVER = `
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-const s = new McpServer({ name: 'test', version: '1.0.0' });
+const s = new McpServer({ name: 'test', version: '1.0.0' }, { instructions: 'Önce kaynakları oku.' });
+s.registerResource('readme', 'docs://readme', { title: 'Beni oku', description: 'Doküman', mimeType: 'text/plain' }, async uri => ({ contents: [{ uri: uri.href, text: 'BENİ OKU İÇERİK' }] }));
+s.registerResource('logo', 'docs://logo.png', { mimeType: 'image/png' }, async uri => ({ contents: [{ uri: uri.href, mimeType: 'image/png', blob: 'iVBORw0KGgo=' }] }));
+s.registerResource('page', new ResourceTemplate('docs://page/{n}', { list: undefined }), { description: 'Sayfa' }, async (uri, { n }) => ({ contents: [{ uri: uri.href, text: 'sayfa ' + n }] }));
+s.registerPrompt('review', { description: 'İnceleme', argsSchema: { file: z.string(), focus: z.string().optional() } },
+  ({ file, focus }) => ({ messages: [{ role: 'user', content: { type: 'text', text: 'İncele ' + file + ' odak=' + (focus ?? '-') } }] }));
+s.registerTool('pic', { description: 'Pic', inputSchema: {} }, async () => ({ content: [{ type: 'text', text: 'resim:' }, { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' }] }));
+s.registerTool('grow', { description: 'Grow', inputSchema: {} }, async () => {
+  s.registerTool('yeni', { description: 'Yeni', inputSchema: {} }, async () => ({ content: [{ type: 'text', text: 'yeni' }] }));
+  s.registerPrompt('ikinci', { description: 'İkinci' }, () => ({ messages: [{ role: 'user', content: { type: 'text', text: 'iki' } }] }));
+  return { content: [{ type: 'text', text: 'büyüdü' }] };
+});
 s.registerTool('echo', { description: 'Echo', inputSchema: { text: z.string() }, annotations: { readOnlyHint: true } },
   async ({ text }) => ({ content: [{ type: 'text', text: process.env.GREETING + ' ' + text }] }));
 s.registerTool('write', { description: 'Write', inputSchema: {} }, async () => ({ content: [], isError: true }));
@@ -41,15 +52,58 @@ try {
   approved.add(st.broken.approvalKey!);
   st = byName(await syncMcp(dir, userFile, k => approved.has(k)));
   assert.equal(st.echo.state, 'connected', st.echo.error);
-  assert.deepEqual(st.echo.tools, ['echo', 'write']);
+  assert.deepEqual(st.echo.tools, ['pic', 'grow', 'echo', 'write']);
   assert.equal(st.broken.state, 'failed');
   assert.match(st.broken.error ?? '', /ENOENT|not found|not recognized|bulunamad/i);
 
-  assert.deepEqual(mcpToolDefs('default').map(t => t.name), ['mcp__echo__echo', 'mcp__echo__write']);
-  assert.deepEqual(mcpToolDefs('plan').map(t => t.name), ['mcp__echo__echo'], 'plan modunda sadece salt-okunur');
-  assert.equal((mcpToolDefs('default')[0].parameters as any).$schema, undefined);
+  assert.deepEqual(mcpToolDefs('default').map(t => t.name), ['mcp__echo__pic', 'mcp__echo__grow', 'mcp__echo__echo', 'mcp__echo__write', 'list_mcp_resources', 'read_mcp_resource']);
+  assert.deepEqual(mcpToolDefs('plan').map(t => t.name), ['mcp__echo__echo', 'list_mcp_resources', 'read_mcp_resource'], 'plan modunda sadece salt-okunur');
+  assert.equal((mcpToolDefs('default')[2].parameters as any).$schema, undefined);
   const r = await mcpTool('mcp__echo__echo')!.run({ text: 'hi' }, new AbortController().signal, 10);
-  assert.deepEqual(r, { text: 'merhaba hi', isError: false }, '${VAR:-varsayılan} açılır');
+  assert.deepEqual(r, { text: 'merhaba hi', isError: false, images: [] }, '${VAR:-varsayılan} açılır');
+  const sig = new AbortController().signal;
+
+  // görsel içerik ayrı döner
+  const pic = await mcpTool('mcp__echo__pic')!.run({}, sig, 10);
+  assert.deepEqual(pic, { text: 'resim:\n[image 1]', isError: false, images: ['data:image/png;base64,iVBORw0KGgo='] });
+
+  // kaynaklar
+  assert.equal(mcpTool('list_mcp_resources')!.ask, false, 'kaynak araçları izin sormaz');
+  const list = (await mcpTool('list_mcp_resources')!.run({}, sig, 10)).text;
+  assert.match(list, /^echo: docs:\/\/readme — Beni oku \(text\/plain\): Doküman$/m);
+  assert.match(list, /^echo: docs:\/\/page\/\{n\} \(template\) — page: Sayfa$/m);
+  assert.equal((await mcpTool('list_mcp_resources')!.run({ server: 'yok' }, sig, 10)).isError, true);
+  assert.equal((await mcpTool('read_mcp_resource')!.run({ server: 'echo', uri: 'docs://readme' }, sig, 10)).text, 'BENİ OKU İÇERİK');
+  assert.equal((await mcpTool('read_mcp_resource')!.run({ server: 'echo', uri: 'docs://page/7' }, sig, 10)).text, 'sayfa 7', 'şablon URI okunur');
+  const logo = await mcpTool('read_mcp_resource')!.run({ server: 'echo', uri: 'docs://logo.png' }, sig, 10);
+  assert.deepEqual([logo.text, logo.images.length], ['[image 1: docs://logo.png]', 1]);
+  await assert.rejects(mcpTool('read_mcp_resource')!.run({ server: 'yok', uri: 'x' }, sig, 10), /not connected/);
+  assert.deepEqual(mcpResources().map(x => `${x.server}:${x.uri}:${x.name}`), ['echo:docs://readme:Beni oku', 'echo:docs://logo.png:logo']);
+
+  // @sunucu:uri anmaları: noktalama atılır, tekrar okunmaz, bilinmeyen sunucu/e-posta dokunulmaz, hata bloğa yazılır
+  const blocks = await mcpMentions('bak @echo:docs://readme. sonra @echo:docs://readme ve @echo:docs://page/3, a@echo:docs://readme @diger:x://y @echo:docs://logo.png @echo:docs://yok');
+  assert.equal(blocks.length, 4, blocks.join('\n'));
+  assert.equal(blocks[0], '<mcp_resource server="echo" uri="docs://readme">\nBENİ OKU İÇERİK\n</mcp_resource>');
+  assert.match(blocks[1], /uri="docs:\/\/page\/3">\nsayfa 3\n/);
+  assert.match(blocks[2], /\[binary resource docs:\/\/logo\.png \(image\/png\), 8 bytes, omitted\]/, 'anmada görsel gitmez');
+  assert.match(blocks[3], /uri="docs:\/\/yok" error="/);
+  assert.deepEqual(await mcpMentions('kaynak yok'), []);
+
+  // prompt'lar
+  assert.deepEqual(mcpPrompts(), [{ name: 'mcp__echo__review', description: 'İnceleme', hint: '<file> [focus]' }]);
+  assert.equal(await mcpPrompt('mcp__echo__review', 'src/a.ts güvenlik ve hız'), 'İncele src/a.ts odak=güvenlik ve hız', 'fazla kelimeler son argümana');
+  assert.equal(await mcpPrompt('mcp__echo__review', 'b.ts'), 'İncele b.ts odak=-');
+  await assert.rejects(mcpPrompt('mcp__echo__review', ''), /eksik argüman: file/);
+  assert.equal(await mcpPrompt('mcp__echo__yok', ''), undefined);
+
+  assert.match(mcpInstructions(), /^# MCP Server Instructions\n[\s\S]*## echo\nÖnce kaynakları oku\.$/);
+
+  // list_changed: sunucu çalışırken araç/prompt eklerse listeler yenilenir
+  await mcpTool('mcp__echo__grow')!.run({}, sig, 10);
+  for (let i = 0; i < 40 && !mcpTool('mcp__echo__yeni'); i++) await new Promise(r => setTimeout(r, 100));
+  assert.equal((await mcpTool('mcp__echo__yeni')?.run({}, sig, 10))?.text, 'yeni', 'yeni araç geldi');
+  for (let i = 0; i < 40 && mcpPrompts().length < 2; i++) await new Promise(r => setTimeout(r, 100));
+  assert.deepEqual(mcpPrompts().map(p => p.name), ['mcp__echo__review', 'mcp__echo__ikinci']);
   assert.equal((await mcpTool('mcp__echo__write')!.run({}, new AbortController().signal, 10)).isError, true);
 
   project.mcpServers.echo.args.push('--');

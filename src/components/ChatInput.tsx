@@ -41,7 +41,9 @@ interface ChatInputProps {
   onTimeline: () => void;
 }
 
-type AtItem = { file: string } | { chat: SessionSummary };
+interface McpResourceRef { server: string; uri: string; name: string; description?: string }
+type AtItem = { file: string } | { chat: SessionSummary } | { resource: McpResourceRef };
+const atKey = (it: AtItem) => ('chat' in it ? it.chat.id : 'resource' in it ? `${it.resource.server}:${it.resource.uri}` : it.file);
 
 interface Command { name: string; description: string; hint?: string }
 const BUILTIN: Command[] = [
@@ -69,6 +71,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   sessions, contextChats, onToggleContextChat, onTimeline,
 }) => {
   const [projectFiles, setProjectFiles] = useState<string[]>([]);
+  const [mcpResources, setMcpResources] = useState<McpResourceRef[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -105,13 +108,14 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     e.target.value = '';
   };
 
-  // @ menüsü: önce dosyalar, sonra başlığı eşleşen geçmiş sohbetler (sorgu boşken en yeni 3'ü).
+  // @ menüsü: önce dosyalar, sonra MCP kaynakları (@sunucu:uri) ve başlığı eşleşen geçmiş sohbetler (sorgu boşken en yeni 3'ü).
   const atItems = useMemo<AtItem[]>(() => {
     if (atQuery === null) return [];
     const q = fold(atQuery);
     const chats = sessions.filter(s => fold(s.title).includes(q)).slice(0, q ? 4 : 3);
-    return [...rankFiles(projectFiles, atQuery, 8).map(file => ({ file })), ...chats.map(chat => ({ chat }))];
-  }, [atQuery, projectFiles, sessions]);
+    const resources = mcpResources.filter(r => fold(`${r.server}:${r.uri} ${r.name}`).includes(q)).slice(0, q ? 6 : 3);
+    return [...rankFiles(projectFiles, atQuery, 8).map(file => ({ file })), ...resources.map(resource => ({ resource })), ...chats.map(chat => ({ chat }))];
+  }, [atQuery, projectFiles, mcpResources, sessions]);
 
   const slashMatches = useMemo(() => {
     if (slashQuery === null) return [];
@@ -143,7 +147,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     const atIdx = uptoCursor.lastIndexOf('@');
     const between = uptoCursor.slice(atIdx + 1);
     if (atIdx === -1 || /\s/.test(between)) { closeAtMenu(); return; }
-    if (atQuery === null && root) window.sagentAPI.listFiles(root).then(setProjectFiles);
+    if (atQuery === null) {
+      if (root) window.sagentAPI.listFiles(root).then(setProjectFiles);
+      window.sagentAPI.mcpResources(root).then(setMcpResources);
+    }
     setAtQuery(between);
     setAtStartIndex(atIdx);
     setSelectedIndex(0);
@@ -151,14 +158,16 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
   const pickAt = (item: AtItem) => {
     if (atStartIndex === -1) return;
+    const cursor = textareaRef.current?.selectionStart ?? input.length;
+    // MCP kaynağı metinde kalır (Claude Code gibi); gönderilince okunup mesaja eklenir.
+    const mention = 'resource' in item ? `@${item.resource.server}:${item.resource.uri} ` : '';
     if ('chat' in item) {
       if (!contextChats.some(c => c.id === item.chat.id)) onToggleContextChat({ id: item.chat.id, title: item.chat.title });
-    } else if (root) {
+    } else if ('file' in item && root) {
       const fullPath = joinPath(root, item.file);
       if (!contextFiles.some(f => samePath(f, fullPath))) onToggleContextFile(fullPath);
     }
-    const cursor = textareaRef.current?.selectionStart ?? input.length;
-    const before = input.slice(0, atStartIndex);
+    const before = input.slice(0, atStartIndex) + mention;
     onInputChange(before + input.slice(cursor));
     closeAtMenu();
     requestAnimationFrame(() => {
@@ -251,7 +260,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           <div className="chat-mention-menu">
             {atItems.map((it, i) => (
               <div
-                key={'chat' in it ? it.chat.id : it.file}
+                key={atKey(it)}
                 className={`chat-mention-item ${i === selectedIndex ? 'chat-mention-item--active' : ''}`}
                 ref={i === selectedIndex ? el => el?.scrollIntoView({ block: 'nearest' }) : undefined}
                 onMouseDown={e => { e.preventDefault(); pickAt(it); }}
@@ -259,6 +268,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               >
                 {'chat' in it
                   ? <>💬 {it.chat.title} <span className="chat-mention-dir">geçmiş sohbet · {new Date(it.chat.updatedAt).toLocaleDateString()}</span></>
+                  : 'resource' in it ? <>🔗 {it.resource.name} <span className="chat-mention-dir" title={it.resource.description}>{it.resource.server}:{it.resource.uri}</span></>
                   : <>{baseName(it.file)} <span className="chat-mention-dir">{dirName(it.file)}</span></>}
               </div>
             ))}
