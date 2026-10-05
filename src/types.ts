@@ -73,6 +73,22 @@ export interface McpServerStatus {
   approvalKey?: string;
 }
 
+export interface PluginInfo {
+  /** ad@pazar */
+  id: string;
+  name: string;
+  marketplace: string;
+  version: string;
+  description: string;
+  enabled: boolean;
+  summary: { skills: number; commands: number; agents: number; hooks: number; mcp: number; lsp: number } | null;
+}
+export interface PluginsState {
+  marketplaces: { name: string; source: string; error?: string; plugins: { name: string; description: string; category?: string; installed: boolean }[] }[];
+  installed: PluginInfo[];
+}
+export type PluginOp = 'add-marketplace' | 'update-marketplace' | 'remove-marketplace' | 'install' | 'uninstall' | 'enable' | 'disable';
+
 export type ReasoningMode = 'off' | 'low' | 'medium' | 'high';
 
 export const DEFAULT_SETTINGS: SagentSettings = {

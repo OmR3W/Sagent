@@ -34,8 +34,8 @@ interface Options {
   deleteSession: (id: string) => void;
   /** Gönderim anındaki editör bağlamı (açık dosya / seçim). */
   getIdeContext: () => IdeContext | null;
-  /** /permissions: Ayarlar'ı izin kuralları bölümünde açar. */
-  openPermissions: () => void;
+  /** /permissions, /plugin: Ayarlar'ı o bölümde (öğe id'si) açar. */
+  openSettings: (section: string) => void;
 }
 
 const EMPTY = { text: '', reasoning: '' };
@@ -65,7 +65,7 @@ interface View {
 const blank = (messages: Message[] = [], worktree?: Worktree): View =>
   ({ messages, running: false, streaming: EMPTY, status: '', asks: [], notice: null, usage: null, queued: [], worktree, btw: null });
 
-export function useChat({ currentPath, contextFiles, clearContextFiles, mode, onModeChange, saveSession, deleteSession, getIdeContext, openPermissions }: Options) {
+export function useChat({ currentPath, contextFiles, clearContextFiles, mode, onModeChange, saveSession, deleteSession, getIdeContext, openSettings }: Options) {
   const [input, setInput] = useState('');
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const [element, setElement] = useState<PickedElement | null>(null);
@@ -213,7 +213,8 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
   const send = async () => {
     const text = input.trim();
     if (!text && !attachedImage) return;
-    if (text === '/permissions') { setInput(''); openPermissions(); return; }
+    if (text === '/permissions') { setInput(''); openSettings('settings-permissions'); return; }
+    if (text === '/plugin' || text === '/plugins') { setInput(''); openSettings('settings-plugins'); return; }
     if (text === '/btw' || text.startsWith('/btw ')) { setInput(''); askBtw(text.slice(4).trim()); return; }
     const id = chatIdRef.current, v = get(id);
     if (v.running && /^\/[\w:-]+(\s|$)/.test(text)) { setNotice({ kind: 'info', text: 'Komutlar ajan çalışırken kullanılamaz; bitmesini bekle ya da durdur.' }); return; }

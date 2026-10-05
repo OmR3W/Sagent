@@ -5,7 +5,7 @@ import fsSync from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import crypto from 'node:crypto'
 import { LMStudioClient } from '@lmstudio/sdk'
-import { DEFAULT_SETTINGS, type AgentEvent, type Goal, type McpServerStatus, type Message, type PermissionDecision, type PermissionMode, type PermissionRequest, type SagentSettings } from '../src/types.ts'
+import { DEFAULT_SETTINGS, type AgentEvent, type Goal, type McpServerStatus, type Message, type PermissionDecision, type PermissionMode, type PermissionRequest, type PluginOp, type PluginsState, type SagentSettings } from '../src/types.ts'
 import { chat as llmChat, ollama, roleModel, type LlmConfig } from './agent/llm.ts'
 import { cleanCompletion, COMMIT_SYSTEM, commitPrompt, COMPLETE_SYSTEM, cleanNextEdit, EDIT_SYSTEM, editPrompt, FIM_STOP, fimPrompt, NEXT_EDIT_SYSTEM, nextEditPrompt, stripFence, type InlineEditRequest, type NextEditRequest } from './agent/assist.ts'
 import { compactNow, pastChatText, reviewText, runAgent, sideQuestion } from './agent/loop.ts'
@@ -17,6 +17,7 @@ import { appendNote, memoryDir, noteFile, type NoteTarget } from './agent/memory
 import { browserAccess, cancelPick, pickElement, setupBrowser } from './browser.ts'
 import { closeLsp, closeLspDocs, lspAccess, lspRequest, lspServers, lspStatus, lspSync, setApplyEditListener, setDiagnosticsListener } from './agent/lsp.ts'
 import { loadSkills } from './agent/skills.ts'
+import { addMarketplace, enabledPlugins, installedPlugins, installPlugin, listMarketplaces, pluginLspServers, pluginSummary, removeMarketplace, setPluginEnabled, uninstallPlugin, updateMarketplace } from './agent/plugins.ts'
 import { checkpointFiles, decode, encode, isBinary, isInside, killAllBackground, loadCheckpoints, newChat, resolveShell, rewind, saveCheckpoints, toPosix, type ChatState } from './agent/tools.ts'
 import { git, reviewDiff } from './git.ts'
 import { killTerminals, registerIde } from './ide.ts'
@@ -648,7 +649,7 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
       rules,
       allowRule: rule => editRule(project, 'local', 'allow', rule, true),
       sessionId: chatId,
-      lsp: settings.lsp === false ? undefined : lspAccess(root, lspServers(settings.lspServers).servers, (settings.lspWaitSec || 10) * 1000),
+      lsp: settings.lsp === false ? undefined : lspAccess(root, (await lspConfig(project)).servers, (settings.lspWaitSec || 10) * 1000),
       drain: () => queue.splice(0),
       compact: settings.promptProfile === 'compact',
       roleLlm: (role, model) => roleLlm(role, text => emit({ type: 'status', text }), model),
@@ -783,6 +784,44 @@ ipcMain.handle('mcp-reconnect', (_e, root: string | null, name: string) => {
   return mcpSync(root)
 })
 
+// ---------- Plugin'ler (Claude Code ile ortak depo: ~/.claude/plugins) ----------
+
+ipcMain.handle('plugins-state', async (_e, root: string | null): Promise<PluginsState> => {
+  const [markets, installed] = await Promise.all([listMarketplaces(), installedPlugins(root)])
+  const src = (s: any) => (typeof s !== 'object' || !s ? '' : s.source === 'github' ? s.repo : s.url ?? s.path ?? '')
+  return {
+    marketplaces: markets.map(m => ({
+      name: m.name, source: String(src(m.source)), error: m.error,
+      plugins: m.plugins.map(p => ({ name: p.name, description: String(p.description ?? ''), category: typeof p.category === 'string' ? p.category : undefined, installed: installed.some(i => i.id === `${p.name}@${m.name}`) })),
+    })),
+    installed: await Promise.all(installed.map(async p => ({
+      id: p.id, name: p.name, marketplace: p.marketplace, version: p.version, description: p.description, enabled: p.enabled,
+      summary: await pluginSummary(p).catch(() => null),
+    }))),
+  }
+})
+
+ipcMain.handle('plugin-op', async (_e, root: string | null, op: PluginOp, arg: string) => {
+  try {
+    if (op === 'add-marketplace') await addMarketplace(arg)
+    else if (op === 'update-marketplace') await updateMarketplace(arg)
+    else if (op === 'remove-marketplace') await removeMarketplace(arg)
+    else if (op === 'install') await installPlugin(arg)
+    else if (op === 'uninstall') await uninstallPlugin(arg)
+    else if (op === 'enable' || op === 'disable') await setPluginEnabled(arg, op === 'enable')
+    else throw new Error(`Bilinmeyen işlem: ${op}`)
+  } catch (err) {
+    return { error: (err as Error).message }
+  }
+  if (!op.endsWith('marketplace')) { // plugin'in MCP/LSP sunucuları gelsin ya da kapansın
+    pluginLsp = null
+    closeLsp()
+    mcpReported.clear()
+    mcpSync(root).catch(() => {})
+  }
+  return {}
+})
+
 // ---------- Bağlantı, ayarlar, modeller ----------
 
 type ModelList = { data?: { id: string }[] }
@@ -896,12 +935,21 @@ const toRenderer = (channel: string, ...args: unknown[]) => { if (mainWindow && 
 setDiagnosticsListener((file, diags) => toRenderer('lsp-diagnostics', file, diags))
 setApplyEditListener(edit => toRenderer('lsp-apply-edit', edit))
 ipcMain.on('lsp-reset', () => closeLspDocs())
+/** Etkin plugin'lerin LSP sunucuları; proje ya da plugin değişince yeniden okunur. */
+let pluginLsp: { root: string | null; servers: Promise<Record<string, unknown>> } | null = null
+function lspConfig(root: string | null) {
+  if (!pluginLsp || pluginLsp.root !== root) {
+    const servers = enabledPlugins(root).then(ps => Promise.all(ps.map(p => pluginLspServers(p).catch(() => ({}))))).then(l => Object.assign({}, ...l), () => ({}))
+    pluginLsp = { root, servers }
+  }
+  return pluginLsp.servers.then(extra => lspServers(settings.lspServers, extra))
+}
 ipcMain.on('lsp-sync', (_e, root: string | null, file: string, text: string | null) => {
-  if (root && settings.lsp !== false) lspSync(root, file, text, lspServers(settings.lspServers).servers).catch(() => {})
+  if (root && settings.lsp !== false) lspConfig(root).then(c => lspSync(root, file, text, c.servers)).catch(() => {})
 })
-ipcMain.handle('lsp-status', () => lspStatus(lspServers(settings.lspServers)))
-ipcMain.handle('lsp-request', (_e, root: string | null, file: string, method: string, params: unknown, text: string | null) =>
-  root && settings.lsp !== false ? lspRequest(root, file, method, params, text, lspServers(settings.lspServers).servers) : null)
+ipcMain.handle('lsp-status', async () => lspStatus(await lspConfig(pluginLsp?.root ?? null)))
+ipcMain.handle('lsp-request', async (_e, root: string | null, file: string, method: string, params: unknown, text: string | null) =>
+  root && settings.lsp !== false ? lspRequest(root, file, method, params, text, (await lspConfig(root)).servers) : null)
 
 // ---------- Oturumlar ----------
 

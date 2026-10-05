@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import type { PermissionMode, SagentSettings } from '../types';
 import { MODES } from '../hooks/useChat';
 import { McpSettings } from './McpSettings';
+import { PluginSettings } from './PluginSettings';
 import { PermissionSettings } from './PermissionSettings';
 
 interface SettingsModalProps {
@@ -497,6 +498,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
 
         <h4 className="settings-section-title">MCP sunucuları</h4>
         <McpSettings root={root} />
+
+        <h4 className="settings-section-title" id="settings-plugins">Plugin'ler</h4>
+        <PluginSettings root={root} />
 
         <div className="settings-footer">
           <button onClick={onClose} className="settings-save-btn">Kapat</button>

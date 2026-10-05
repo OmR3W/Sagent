@@ -108,7 +108,7 @@ function App() {
     saveSession,
     deleteSession,
     getIdeContext: () => (ide ? editorRef.current?.context() ?? null : null),
-    openPermissions: () => { setSettingsSection('settings-permissions'); setShowSettings(true); },
+    openSettings: section => { setSettingsSection(section); setShowSettings(true); },
   });
 
   useEffect(() => {

@@ -72,6 +72,8 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   mcpSetConfig: (text) => ipcRenderer.invoke('mcp-set-config', text),
   mcpApprove: (root, key) => ipcRenderer.invoke('mcp-approve', root, key),
   mcpReconnect: (root, name) => ipcRenderer.invoke('mcp-reconnect', root, name),
+  pluginsState: (root) => ipcRenderer.invoke('plugins-state', root),
+  pluginOp: (root, op, arg) => ipcRenderer.invoke('plugin-op', root, op, arg),
   getLocalModels: () => ipcRenderer.invoke('get-local-models'),
   getModelMaxContext: (modelKey) => ipcRenderer.invoke('get-model-max-context', modelKey),
   checkConnection: () => ipcRenderer.invoke('check-connection'),

@@ -53,13 +53,21 @@ export interface Diag {
   code?: string | number;
 }
 
-/** Varsayılanların üzerine kullanıcı yapılandırması: aynı ad ezer, "disabled": true kapatır. */
-export function lspServers(custom = ''): { servers: Record<string, LspServerConfig>; error?: string } {
-  if (!custom.trim()) return { servers: DEFAULT_SERVERS };
+/**
+ * Varsayılanlar + plugin sunucuları (varsayılanla aynı komutu çalıştıranlar tekrar eklenmez) + kullanıcı yapılandırması:
+ * aynı ad ezer, "disabled": true kapatır.
+ */
+export function lspServers(custom = '', plugins: Record<string, any> = {}): { servers: Record<string, LspServerConfig>; error?: string } {
+  const base = { ...DEFAULT_SERVERS };
+  for (const [name, c] of Object.entries(plugins)) {
+    if (typeof c?.command !== 'string' || !c.extensionToLanguage || typeof c.extensionToLanguage !== 'object') continue;
+    if (!Object.values(base).some(d => d.command === c.command)) base[name] = c;
+  }
+  if (!custom.trim()) return { servers: base };
   try {
     const j = JSON.parse(custom);
     if (!j || typeof j !== 'object' || Array.isArray(j)) throw new Error('{ "ad": { "command": …, "extensionToLanguage": { ".uzantı": "dil" } } } biçiminde bir nesne olmalı');
-    const servers = { ...DEFAULT_SERVERS };
+    const servers = { ...base };
     for (const [name, c] of Object.entries(j as Record<string, any>)) {
       if (c?.disabled === true) { delete servers[name]; continue; }
       if (typeof c?.command !== 'string' || !c.extensionToLanguage || typeof c.extensionToLanguage !== 'object') throw new Error(`${name}: "command" ve "extensionToLanguage" gerekli`);
@@ -67,7 +75,7 @@ export function lspServers(custom = ''): { servers: Record<string, LspServerConf
     }
     return { servers };
   } catch (e) {
-    return { servers: DEFAULT_SERVERS, error: `LSP yapılandırması okunamadı: ${(e as Error).message}` };
+    return { servers: base, error: `LSP yapılandırması okunamadı: ${(e as Error).message}` };
   }
 }
 

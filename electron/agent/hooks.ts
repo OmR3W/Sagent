@@ -1,5 +1,5 @@
 // Claude Code uyumlu hook'lar: ~/.claude/settings.json ile projedeki .claude/settings.json ve
-// .claude/settings.local.json içindeki "hooks". Girdi stdin'e JSON, çıkış kodu 2 = engelle, JSON çıktı desteklenir.
+// .claude/settings.local.json içindeki "hooks" + etkin plugin'lerin hooks/hooks.json'u (kullanıcı kapsamında). Girdi stdin'e JSON, çıkış kodu 2 = engelle, JSON çıktı desteklenir.
 // ponytail: sadece "command" türü ve aşağıdaki olaylar; prompt hook'ları, updatedInput, PreCompact/Notification/SessionEnd yok.
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -7,11 +7,16 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { findGitBash, killTree, spawnShell, type Shell } from './tools.ts';
 import { parseRules, type Rule } from './rules.ts';
+import { enabledPlugins, pluginEnv, pluginHookConfigs } from './plugins.ts';
 
 export type HookEvent = 'PreToolUse' | 'PostToolUse' | 'UserPromptSubmit' | 'Stop' | 'SubagentStop' | 'SessionStart';
 const EVENTS: HookEvent[] = ['PreToolUse', 'PostToolUse', 'UserPromptSubmit', 'Stop', 'SubagentStop', 'SessionStart'];
 
-export interface Hook { event: HookEvent; matcher: string; command: string; timeout: number; scope: 'user' | 'project' }
+export interface Hook {
+  event: HookEvent; matcher: string; command: string; timeout: number; scope: 'user' | 'project';
+  /** Plugin hook'u: CLAUDE_PLUGIN_ROOT/CLAUDE_PLUGIN_DATA. */
+  env?: Record<string, string>;
+}
 export interface HookSet {
   hooks: Hook[];
   /** Aynı dosyalardaki "permissions" kuralları. */
@@ -41,6 +46,18 @@ export async function loadHooks(root: string | null, home = os.homedir()): Promi
   if (root) files.push([settingsPath('project', root), 'project'], [settingsPath('local', root), 'project']);
   const hooks: Hook[] = [], rules: Rule[] = [], errors: string[] = [];
   let disabled = false;
+  const addGroups = (config: unknown, scope: Hook['scope'], env?: Record<string, string>) => {
+    for (const [event, groups] of Object.entries(config && typeof config === 'object' ? config : {})) {
+      if (!EVENTS.includes(event as HookEvent) || !Array.isArray(groups)) continue;
+      for (const g of groups) {
+        for (const h of Array.isArray(g?.hooks) ? g.hooks : []) {
+          if (h?.type !== 'command' || typeof h.command !== 'string' || !h.command.trim()) continue;
+          const timeout = Number(h.timeout) > 0 ? Number(h.timeout) : 60;
+          hooks.push({ event: event as HookEvent, matcher: typeof g.matcher === 'string' ? g.matcher : '', command: h.command, timeout, scope, ...(env ? { env } : {}) });
+        }
+      }
+    }
+  };
   for (const [file, scope] of files) {
     const text = await fs.readFile(file, 'utf8').catch(() => null);
     if (text === null) continue;
@@ -48,17 +65,10 @@ export async function loadHooks(root: string | null, home = os.homedir()): Promi
     try { j = JSON.parse(text); } catch (e) { errors.push(`${file}: ${(e as Error).message}`); continue; }
     if (j?.disableAllHooks === true) disabled = true;
     rules.push(...parseRules(j?.permissions, scope));
-    for (const [event, groups] of Object.entries(j?.hooks ?? {})) {
-      if (!EVENTS.includes(event as HookEvent) || !Array.isArray(groups)) continue;
-      for (const g of groups) {
-        for (const h of Array.isArray(g?.hooks) ? g.hooks : []) {
-          if (h?.type !== 'command' || typeof h.command !== 'string' || !h.command.trim()) continue;
-          const timeout = Number(h.timeout) > 0 ? Number(h.timeout) : 60;
-          hooks.push({ event: event as HookEvent, matcher: typeof g.matcher === 'string' ? g.matcher : '', command: h.command, timeout, scope });
-        }
-      }
-    }
+    addGroups(j?.hooks, scope);
   }
+  // Plugin'i kullanıcı kurdu: hook'ları kullanıcınınkiler gibi onaysız.
+  for (const p of await enabledPlugins(root, home)) for (const c of await pluginHookConfigs(p)) addGroups(c, 'user', pluginEnv(p));
   if (disabled) hooks.length = 0;
   const project = hooks.filter(h => h.scope === 'project');
   // Proje allow kuralları da onaya tabi: klonlanan bir depo kendine komut izni veremesin. deny/ask sadece kısıtlar.
@@ -130,7 +140,7 @@ export function interpret(event: HookEvent, code: number | null, stdout: string,
 const hookShell = (): Shell => (process.platform !== 'win32' || findGitBash() ? 'bash' : 'powershell');
 
 async function exec(h: Hook, input: string, root: string, signal: AbortSignal): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  const proc = spawnShell(h.command, root, hookShell(), 'pipe', { CLAUDE_PROJECT_DIR: root });
+  const proc = spawnShell(h.command, root, hookShell(), 'pipe', { CLAUDE_PROJECT_DIR: root, ...h.env });
   let stdout = '', stderr = '', timedOut = false;
   proc.stdout!.setEncoding('utf8').on('data', d => { if (stdout.length < 200_000) stdout += d; });
   proc.stderr!.setEncoding('utf8').on('data', d => { if (stderr.length < 200_000) stderr += d; });

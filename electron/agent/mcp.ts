@@ -10,6 +10,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import type { McpServerStatus, PermissionMode } from '../../src/types.ts';
 import type { ToolDef } from './llm.ts';
+import { enabledPlugins, pluginMcpServers } from './plugins.ts';
 
 export interface McpServerConfig {
   command?: string;
@@ -113,7 +114,7 @@ export function closeMcp(name?: string) {
 }
 
 /** Yapılandırmayı okur, değişen/silinen sunucuları kapatır, yenilerini bağlar ve durumları döndürür. */
-export async function syncMcp(root: string | null, userFile: string, isApproved: (key: string) => boolean): Promise<McpServerStatus[]> {
+export async function syncMcp(root: string | null, userFile: string, isApproved: (key: string) => boolean, home?: string): Promise<McpServerStatus[]> {
   const problems: McpServerStatus[] = [];
   const desired = new Map<string, { scope: Scope; config: McpServerConfig }>();
   const load = async (file: string, scope: Scope) => {
@@ -124,6 +125,10 @@ export async function syncMcp(root: string | null, userFile: string, isApproved:
     }
   };
   await load(userFile, 'user');
+  // Plugin sunucuları (plugin_<plugin>_<ad>): kullanıcı kurdu, onaysız.
+  for (const p of await enabledPlugins(root, home)) {
+    try { for (const [name, config] of Object.entries(await pluginMcpServers(p))) desired.set(name, { scope: 'user', config }); } catch { /* bozuk yapılandırma: plugin'in diğer parçaları çalışsın */ }
+  }
   if (root) await load(path.join(root, '.mcp.json'), 'project'); // aynı adda proje sunucusu kullanıcınınkini ezer
 
   const wanted = [...desired].map(([name, { scope, config }]) => {
