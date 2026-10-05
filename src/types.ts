@@ -75,6 +75,26 @@ export interface McpServerStatus {
   signedIn?: boolean;
 }
 
+export type ElicitValue = string | number | boolean | string[];
+
+/** MCP elicitation formunun bir alanı (düz şemadan; bkz. electron/agent/elicit.ts). */
+export interface ElicitField {
+  key: string;
+  title: string;
+  description?: string;
+  required: boolean;
+  kind: 'text' | 'number' | 'integer' | 'boolean' | 'select' | 'multi';
+  options?: { value: string; label: string }[];
+  format?: 'email' | 'uri' | 'date' | 'date-time';
+  /** Sayı aralığı, metin uzunluğu ya da seçim adedi. */
+  min?: number;
+  max?: number;
+  default?: ElicitValue;
+}
+
+/** MCP sunucusunun kullanıcıya sorusu: form ya da tarayıcıda açılacak adres. */
+export type McpElicit = { id: string; server: string; message: string } & ({ fields: ElicitField[] } | { url: string });
+
 export interface PluginInfo {
   /** ad@pazar */
   id: string;

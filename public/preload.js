@@ -57,9 +57,9 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   /** "#" notu → { label } | { error } */
   memoryNote: (root, target, text) => ipcRenderer.invoke('memory-note', root, target, text),
   browserPickCancel: () => ipcRenderer.send('browser-pick-cancel'),
-  /** pty-data / pty-exit / fs-changed / git-changed / lsp-diagnostics / lsp-apply-edit / debug-event / browser-show dinler; dinlemeyi bırakan fonksiyonu döndürür. */
+  /** pty-data / pty-exit / fs-changed / git-changed / lsp-diagnostics / lsp-apply-edit / debug-event / browser-show / mcp-elicit / mcp-elicit-done dinler; dinlemeyi bırakan fonksiyonu döndürür. */
   on: (channel, callback) => {
-    if (!['pty-data', 'pty-exit', 'fs-changed', 'git-changed', 'lsp-diagnostics', 'lsp-apply-edit', 'debug-event', 'browser-show'].includes(channel)) throw new Error(`Bilinmeyen kanal: ${channel}`);
+    if (!['pty-data', 'pty-exit', 'fs-changed', 'git-changed', 'lsp-diagnostics', 'lsp-apply-edit', 'debug-event', 'browser-show', 'mcp-elicit', 'mcp-elicit-done'].includes(channel)) throw new Error(`Bilinmeyen kanal: ${channel}`);
     const listener = (_event, ...args) => callback(...args);
     ipcRenderer.on(channel, listener);
     return () => ipcRenderer.removeListener(channel, listener);
@@ -76,6 +76,9 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   mcpLogin: (root, name) => ipcRenderer.invoke('mcp-login', root, name),
   mcpLoginCancel: () => ipcRenderer.invoke('mcp-login-cancel'),
   mcpLogout: (root, name) => ipcRenderer.invoke('mcp-logout', root, name),
+  mcpElicitPending: () => ipcRenderer.invoke('mcp-elicit-pending'),
+  /** action: accept | decline | cancel → { error? } (form geçersizse pencere açık kalır) */
+  mcpElicitReply: (id, action, values) => ipcRenderer.invoke('mcp-elicit-reply', id, action, values),
   pluginsState: (root) => ipcRenderer.invoke('plugins-state', root),
   pluginOp: (root, op, arg) => ipcRenderer.invoke('plugin-op', root, op, arg),
   getLocalModels: () => ipcRenderer.invoke('get-local-models'),

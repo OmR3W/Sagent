@@ -10,7 +10,9 @@ import { chat as llmChat, ollama, roleModel, type LlmConfig } from './agent/llm.
 import { cleanCompletion, COMMIT_SYSTEM, commitPrompt, COMPLETE_SYSTEM, cleanNextEdit, EDIT_SYSTEM, editPrompt, FIM_STOP, fimPrompt, NEXT_EDIT_SYSTEM, nextEditPrompt, stripFence, type InlineEditRequest, type NextEditRequest } from './agent/assist.ts'
 import { compactNow, pastChatText, reviewText, runAgent, sideQuestion } from './agent/loop.ts'
 import { fold, searchChat } from '../src/text.ts'
-import { closeMcp, loginMcp, logoutMcp, mcpMentions, mcpPrompts, mcpResources, syncMcp } from './agent/mcp.ts'
+import { closeMcp, type ElicitPrompt, loginMcp, logoutMcp, mcpMentions, mcpPrompts, mcpResources, setMcpElicitHandler, syncMcp } from './agent/mcp.ts'
+import { elicitContent } from './agent/elicit.ts'
+import type { ElicitResult } from '@modelcontextprotocol/sdk/types.js'
 import { setMcpAuthStore } from './agent/mcpAuth.ts'
 import { editPermission, loadHooks, settingsPath as claudeSettings, type Hook, type SettingsScope } from './agent/hooks.ts'
 import { parseRules, type Rule } from './agent/rules.ts'
@@ -820,6 +822,43 @@ ipcMain.handle('mcp-login-cancel', () => mcpLogin?.abort())
 ipcMain.handle('mcp-logout', async (_e, root: string | null, name: string) => {
   await logoutMcp(name)
   return mcpSync(root)
+})
+
+// MCP sunucusunun kullanıcıya sorusu (elicitation): renderer'da pencere açılır, yanıt burada şemaya göre doğrulanır.
+type ElicitReply = ElicitResult
+const elicits = new Map<string, { req: ElicitPrompt; done(r: ElicitReply): void }>()
+setMcpElicitHandler((req, signal) => new Promise(resolve => {
+  if (signal.aborted || !mainWindow) return resolve({ action: 'cancel' })
+  const id = crypto.randomUUID()
+  const onAbort = () => done({ action: 'cancel' })
+  const done = (r: ElicitReply) => {
+    elicits.delete(id)
+    signal.removeEventListener('abort', onAbort)
+    toRenderer('mcp-elicit-done', id)
+    resolve(r)
+  }
+  signal.addEventListener('abort', onAbort, { once: true })
+  elicits.set(id, { req, done })
+  toRenderer('mcp-elicit', { id, ...req })
+  if (Notification.isSupported() && !mainWindow.isFocused()) new Notification({ title: `${req.server} bir şey soruyor`, body: req.message.slice(0, 200) }).show()
+}))
+
+/** Renderer yeniden yüklenirse açık sorular kaybolmasın. */
+ipcMain.handle('mcp-elicit-pending', () => [...elicits].map(([id, q]) => ({ id, ...q.req })))
+
+ipcMain.handle('mcp-elicit-reply', (_e, id: string, action: ElicitReply['action'], raw?: Record<string, unknown>) => {
+  const q = elicits.get(id)
+  if (!q) return {}
+  if (action !== 'accept') q.done({ action })
+  else if ('url' in q.req) {
+    shell.openExternal(q.req.url) // http(s) olduğu mcp.ts'de denetlendi
+    q.done({ action: 'accept' })
+  } else {
+    const r = elicitContent(q.req.fields, raw ?? {})
+    if ('error' in r) return { error: r.error }
+    q.done({ action: 'accept', content: r.content })
+  }
+  return {}
 })
 
 // ---------- Plugin'ler (Claude Code ile ortak depo: ~/.claude/plugins) ----------

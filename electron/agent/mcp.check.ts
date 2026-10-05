@@ -3,7 +3,37 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { closeMcp, mcpInstructions, mcpMentions, mcpPrompt, mcpPrompts, mcpResources, mcpTool, mcpToolDefs, syncMcp } from './mcp.ts';
+import type { ElicitResult } from '@modelcontextprotocol/sdk/types.js';
+import { elicitContent, elicitFields } from './elicit.ts';
+import { closeMcp, type ElicitPrompt, mcpInstructions, mcpMentions, mcpPrompt, mcpPrompts, mcpResources, mcpTool, mcpToolDefs, setMcpElicitHandler, syncMcp } from './mcp.ts';
+
+// form doğrulaması (sunucusuz)
+{
+  const f = elicitFields({ type: 'object', required: ['ad', 'etiket'], properties: {
+    ad: { type: 'string', minLength: 2, maxLength: 5 }, eposta: { type: 'string', format: 'email' }, gun: { type: 'string', format: 'date' },
+    oran: { type: 'number', minimum: 0, maximum: 1 }, adet: { type: 'integer' }, tur: { type: 'string', oneOf: [{ const: 'a', title: 'A' }] },
+    etiket: { type: 'array', items: { type: 'string', enum: ['x', 'y', 'z'] }, minItems: 1, maxItems: 2 }, secim: { type: 'array', items: { type: 'string', enum: ['p'] } },
+    acik: { type: 'boolean', default: true },
+  } } as any);
+  const ok = { ad: 'Ali', etiket: ['x'] };
+  const err = (raw: object) => (elicitContent(f, { ...ok, ...raw }) as { error?: string }).error;
+  assert.deepEqual(elicitContent(f, ok), { content: { ad: 'Ali', etiket: ['x'], acik: false } }, 'boş isteğe bağlılar atlanır, onay kutusu her zaman gider');
+  assert.equal(err({ ad: '' }), '"ad" gerekli');
+  assert.equal(err({ ad: 'A' }), '"ad" en az 2 karakter olmalı');
+  assert.equal(err({ ad: 'Ahmetcan' }), '"ad" en fazla 5 karakter olmalı');
+  assert.match(err({ eposta: 'yok' })!, /e-posta/);
+  assert.match(err({ gun: '05.10.2026' })!, /YYYY-AA-GG/);
+  assert.equal((elicitContent(f, { ...ok, oran: '0,5' }) as any).content.oran, 0.5, 'virgüllü ondalık');
+  assert.equal(err({ oran: '2' }), '"oran" en fazla 1 olmalı');
+  assert.equal(err({ adet: '1.5' }), '"adet" tam sayı olmalı');
+  assert.equal(err({ adet: 'on' }), '"adet" sayı olmalı');
+  assert.equal(err({ tur: 'b' }), '"tur" listeden seçilmeli');
+  assert.equal(err({ etiket: [] }), '"etiket" için en az 1 seçim gerekli');
+  assert.equal(err({ etiket: ['x', 'y', 'z'] }), '"etiket" için en fazla 2 seçim yapılabilir');
+  assert.equal(err({ etiket: ['q'] }), '"etiket" listede olmayan bir seçim içeriyor');
+  assert.deepEqual(elicitContent(f, { ...ok, secim: [] }), { content: { ad: 'Ali', etiket: ['x'], acik: false } });
+  assert.equal(f.find(x => x.key === 'acik')!.default, true);
+}
 
 const SERVER = `
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -24,6 +54,20 @@ s.registerTool('grow', { description: 'Grow', inputSchema: {} }, async () => {
 s.registerTool('echo', { description: 'Echo', inputSchema: { text: z.string() }, annotations: { readOnlyHint: true } },
   async ({ text }) => ({ content: [{ type: 'text', text: process.env.GREETING + ' ' + text }] }));
 s.registerTool('write', { description: 'Write', inputSchema: {} }, async () => ({ content: [], isError: true }));
+const FORM = { type: 'object', required: ['ad'], properties: {
+  ad: { type: 'string', title: 'Ad', minLength: 2 },
+  yas: { type: 'integer', minimum: 0 },
+  renk: { type: 'string', enum: ['k', 'm'], enumNames: ['Kırmızı', 'Mavi'] },
+  diller: { type: 'array', items: { anyOf: [{ const: 'tr', title: 'Türkçe' }, { const: 'en', title: 'İngilizce' }] }, maxItems: 2 },
+  zaman: { type: 'string', format: 'date-time' },
+  onay: { type: 'boolean', description: 'Kabul?' },
+} };
+s.registerTool('ask', { description: 'Ask', inputSchema: { mode: z.string() } }, async ({ mode }) => {
+  const r = mode === 'url' ? await s.server.elicitInput({ mode: 'url', message: 'Hesabını bağla', url: 'https://ornek.com/baglan', elicitationId: 'e1' })
+    : mode === 'file' ? await s.server.elicitInput({ mode: 'url', message: 'x', url: 'file:///C:/Windows/win.ini', elicitationId: 'e2' })
+    : await s.server.elicitInput({ message: 'Bilgi ver', requestedSchema: FORM });
+  return { content: [{ type: 'text', text: JSON.stringify(r) }] };
+});
 await s.connect(new StdioServerTransport());
 `;
 
@@ -52,11 +96,11 @@ try {
   approved.add(st.broken.approvalKey!);
   st = byName(await syncMcp(dir, userFile, k => approved.has(k)));
   assert.equal(st.echo.state, 'connected', st.echo.error);
-  assert.deepEqual(st.echo.tools, ['pic', 'grow', 'echo', 'write']);
+  assert.deepEqual(st.echo.tools, ['pic', 'grow', 'echo', 'write', 'ask']);
   assert.equal(st.broken.state, 'failed');
   assert.match(st.broken.error ?? '', /ENOENT|not found|not recognized|bulunamad/i);
 
-  assert.deepEqual(mcpToolDefs('default').map(t => t.name), ['mcp__echo__pic', 'mcp__echo__grow', 'mcp__echo__echo', 'mcp__echo__write', 'list_mcp_resources', 'read_mcp_resource']);
+  assert.deepEqual(mcpToolDefs('default').map(t => t.name), ['mcp__echo__pic', 'mcp__echo__grow', 'mcp__echo__echo', 'mcp__echo__write', 'mcp__echo__ask', 'list_mcp_resources', 'read_mcp_resource']);
   assert.deepEqual(mcpToolDefs('plan').map(t => t.name), ['mcp__echo__echo', 'list_mcp_resources', 'read_mcp_resource'], 'plan modunda sadece salt-okunur');
   assert.equal((mcpToolDefs('default')[2].parameters as any).$schema, undefined);
   const r = await mcpTool('mcp__echo__echo')!.run({ text: 'hi' }, new AbortController().signal, 10);
@@ -105,6 +149,50 @@ try {
   for (let i = 0; i < 40 && mcpPrompts().length < 2; i++) await new Promise(r => setTimeout(r, 100));
   assert.deepEqual(mcpPrompts().map(p => p.name), ['mcp__echo__review', 'mcp__echo__ikinci']);
   assert.equal((await mcpTool('mcp__echo__write')!.run({}, new AbortController().signal, 10)).isError, true);
+
+  // elicitation: sunucu araç çalışırken kullanıcıya form/adres sorar
+  const ask = async (mode: string, timeoutSec = 10, signal = sig) => JSON.parse((await mcpTool('mcp__echo__ask')!.run({ mode }, signal, timeoutSec)).text);
+  assert.deepEqual(await ask('form'), { action: 'decline' }, 'yanıtlayan yoksa reddedilir');
+  const asked: ElicitPrompt[] = [];
+  let answer: (q: ElicitPrompt, signal: AbortSignal) => Promise<ElicitResult> = async () => ({ action: 'decline' });
+  setMcpElicitHandler((q, signal) => { asked.push(q); return answer(q, signal); });
+  const fields = (asked: ElicitPrompt) => ('fields' in asked ? asked.fields : []);
+  answer = async q => {
+    const r = elicitContent(fields(q), { ad: 'Ömer', yas: '30', renk: 'm', diller: ['tr', 'en'], zaman: '2026-10-05T09:30:00+03:00', onay: true });
+    assert.ok('content' in r, JSON.stringify(r));
+    return { action: 'accept', content: r.content };
+  };
+  assert.deepEqual(await ask('form'), { action: 'accept', content: { ad: 'Ömer', yas: 30, renk: 'm', diller: ['tr', 'en'], zaman: '2026-10-05T09:30:00+03:00', onay: true } }, 'sunucu şemaya göre doğruladı');
+  assert.equal(asked[0].message, 'Bilgi ver');
+  assert.deepEqual(fields(asked[0]).map(f => [f.key, f.kind, f.title, f.required]), [
+    ['ad', 'text', 'Ad', true], ['yas', 'integer', 'yas', false], ['renk', 'select', 'renk', false], ['diller', 'multi', 'diller', false], ['zaman', 'text', 'zaman', false], ['onay', 'boolean', 'onay', false],
+  ]);
+  assert.deepEqual(fields(asked[0])[2].options, [{ value: 'k', label: 'Kırmızı' }, { value: 'm', label: 'Mavi' }]);
+  assert.deepEqual(fields(asked[0])[3].options, [{ value: 'tr', label: 'Türkçe' }, { value: 'en', label: 'İngilizce' }]);
+  answer = async () => ({ action: 'decline' });
+  assert.deepEqual(await ask('form'), { action: 'decline' });
+
+  // adres modu; http(s) dışı adres kullanıcıya hiç gösterilmez
+  answer = async () => ({ action: 'accept' });
+  assert.deepEqual(await ask('url'), { action: 'accept' });
+  assert.deepEqual(asked.at(-1), { server: 'echo', message: 'Hesabını bağla', url: 'https://ornek.com/baglan' });
+  const n = asked.length;
+  assert.deepEqual(await ask('file'), { action: 'decline' });
+  assert.equal(asked.length, n);
+
+  // soru açıkken aracın süresi dolmaz (1 sn süre, 1.5 sn'de yanıt)
+  answer = () => new Promise(r => setTimeout(() => r({ action: 'cancel' }), 1500));
+  assert.deepEqual(await ask('form', 1), { action: 'cancel' });
+
+  // araç durdurulunca açık soru kapanır
+  let closed = false;
+  answer = (_q, signal) => new Promise(r => signal.addEventListener('abort', () => { closed = true; r({ action: 'cancel' }); }));
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(), 200);
+  await assert.rejects(ask('form', 10, stop.signal));
+  for (let i = 0; i < 20 && !closed; i++) await new Promise(r => setTimeout(r, 50));
+  assert.ok(closed, 'soru kapandı');
+  setMcpElicitHandler(undefined);
 
   project.mcpServers.echo.args.push('--');
   await fs.writeFile(path.join(dir, '.mcp.json'), JSON.stringify(project));

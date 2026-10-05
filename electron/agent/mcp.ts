@@ -8,11 +8,12 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
-import type { Prompt, Resource, ResourceTemplate, Tool } from '@modelcontextprotocol/sdk/types.js';
-import type { McpServerStatus, PermissionMode } from '../../src/types.ts';
+import { ElicitRequestSchema, type ElicitResult, type Prompt, type Resource, type ResourceTemplate, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { ElicitField, McpServerStatus, PermissionMode } from '../../src/types.ts';
 import type { ToolDef } from './llm.ts';
 import { enabledPlugins, pluginMcpServers } from './plugins.ts';
 import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
+import { elicitFields } from './elicit.ts';
 import { authKey, authProvider, hasOAuthTokens, loginOAuth, logoutOAuth, NeedsAuthError, type OAuthConfig } from './mcpAuth.ts';
 
 export interface McpServerConfig {
@@ -45,6 +46,9 @@ interface Entry {
   prompts: Prompt[];
   instructions?: string;
   ready?: Promise<void>;
+  /** Süren araç çağrıları ve kullanıcıya açık sorular (elicitation): soru açıkken aracın süresi işlemez. */
+  calls: number;
+  elicits: Set<AbortController>;
 }
 
 type Lists = Pick<Entry, 'tools' | 'resources' | 'templates' | 'prompts'>;
@@ -56,6 +60,28 @@ const LIST = {
 } as const;
 
 const servers = new Map<string, Entry>();
+
+/** Sunucunun kullanıcıya sorusu: form (alanlar) ya da tarayıcıda açılacak adres. */
+export type ElicitPrompt = { server: string; message: string } & ({ fields: ElicitField[] } | { url: string });
+let elicitHandler: ((req: ElicitPrompt, signal: AbortSignal) => Promise<ElicitResult>) | undefined;
+/** Ayarlanmazsa sorular reddedilir. */
+export function setMcpElicitHandler(fn: typeof elicitHandler) { elicitHandler = fn; }
+
+async function elicit(e: Entry, params: any, signal: AbortSignal): Promise<ElicitResult> {
+  // Adres sunucudan gelir: tarayıcı dışında bir şey (dosya, özel protokol) açtırılmasın.
+  if (!elicitHandler || (params.mode === 'url' && !/^https?:$/.test(URL.parse(params.url)?.protocol ?? ''))) return { action: 'decline' };
+  const ac = new AbortController();
+  const abort = () => ac.abort();
+  signal.addEventListener('abort', abort, { once: true });
+  e.elicits.add(ac);
+  try {
+    const req = params.mode === 'url' ? { url: params.url as string } : { fields: elicitFields(params.requestedSchema) };
+    return await elicitHandler({ server: e.name, message: params.message, ...req }, ac.signal);
+  } finally {
+    e.elicits.delete(ac);
+    signal.removeEventListener('abort', abort);
+  }
+}
 
 /** ${VAR} ve ${VAR:-varsayılan}: anahtarları .mcp.json'a yazmadan kullanmak için. */
 const expand = (v: unknown): unknown =>
@@ -110,8 +136,10 @@ async function connect(e: Entry, config: McpServerConfig, root: string | null) {
   };
   const changed = (kinds: (keyof Lists)[]) => ({ autoRefresh: false, onChanged: () => void refresh(kinds) });
   const client = new Client({ name: 'sagent', version: '1.0.0' }, {
+    capabilities: { elicitation: { form: {}, url: {} } },
     listChanged: { tools: changed(['tools']), prompts: changed(['prompts']), resources: changed(['resources', 'templates']) },
   });
+  client.setRequestHandler(ElicitRequestSchema, (req, extra) => elicit(e, req.params, extra.signal));
   try {
     let transport;
     if (c.url) {
@@ -195,7 +223,7 @@ export async function syncMcp(root: string | null, userFile: string, isApproved:
   await Promise.all(wanted.filter(w => w.state === 'on').map(w => {
     let e = servers.get(w.name);
     if (!e) {
-      e = { name: w.name, scope: w.scope, hash: w.hash, state: 'failed', tools: [], resources: [], templates: [], prompts: [] };
+      e = { name: w.name, scope: w.scope, hash: w.hash, state: 'failed', tools: [], resources: [], templates: [], prompts: [], calls: 0, elicits: new Set() };
       servers.set(w.name, e);
       e.ready = connect(e, w.config, root);
     }
@@ -321,9 +349,22 @@ export function mcpTool(name: string): { server: string; tool: string; ask: bool
       tool: t.tool,
       ask: true,
       async run(args, signal, timeoutSec) {
-        const res = await client.callTool({ name: t.tool, arguments: args }, undefined, {
-          signal, timeout: timeoutSec * 1000, resetTimeoutOnProgress: true, onprogress: () => {},
-        }) as { content?: any[]; structuredContent?: unknown; isError?: boolean; toolResult?: unknown };
+        // Süre kendi sayacımızla: ilerleme bildirimi sıfırlar, kullanıcıya soru açıkken (elicitation) dolmaz.
+        const ac = new AbortController();
+        let timer: NodeJS.Timeout;
+        const arm = () => { clearTimeout(timer); timer = setTimeout(() => (e.elicits.size ? arm() : ac.abort(new Error(`MCP aracı ${timeoutSec} sn içinde yanıt vermedi.`))), timeoutSec * 1000); };
+        arm();
+        e.calls++;
+        let res: { content?: any[]; structuredContent?: unknown; isError?: boolean; toolResult?: unknown };
+        try {
+          res = await client.callTool({ name: t.tool, arguments: args }, undefined, {
+            signal: AbortSignal.any([signal, ac.signal]), timeout: 2 ** 31 - 1, onprogress: arm,
+          }) as typeof res;
+        } finally {
+          clearTimeout(timer!);
+          // Çağrı bittiyse cevapsız kalan sorular kapanır (sunucu iptal etmese bile pencere asılı kalmasın).
+          if (--e.calls === 0) for (const q of e.elicits) q.abort();
+        }
         const images: string[] = [];
         const text = contentText(res.content ?? [], images)
           || (res.structuredContent !== undefined ? JSON.stringify(res.structuredContent, null, 2) : '')

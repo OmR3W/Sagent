@@ -9,6 +9,7 @@ import { ChatInput } from './components/ChatInput';
 import { Timeline } from './components/Timeline';
 import { BestOfPanel } from './components/BestOfPanel';
 import { SettingsModal } from './components/SettingsModal';
+import { ElicitDialog } from './components/ElicitDialog';
 import { BrowserPanel } from './components/BrowserPanel';
 import { Editor, type EditorHandle } from './components/Editor';
 import { TerminalPanel, type TerminalHandle } from './components/TerminalPanel';
@@ -398,6 +399,7 @@ Projeye birleştirilmemiş değişiklikler kaybolur.`)) await window.sagentAPI.w
           section={settingsSection}
         />
       )}
+      <ElicitDialog />
     </div>
   );
 }
