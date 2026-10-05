@@ -5,6 +5,7 @@ const STATE: Record<McpServerStatus['state'], [string, string]> = {
   connected: ['●', 'bağlı'],
   failed: ['●', 'bağlanamadı'],
   pending: ['○', 'onay bekliyor'],
+  'needs-auth': ['○', 'giriş gerekli'],
   disabled: ['○', 'kapalı'],
 };
 
@@ -21,6 +22,8 @@ export const McpSettings: React.FC<{ root: string | null }> = ({ root }) => {
   const [config, setConfig] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [loggingIn, setLoggingIn] = useState<string | null>(null);
+  const [loginError, setLoginError] = useState<Record<string, string>>({});
 
   const run = async (p: Promise<McpServerStatus[]>) => {
     setBusy(true);
@@ -31,6 +34,17 @@ export const McpSettings: React.FC<{ root: string | null }> = ({ root }) => {
     window.sagentAPI.mcpGetConfig().then(setConfig);
     run(window.sagentAPI.mcpStatus(root));
   }, [root]);
+
+  /** Tarayıcıda giriş: sonuç gelene (ya da İptal'e) kadar bekler. */
+  const login = async (name: string) => {
+    setLoggingIn(name);
+    setLoginError(e => ({ ...e, [name]: '' }));
+    try {
+      const res = await window.sagentAPI.mcpLogin(root, name);
+      setServers(res.servers);
+      if (res.error) setLoginError(e => ({ ...e, [name]: res.error }));
+    } finally { setLoggingIn(null); }
+  };
 
   const save = async () => {
     const res = await window.sagentAPI.mcpSetConfig(config);
@@ -52,12 +66,23 @@ export const McpSettings: React.FC<{ root: string | null }> = ({ root }) => {
               {s.approvalKey && (
                 <button className="perm-btn perm-btn--primary" disabled={busy} onClick={() => run(window.sagentAPI.mcpApprove(root, s.approvalKey))}>Onayla</button>
               )}
-              {(s.state === 'connected' || s.state === 'failed') && (
+              {s.state === 'needs-auth' && loggingIn !== s.name && (
+                <button className="perm-btn perm-btn--primary" disabled={busy || !!loggingIn} onClick={() => login(s.name)}>Giriş yap</button>
+              )}
+              {loggingIn === s.name && (
+                <button className="perm-btn" onClick={() => window.sagentAPI.mcpLoginCancel()}>İptal</button>
+              )}
+              {s.signedIn && (
+                <button className="perm-btn" disabled={busy || !!loggingIn} onClick={() => run(window.sagentAPI.mcpLogout(root, s.name))}>Çıkış yap</button>
+              )}
+              {(s.state === 'connected' || s.state === 'failed' || s.state === 'needs-auth') && (
                 <button className="perm-btn" disabled={busy} onClick={() => run(window.sagentAPI.mcpReconnect(root, s.name))}>Yeniden bağlan</button>
               )}
             </div>
             <code className="mcp-target">{s.target}</code>
-            {s.error && <pre className="mcp-error">{s.error}</pre>}
+            {loggingIn === s.name && <span className="settings-hint">Tarayıcıda girişi tamamla…</span>}
+            {loginError[s.name] && <pre className="mcp-error">{loginError[s.name]}</pre>}
+            {s.error && !loginError[s.name] && <pre className="mcp-error">{s.error}</pre>}
             {s.tools.length > 0 && (
               <details>
                 <summary className="settings-hint">Araçlar</summary>

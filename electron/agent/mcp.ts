@@ -12,6 +12,8 @@ import type { Prompt, Resource, ResourceTemplate, Tool } from '@modelcontextprot
 import type { McpServerStatus, PermissionMode } from '../../src/types.ts';
 import type { ToolDef } from './llm.ts';
 import { enabledPlugins, pluginMcpServers } from './plugins.ts';
+import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
+import { authKey, authProvider, hasOAuthTokens, loginOAuth, logoutOAuth, NeedsAuthError, type OAuthConfig } from './mcpAuth.ts';
 
 export interface McpServerConfig {
   command?: string;
@@ -21,6 +23,7 @@ export interface McpServerConfig {
   type?: 'stdio' | 'http' | 'sse';
   url?: string;
   headers?: Record<string, string>;
+  oauth?: OAuthConfig;
   disabled?: boolean;
 }
 
@@ -30,9 +33,12 @@ interface Entry {
   name: string;
   scope: Scope;
   hash: string;
-  state: 'connected' | 'failed';
+  state: 'connected' | 'failed' | 'needs-auth';
   error?: string;
   client?: Client;
+  /** Uzak sunucu: OAuth girişi bu adrese yapılır. */
+  url?: string;
+  oauth?: OAuthConfig;
   tools: { tool: string; readOnly: boolean; def: ToolDef }[];
   resources: Resource[];
   templates: ResourceTemplate[];
@@ -109,7 +115,11 @@ async function connect(e: Entry, config: McpServerConfig, root: string | null) {
   try {
     let transport;
     if (c.url) {
-      const opts = { requestInit: { headers: c.headers } };
+      e.url = c.url;
+      e.oauth = c.oauth;
+      // Authorization başlığı verilmişse sunucu statik anahtarla çalışıyor: OAuth denenmez.
+      const staticAuth = Object.keys(c.headers ?? {}).some(h => h.toLowerCase() === 'authorization');
+      const opts = { requestInit: { headers: c.headers }, authProvider: staticAuth ? undefined : authProvider(authKey(e.name, c.url), c.oauth) };
       transport = c.type === 'sse' ? new SSEClientTransport(new URL(c.url), opts) : new StreamableHTTPClientTransport(new URL(c.url), opts);
     } else {
       if (!c.command) throw new Error('"command" ya da "url" gerekli');
@@ -136,8 +146,9 @@ async function connect(e: Entry, config: McpServerConfig, root: string | null) {
       e.error = `Bağlantı kapandı.${stderr.trim() ? '\n' + stderr.trim().slice(-600) : ''}`;
     };
   } catch (err) {
-    e.state = 'failed';
-    e.error = `${(err as Error).message}${stderr.trim() ? '\n' + stderr.trim().slice(-600) : ''}`;
+    const needsAuth = err instanceof NeedsAuthError || err instanceof UnauthorizedError;
+    e.state = needsAuth ? 'needs-auth' : 'failed';
+    e.error = needsAuth ? new NeedsAuthError().message : `${(err as Error).message}${stderr.trim() ? '\n' + stderr.trim().slice(-600) : ''}`;
     await client.close().catch(() => {});
   }
 }
@@ -192,7 +203,7 @@ export async function syncMcp(root: string | null, userFile: string, isApproved:
   }));
 
   return [
-    ...wanted.map((w): McpServerStatus => {
+    ...await Promise.all(wanted.map(async (w): Promise<McpServerStatus> => {
       const e = w.state === 'on' ? servers.get(w.name) : undefined;
       return {
         name: w.name,
@@ -202,10 +213,25 @@ export async function syncMcp(root: string | null, userFile: string, isApproved:
         error: e?.error,
         tools: e?.tools.map(t => t.tool) ?? [],
         approvalKey: w.state === 'pending' ? w.approvalKey : undefined,
+        signedIn: e?.url ? await hasOAuthTokens(authKey(e.name, e.url)) : undefined,
       };
-    }),
+    })),
     ...problems,
   ];
+}
+
+/** Uzak sunucuya tarayıcıda giriş; ardından sunucu kapanır, bir sonraki syncMcp token'la bağlanır. */
+export async function loginMcp(name: string, openUrl: (url: string) => unknown, signal?: AbortSignal) {
+  const e = servers.get(name);
+  if (!e?.url) throw new Error(`"${name}" bağlanmaya çalışılan bir HTTP/SSE MCP sunucusu değil.`);
+  await loginOAuth(authKey(name, e.url), e.url, e.oauth, openUrl, signal);
+  closeMcp(name);
+}
+
+export async function logoutMcp(name: string) {
+  const e = servers.get(name);
+  if (e?.url) await logoutOAuth(authKey(name, e.url));
+  closeMcp(name);
 }
 
 const live = () => [...servers.values()].filter(e => e.client);

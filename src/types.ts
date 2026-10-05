@@ -64,13 +64,15 @@ export interface SagentSettings {
 export interface McpServerStatus {
   name: string;
   scope: 'user' | 'project';
-  state: 'connected' | 'failed' | 'pending' | 'disabled';
+  state: 'connected' | 'failed' | 'pending' | 'disabled' | 'needs-auth';
   error?: string;
   tools: string[];
   /** Komut satırı ya da URL. */
   target: string;
   /** Sadece onay bekleyen proje sunucularında. */
   approvalKey?: string;
+  /** Uzak sunucu: kayıtlı OAuth token'ı var mı (Çıkış yap). */
+  signedIn?: boolean;
 }
 
 export interface PluginInfo {

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, Notification, safeStorage } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, Notification, safeStorage, shell } from 'electron'
 import path from 'node:path'
 import fs from 'node:fs/promises'
 import fsSync from 'node:fs'
@@ -10,7 +10,8 @@ import { chat as llmChat, ollama, roleModel, type LlmConfig } from './agent/llm.
 import { cleanCompletion, COMMIT_SYSTEM, commitPrompt, COMPLETE_SYSTEM, cleanNextEdit, EDIT_SYSTEM, editPrompt, FIM_STOP, fimPrompt, NEXT_EDIT_SYSTEM, nextEditPrompt, stripFence, type InlineEditRequest, type NextEditRequest } from './agent/assist.ts'
 import { compactNow, pastChatText, reviewText, runAgent, sideQuestion } from './agent/loop.ts'
 import { fold, searchChat } from '../src/text.ts'
-import { closeMcp, mcpMentions, mcpPrompts, mcpResources, syncMcp } from './agent/mcp.ts'
+import { closeMcp, loginMcp, logoutMcp, mcpMentions, mcpPrompts, mcpResources, syncMcp } from './agent/mcp.ts'
+import { setMcpAuthStore } from './agent/mcpAuth.ts'
 import { editPermission, loadHooks, settingsPath as claudeSettings, type Hook, type SettingsScope } from './agent/hooks.ts'
 import { parseRules, type Rule } from './agent/rules.ts'
 import { appendNote, memoryDir, noteFile, type NoteTarget } from './agent/memory.ts'
@@ -292,6 +293,7 @@ function createWindow() {
 
 app.whenReady().then(() => {
   loadSettings()
+  setMcpAuthStore({ file: path.join(app.getPath('userData'), 'mcp-auth.json'), encrypt: encryptString, decrypt: decryptString })
   createWindow()
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
@@ -632,8 +634,10 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
   const chat = await getChat(chatId, root)
   try {
     emit({ type: 'status', text: 'MCP sunucuları hazırlanıyor…' })
-    const problems = (await mcpSync(project)).filter(st => st.state === 'pending' || st.state === 'failed')
-      .map(st => st.state === 'pending' ? `${st.name}: proje MCP sunucusu onay bekliyor (Ayarlar → MCP)` : `${st.name}: MCP sunucusu bağlanamadı (${st.error?.split('\n')[0]})`)
+    const problems = (await mcpSync(project)).filter(st => st.state === 'pending' || st.state === 'failed' || st.state === 'needs-auth')
+      .map(st => st.state === 'pending' ? `${st.name}: proje MCP sunucusu onay bekliyor (Ayarlar → MCP)`
+        : st.state === 'needs-auth' ? `${st.name}: MCP sunucusu giriş bekliyor (Ayarlar → MCP → Giriş yap)`
+        : `${st.name}: MCP sunucusu bağlanamadı (${st.error?.split('\n')[0]})`)
       .filter(p => !mcpReported.has(p))
     problems.forEach(p => mcpReported.add(p))
     if (problems.length) emit({ type: 'info', message: problems.join('\n') })
@@ -790,6 +794,31 @@ ipcMain.handle('mcp-approve', (_e, root: string, key: string) => {
 ipcMain.handle('mcp-reconnect', (_e, root: string | null, name: string) => {
   closeMcp(name)
   mcpReported.clear()
+  return mcpSync(root)
+})
+
+/** Süren OAuth girişi (tarayıcıda bekleniyor); İptal ile durdurulur. */
+let mcpLogin: AbortController | undefined
+
+ipcMain.handle('mcp-login', async (_e, root: string | null, name: string) => {
+  mcpLogin?.abort()
+  const ac = (mcpLogin = new AbortController())
+  let error: string | undefined
+  try {
+    await loginMcp(name, url => shell.openExternal(url), ac.signal)
+  } catch (err) {
+    error = (err as Error).message
+  } finally {
+    if (mcpLogin === ac) mcpLogin = undefined
+  }
+  mcpReported.clear()
+  return { servers: await mcpSync(root), error }
+})
+
+ipcMain.handle('mcp-login-cancel', () => mcpLogin?.abort())
+
+ipcMain.handle('mcp-logout', async (_e, root: string | null, name: string) => {
+  await logoutMcp(name)
   return mcpSync(root)
 })
 

@@ -215,6 +215,7 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     if (!text && !attachedImage) return;
     if (text === '/permissions') { setInput(''); openSettings('settings-permissions'); return; }
     if (text === '/plugin' || text === '/plugins') { setInput(''); openSettings('settings-plugins'); return; }
+    if (text === '/mcp') { setInput(''); openSettings('settings-mcp'); return; }
     if (text === '/btw' || text.startsWith('/btw ')) { setInput(''); askBtw(text.slice(4).trim()); return; }
     const id = chatIdRef.current, v = get(id);
     if (v.running && /^\/[\w:-]+(\s|$)/.test(text)) { setNotice({ kind: 'info', text: 'Komutlar ajan çalışırken kullanılamaz; bitmesini bekle ya da durdur.' }); return; }

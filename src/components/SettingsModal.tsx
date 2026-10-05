@@ -496,7 +496,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
         <h4 className="settings-section-title" id="settings-permissions">İzin kuralları</h4>
         <PermissionSettings root={root} />
 
-        <h4 className="settings-section-title">MCP sunucuları</h4>
+        <h4 className="settings-section-title" id="settings-mcp">MCP sunucuları</h4>
         <McpSettings root={root} />
 
         <h4 className="settings-section-title" id="settings-plugins">Plugin'ler</h4>

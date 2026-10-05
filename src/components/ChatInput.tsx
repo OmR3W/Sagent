@@ -54,6 +54,7 @@ const BUILTIN: Command[] = [
   { name: 'best-of-n', description: "Aynı görevi N ayrı worktree'de paralel dene; sonuçları karşılaştırıp birini projeye al", hint: '<N> <görev>' },
   { name: 'btw', description: 'Yan soru: konuşmaya eklenmez, araç kullanmaz; ajan çalışırken de sorulur', hint: '<soru>' },
   { name: 'permissions', description: 'İzin kurallarını düzenle (izin ver / sor / engelle)' },
+  { name: 'mcp', description: 'MCP sunucuları: durum, onay, giriş/çıkış' },
   { name: 'plugin', description: "Plugin'leri ve pazar yerlerini yönet (Claude Code ile ortak)" },
 ];
 
