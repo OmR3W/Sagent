@@ -73,7 +73,23 @@ const ROLE_MODELS = [
   ['subagentModel', 'Alt ajan modeli', 'agent aracıyla açılan alt ajanlar (Explore vb.). Ajan dosyasında model: yazıyorsa o geçerli.'],
   ['summaryModel', 'Özet modeli', 'Bağlam dolunca ve /compact ile konuşmayı özetler. Hazırlanamazsa ana model özetler.'],
   ['commitModel', 'Commit mesajı modeli', 'Git panelindeki ✨ (mesajı model yazsın) düğmesi.'],
-] as const
+] as const;
+
+/** Sol menü. settings- ile başlayanlar /permissions, /mcp, /agents, /plugin komutlarıyla doğrudan açılır. */
+const TABS = [
+  ['model', 'Model'],
+  ['roles', 'Görev modelleri'],
+  ['agent', 'Ajan'],
+  ['editor', 'Editör'],
+  ['lsp', 'Dil sunucuları'],
+  ['settings-permissions', 'İzin kuralları'],
+  ['settings-subagents', 'Alt ajanlar'],
+  ['settings-agents', 'Dış ajanlar (ACP)'],
+  ['settings-mcp', 'MCP sunucuları'],
+  ['settings-plugins', "Plugin'ler"],
+] as const;
+/** Bu sıradan sonrası uzantılar; menüde çizgiyle ayrılır. */
+const EXTENSIONS = 5;
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate, onClose, root, section, onRunInTerminal, onOpenFile }) => {
   const [localModels, setLocalModels] = useState<{ id: string }[]>([]);
@@ -88,7 +104,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
     }
   }, [settings.apiProvider]);
 
-  useEffect(() => { if (section) document.getElementById(section)?.scrollIntoView(); }, [section]);
+  // Ayarlar her açılışta yeniden kurulur; /mcp gibi bir komutla açıldıysa o bölüm seçili gelir.
+  const [tab, setTab] = useState<string>(section ?? 'model');
 
   useEffect(() => {
     window.sagentAPI.getModelMaxContext(settings.apiModel).then(setModelMaxCtx).catch(() => setModelMaxCtx(0));
@@ -106,76 +123,404 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
 
   return (
     <div className="settings-overlay">
-      <div className="settings-modal">
-        <div className="settings-header">
-          <h3>API Ayarları</h3>
-          <button onClick={onClose} className="settings-close-btn">✕</button>
-        </div>
-        
-        <div className="settings-group">
-          <label>Sağlayıcı (Provider)</label>
-          <select 
-            className="settings-input"
-            value={settings.apiProvider} 
-            onChange={(e) => onUpdate('apiProvider', e.target.value as any)}
-          >
-            <option value="local">Yerel LM Studio (localhost:1234)</option>
-            <option value="ollama">Ollama (localhost:11434)</option>
-            <option value="openai">OpenAI (ChatGPT)</option>
-            <option value="gemini">Google Gemini</option>
-            <option value="anthropic">Anthropic (Claude)</option>
-            <option value="custom_openai">Özel (OpenAI Uyumlu - Örn: Groq, DeepSeek)</option>
-          </select>
-        </div>
-
-        {(settings.apiProvider === 'local' || settings.apiProvider === 'ollama') && (
-          <div className="settings-group">
-            <label>Yerel Port (boş = varsayılan {settings.apiProvider === 'ollama' ? '11434' : '1234'})</label>
-            <input 
-              type="number"
-              className="settings-input"
-              value={settings.localPort || ''}
-              placeholder={settings.apiProvider === 'ollama' ? '11434' : '1234'}
-              onChange={(e) => onUpdate('localPort', parseInt(e.target.value) || 0)}
-            />
+      <div className="settings-modal settings-window">
+        <nav className="settings-nav">
+          <h3>Ayarlar</h3>
+          {TABS.map(([id, label], i) => (
+            <React.Fragment key={id}>
+              {i === EXTENSIONS && <hr />}
+              <button aria-current={tab === id ? 'page' : undefined} onClick={() => setTab(id)}>{label}</button>
+            </React.Fragment>
+          ))}
+        </nav>
+        <div className="settings-main">
+          <div className="settings-header">
+            <h3>{TABS.find(([id]) => id === tab)?.[1]}</h3>
+            <button onClick={onClose} className="settings-close-btn" aria-label="Kapat">✕</button>
           </div>
-        )}
+          <div className="settings-body">
+            {tab === 'model' && <>
+              <div className="settings-rows">
+                <div className="settings-group">
+                  <label>Sağlayıcı (Provider)</label>
+                  <select
+                    className="settings-input"
+                    value={settings.apiProvider}
+                    onChange={(e) => onUpdate('apiProvider', e.target.value as any)}
+                  >
+                    <option value="local">Yerel LM Studio (localhost:1234)</option>
+                    <option value="ollama">Ollama (localhost:11434)</option>
+                    <option value="openai">OpenAI (ChatGPT)</option>
+                    <option value="gemini">Google Gemini</option>
+                    <option value="anthropic">Anthropic (Claude)</option>
+                    <option value="custom_openai">Özel (OpenAI Uyumlu - Örn: Groq, DeepSeek)</option>
+                  </select>
+                </div>
 
-        {settings.apiProvider === 'custom_openai' && (
-          <div className="settings-group">
-            <label>API Base URL</label>
-            <input 
-              type="text"
-              className="settings-input"
-              value={settings.apiBaseUrl} 
-              onChange={(e) => onUpdate('apiBaseUrl', e.target.value)}
-              placeholder="https://api.groq.com/openai/v1/chat/completions"
-            />
+                {(settings.apiProvider === 'local' || settings.apiProvider === 'ollama') && (
+                  <div className="settings-group">
+                    <label>Yerel Port (boş = varsayılan {settings.apiProvider === 'ollama' ? '11434' : '1234'})</label>
+                    <input
+                      type="number"
+                      className="settings-input"
+                      value={settings.localPort || ''}
+                      placeholder={settings.apiProvider === 'ollama' ? '11434' : '1234'}
+                      onChange={(e) => onUpdate('localPort', parseInt(e.target.value) || 0)}
+                    />
+                  </div>
+                )}
+
+                {settings.apiProvider === 'custom_openai' && (
+                  <div className="settings-group">
+                    <label>API Base URL</label>
+                    <input
+                      type="text"
+                      className="settings-input"
+                      value={settings.apiBaseUrl}
+                      onChange={(e) => onUpdate('apiBaseUrl', e.target.value)}
+                      placeholder="https://api.groq.com/openai/v1/chat/completions"
+                    />
+                  </div>
+                )}
+
+                {settings.apiProvider !== 'local' && settings.apiProvider !== 'ollama' && (
+                  <div className="settings-group">
+                    <label>API Key</label>
+                    <input
+                      type="password"
+                      className="settings-input"
+                      value={settings.apiKey}
+                      onChange={(e) => onUpdate('apiKey', e.target.value)}
+                      placeholder="sk-..."
+                    />
+                  </div>
+                )}
+
+                <div className="settings-group">
+                  <label>Model</label>
+                  <input
+                    list="modelList"
+                    className="settings-input"
+                    value={settings.apiModel}
+                    onChange={(e) => onUpdate('apiModel', e.target.value)}
+                    placeholder="Model adı yazın veya listeden seçin..."
+                  />
+                </div>
+              </div>
+              <h4 className="settings-section-title">Donanım</h4>
+              <div className="settings-rows">
+                <div className="settings-group">
+                  <label>Context uzunluğu (token)</label>
+                  <select
+                    className="settings-input"
+                    value={settings.contextLength ?? 0}
+                    onChange={(e) => onUpdate('contextLength', parseInt(e.target.value))}
+                  >
+                    <option value={0}>{
+                      settings.apiProvider === 'local' ? "Otomatik — LM Studio'da yüklü ayarı kullan"
+                      : settings.apiProvider === 'ollama' ? "Otomatik — Ollama'nın varsayılanı (çoğu zaman ajan için az)"
+                      : 'Otomatik — sağlayıcının sınırı'
+                    }</option>
+                    {[4096, 8192, 16384, 32768, 65536, 131072].map(n => (
+                      <option key={n} value={n} disabled={modelMaxCtx > 0 && n > modelMaxCtx}>{n / 1024}K</option>
+                    ))}
+                  </select>
+                  <span className="settings-hint">
+                    Büyük context daha çok VRAM/RAM ister. Model belleğe sığmazsa yükleme başarısız olur ya da yavaşlar; küçült.
+                    {modelMaxCtx > 0 && ` Bu modelin desteklediği en fazla: ${Math.round(modelMaxCtx / 1024)}K.`}
+                    {isLocal && ' Değişiklik bir sonraki mesajda modeli yeniden yükler.'}
+                  </span>
+                </div>
+
+                {isLocal && (
+                  <>
+                    <div className="settings-group">
+                      <label>GPU offload</label>
+                      <select
+                        className="settings-input"
+                        value={settings.gpuOffload ?? 'auto'}
+                        onChange={(e) => onUpdate('gpuOffload', e.target.value as SagentSettings['gpuOffload'])}
+                      >
+                        <option value="auto">{settings.apiProvider === 'ollama' ? "Ollama'nın ayarı" : "LM Studio'nun ayarı"}</option>
+                        <option value="max">Tamamı GPU'da (en hızlı, en çok VRAM)</option>
+                        <option value="0.75">%75 GPU</option>
+                        <option value="0.5">%50 GPU</option>
+                        <option value="0.25">%25 GPU</option>
+                        <option value="off">Kapalı — sadece CPU/RAM</option>
+                      </select>
+                      <span className="settings-hint">Model VRAM'e sığmıyorsa oranı düşür; kalan katmanlar RAM'de çalışır (daha yavaş).</span>
+                    </div>
+
+                    <div className="settings-checkbox-group">
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={settings.unloadOtherModels ?? true}
+                          onChange={(e) => onUpdate('unloadOtherModels', e.target.checked)}
+                        />
+                        Model yüklerken diğer yüklü modelleri boşalt (VRAM'i tek modele ver)
+                      </label>
+                    </div>
+                  </>
+                )}
+
+                <div className="settings-group">
+                  <label>Maks. yanıt uzunluğu (token)</label>
+                  {numberInput('maxOutputTokens', 8192, 256)}
+                  {isLocal && <span className="settings-hint">Context'in yarısını geçemez; geçerse otomatik kırpılır.</span>}
+                </div>
+              </div>
+            </>}
+            {tab === 'roles' && <>
+              <div className="settings-rows">
+                {ROLE_MODELS.map(([key, label, hint]) => (
+                  <div className="settings-group" key={key}>
+                    <label>{label}</label>
+                    <input
+                      list="modelList"
+                      className="settings-input"
+                      value={settings[key] ?? ''}
+                      onChange={(e) => onUpdate(key, e.target.value)}
+                      placeholder="Boş: ana model"
+                    />
+                    <span className="settings-hint">{hint}</span>
+                  </div>
+                ))}
+              </div>
+              <span className="settings-hint">
+                Aynı sağlayıcıdan daha küçük/hızlı bir model seçersen bu işler hızlanır ve ana modelin context'i korunur.
+                {isLocal && ' Yerelde görev modeli ana modelin yanına yüklenir (ek VRAM/RAM gerekir); "diğer modelleri boşalt" onu boşaltmaz.'}
+              </span>
+            </>}
+            {tab === 'agent' && <>
+              <div className="settings-rows">
+                <div className="settings-group">
+                  <label>İzin modu</label>
+                  <select
+                    className="settings-input"
+                    value={settings.permissionMode ?? 'default'}
+                    onChange={(e) => onUpdate('permissionMode', e.target.value as PermissionMode)}
+                  >
+                    {MODES.map(m => <option key={m.value} value={m.value}>{m.label} — {m.hint}</option>)}
+                  </select>
+                  <span className="settings-hint">"Tümüne izin ver": dosya düzenleme, komut, web, MCP ve skill komutları onaysız çalışır (plan modunda plan onayı yine sorulur). Sohbette Shift+Tab ile de değişir.</span>
+                </div>
+
+                <div className="settings-group">
+                  <label>Tek görevde en fazla otomatik tur</label>
+                  {numberInput('maxAgentTurns', 50, 1)}
+                  <span className="settings-hint">Model bu kadar araç turu sonunda durur ve özet verir; kaldığı yerden "devam" diyebilirsin.</span>
+                </div>
+
+                <div className="settings-group">
+                  <label>/goal: hedef en fazla kaç kez denetlensin</label>
+                  {numberInput('goalMaxChecks', 10, 1)}
+                  <span className="settings-hint">Ajan durmak istediğinde hedef denetlenir (verilen komut ya da model); sağlanmadıysa gerekçesiyle devam eder, tur sayacı her denetimde sıfırlanır. Bu kadar denetimden sonra durur.</span>
+                </div>
+
+                <div className="settings-group">
+                  <label>Repo haritası (token)</label>
+                  {numberInput('repoMapTokens', 1024, 0)}
+                  <span className="settings-hint">Sohbet başında dosyalar ve en çok kullanılan tanımları (fonksiyon, sınıf…) prompt'a eklenir; model projeyi daha az aramayla tanır. Bağlamın en fazla %5'i kullanılır. 0 = kapalı.</span>
+                </div>
+
+                <div className="settings-group">
+                  <label>Komut zaman aşımı (saniye)</label>
+                  {numberInput('commandTimeoutSec', 120, 5)}
+                  <span className="settings-hint">Uzun süren komutlar (build, test) bu süreden sonra durdurulur. Sunucu gibi bitmeyen komutları ajan arka planda (run_in_background) başlatır.</span>
+                </div>
+
+                <div className="settings-group">
+                  <label>Temperature</label>
+                  <div className="settings-range">
+                    <input type="range" min="0" max="1" step="0.1" className="settings-slider" value={settings.temperature ?? 0.3} onChange={(e) => onUpdate('temperature', parseFloat(e.target.value))} />
+                    <span className="settings-slider-val">{settings.temperature ?? 0.3}</span>
+                  </div>
+                  <span className="settings-hint">Yaratıcılık; kod için önerilen 0.3.</span>
+                </div>
+
+                <div className="settings-checkbox-group">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={settings.toolTemperature !== undefined}
+                      onChange={(e) => onUpdate('toolTemperature', e.target.checked ? 0.2 : undefined)}
+                    />
+                    Araç turlarında ayrı temperature
+                  </label>
+                  <span className="settings-hint">Model bir araç sonucunu işlerken (iş ortasında) bu değer kullanılır; düşük değer daha tutarlı araç çağrısı demek. Kapalıyken üstteki değer geçerli. Qwen gibi bazı modeller 0'a yakın değerde kendini tekrar eder.</span>
+                </div>
+                {settings.toolTemperature !== undefined && (
+                  <div className="settings-group">
+                    <label>Araç turu temperature</label>
+                    <div className="settings-range">
+                      <input type="range" min="0" max="1" step="0.05" className="settings-slider" value={settings.toolTemperature} onChange={(e) => onUpdate('toolTemperature', parseFloat(e.target.value))} />
+                      <span className="settings-slider-val">{settings.toolTemperature}</span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="settings-group">
+                  <label>Ajan profili</label>
+                  <select
+                    className="settings-input"
+                    value={settings.promptProfile ?? 'full'}
+                    onChange={(e) => onUpdate('promptProfile', e.target.value as SagentSettings['promptProfile'])}
+                  >
+                    <option value="full">Tam — bütün araçlar ve ayrıntılı talimat</option>
+                    <option value="compact">Kompakt — kısa talimat, 8 temel araç (küçük modeller için)</option>
+                  </select>
+                  <span className="settings-hint">Kompakt: read/edit/write, glob, grep, bash, bash_output, todo_write (+ MCP araçları). Alt ajan, web, LSP ve skill aracı kapanır; /skill komutları yine çalışır.</span>
+                </div>
+
+                <div className="settings-group">
+                  <label>Araç çağrı biçimi</label>
+                  <select
+                    className="settings-input"
+                    value={settings.toolFormat ?? 'native'}
+                    onChange={(e) => onUpdate('toolFormat', e.target.value as SagentSettings['toolFormat'])}
+                  >
+                    <option value="native">Yerel tool calling (sağlayıcının kendi biçimi)</option>
+                    <option value="json">Katı JSON — şemayla kısıtlı çıktı</option>
+                  </select>
+                  <span className="settings-hint">Katı JSON: araçlar talimata yazılır, model her turda tek bir JSON nesnesiyle ya bir araç çağırır ya da yanıt verir. LM Studio / llama.cpp'de çıktı şemaya zorlanır (response_format): bozuk JSON ve eksik parametre üretilemez; düşünme (reasoning) bu modda kapatılır. Ollama'da şema gönderilmez (dönüştürücüsü argümanları bozuyor), biçim talimatla istenir; hatalı çağrı düzeltme turuyla onarılır. Her turda tek araç çalıştığı için yerel biçimden yavaştır; araç çağırmayı beceremeyen modeller için. Anthropic'te etkisiz.</span>
+                </div>
+
+                <div className="settings-checkbox-group">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={settings.notificationsEnabled}
+                      onChange={(e) => onUpdate('notificationsEnabled', e.target.checked)}
+                    />
+                    İşlem bittiğinde bildirim gönder
+                  </label>
+                </div>
+
+                <div className="settings-group">
+                  <label>Reasoning (Düşünce Süreci)</label>
+                  <select
+                    className="settings-input"
+                    value={settings.reasoningMode ?? 'low'}
+                    onChange={(e) => onUpdate('reasoningMode', e.target.value as any)}
+                  >
+                    <option value="off">Kapalı — direkt cevap (daha hızlı, ama bazı görevlerde daha zayıf)</option>
+                    <option value="low">Düşük (varsayılan)</option>
+                    <option value="medium">Orta</option>
+                    <option value="high">Yüksek — daha yavaş, daha derin düşünür</option>
+                  </select>
+                  <span className="settings-hint">
+                    LM Studio/OpenAI'da reasoning_effort, Ollama'da think olarak gönderilir; modelin desteklemesi gerekir.
+                  </span>
+                </div>
+
+                <div className="settings-group">
+                  <label>Komut kabuğu (ajan ve terminal)</label>
+                  <select
+                    className="settings-input"
+                    value={settings.shell ?? 'auto'}
+                    onChange={(e) => onUpdate('shell', e.target.value as SagentSettings['shell'])}
+                  >
+                    <option value="auto">Otomatik (Git Bash varsa o, yoksa PowerShell)</option>
+                    <option value="bash">Bash (Git Bash)</option>
+                    <option value="powershell">PowerShell</option>
+                  </select>
+                </div>
+              </div>
+            </>}
+            {tab === 'editor' && <>
+              <div className="settings-rows">
+                <div className="settings-checkbox-group">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={settings.autocomplete ?? true}
+                      onChange={(e) => onUpdate('autocomplete', e.target.checked)}
+                    />
+                    Yazarken Tab ile kod tamamlama önerisi
+                  </label>
+                </div>
+
+                <div className="settings-checkbox-group">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={settings.formatOnSave ?? false}
+                      onChange={(e) => onUpdate('formatOnSave', e.target.checked)}
+                    />
+                    Kaydederken biçimlendir
+                  </label>
+                </div>
+
+                <div className="settings-checkbox-group">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={settings.nextEdit ?? false}
+                      onChange={(e) => onUpdate('nextEdit', e.target.checked)}
+                    />
+                    Sonraki düzenleme tahmini (son değişikliklerine bakıp imleç çevresinde düzenleme önerir; Tab ile uygula)
+                  </label>
+                  <span className="settings-hint">Her yazma arasında ajan modeline bir istek gider; yavaş yerel modelde kapalı tut.</span>
+                </div>
+
+                <div className="settings-checkbox-group">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={settings.vision ?? false}
+                      onChange={(e) => onUpdate('vision', e.target.checked)}
+                    />
+                    Model görselleri anlar
+                  </label>
+                  <span className="settings-hint">Açıksa ajan tarayıcıdan ekran görüntüsü alabilir ve "Öğe seç" ile seçilen öğenin görüntüsü de gider. Görsel desteklemeyen modelde kapalı tut (istek hata verir).</span>
+                </div>
+
+                <div className="settings-checkbox-group">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={settings.autoMemory ?? true}
+                      onChange={(e) => onUpdate('autoMemory', e.target.checked)}
+                    />
+                    Otomatik hafıza
+                  </label>
+                  <span className="settings-hint">Ajan öğrendiklerini (tercihlerin, düzeltmelerin, proje kararları) ~/.claude/projects/&lt;proje&gt;/memory altına yazar ve MEMORY.md her yeni sohbette okunur; Claude Code ile ortak. Girişe # ile başlayan bir not yazıp Enter'a basarak CLAUDE.md dosyalarına kendin de ekleyebilirsin.</span>
+                </div>
+
+                <div className="settings-group">
+                  <label>Tamamlama modeli</label>
+                  <input
+                    list="modelList"
+                    className="settings-input"
+                    value={settings.autocompleteModel ?? ''}
+                    onChange={(e) => onUpdate('autocompleteModel', e.target.value)}
+                    placeholder="Boş: ajan modeli kullanılır"
+                  />
+                  <span className="settings-hint">
+                    Küçük bir kod modeli (ör. qwen2.5-coder 1.5B/7B) öneriyi çok hızlandırır; ajan modeliyle birlikte VRAM'e sığacak boyutta seç.
+                    Yerel sağlayıcıda FIM (fill-in-the-middle) destekleyen bir model gerekir. Ctrl+K satır içi düzenleme ajan modelini kullanır.
+                  </span>
+                </div>
+              </div>
+            </>}
+            {tab === 'lsp' && <>
+              <LspSettings settings={settings} onUpdate={onUpdate} />
+              <div className="settings-rows">
+                <div className="settings-group">
+                  <label>Düzenlemeden sonra tanı bekleme (saniye)</label>
+                  {numberInput('lspWaitSec', 10, 1)}
+                  <span className="settings-hint">Büyük projede sunucunun ilk analizi uzun sürebilir; tanılar gelmeden süre dolarsa ajan onları görmeden devam eder.</span>
+                </div>
+              </div>
+            </>}
+            {tab === 'settings-permissions' && <PermissionSettings root={root} />}
+            {tab === 'settings-subagents' && <SubagentSettings root={root} onOpenFile={onOpenFile} />}
+            {tab === 'settings-agents' && <AgentSettings settings={settings} onUpdate={onUpdate} onRunInTerminal={onRunInTerminal} />}
+            {tab === 'settings-mcp' && <McpSettings root={root} />}
+            {tab === 'settings-plugins' && <PluginSettings root={root} />}
           </div>
-        )}
-
-        {settings.apiProvider !== 'local' && settings.apiProvider !== 'ollama' && (
-          <div className="settings-group">
-            <label>API Key</label>
-            <input 
-              type="password"
-              className="settings-input"
-              value={settings.apiKey} 
-              onChange={(e) => onUpdate('apiKey', e.target.value)}
-              placeholder="sk-..."
-            />
-          </div>
-        )}
-
-        <div className="settings-group">
-          <label>Model</label>
-          <input 
-            list="modelList"
-            className="settings-input"
-            value={settings.apiModel} 
-            onChange={(e) => onUpdate('apiModel', e.target.value)}
-            placeholder="Model adı yazın veya listeden seçin..."
-          />
+          {/* Görev ve tamamlama modeli kutuları da bu listeyi kullanır; hangi bölüm açık olursa olsun durur. */}
           <datalist id="modelList">
             {localModels.map(m => <option key={m.id} value={m.id} />)}
             {settings.apiProvider === 'openai' && (
@@ -188,334 +533,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
               <><option value="claude-sonnet-5" /><option value="claude-opus-5-5" /><option value="claude-haiku-4-5-20251001" /></>
             )}
           </datalist>
-        </div>
-
-        <h4 className="settings-section-title">Model &amp; Donanım</h4>
-
-        <div className="settings-group">
-          <label>Context uzunluğu (token)</label>
-          <select
-            className="settings-input"
-            value={settings.contextLength ?? 0}
-            onChange={(e) => onUpdate('contextLength', parseInt(e.target.value))}
-          >
-            <option value={0}>{
-              settings.apiProvider === 'local' ? "Otomatik — LM Studio'da yüklü ayarı kullan"
-              : settings.apiProvider === 'ollama' ? "Otomatik — Ollama'nın varsayılanı (çoğu zaman ajan için az)"
-              : 'Otomatik — sağlayıcının sınırı'
-            }</option>
-            {[4096, 8192, 16384, 32768, 65536, 131072].map(n => (
-              <option key={n} value={n} disabled={modelMaxCtx > 0 && n > modelMaxCtx}>{n / 1024}K</option>
-            ))}
-          </select>
-          <span className="settings-hint">
-            Büyük context daha çok VRAM/RAM ister. Model belleğe sığmazsa yükleme başarısız olur ya da yavaşlar; küçült.
-            {modelMaxCtx > 0 && ` Bu modelin desteklediği en fazla: ${Math.round(modelMaxCtx / 1024)}K.`}
-            {isLocal && ' Değişiklik bir sonraki mesajda modeli yeniden yükler.'}
-          </span>
-        </div>
-
-        {isLocal && (
-          <>
-            <div className="settings-group">
-              <label>GPU offload</label>
-              <select
-                className="settings-input"
-                value={settings.gpuOffload ?? 'auto'}
-                onChange={(e) => onUpdate('gpuOffload', e.target.value as SagentSettings['gpuOffload'])}
-              >
-                <option value="auto">{settings.apiProvider === 'ollama' ? "Ollama'nın ayarı" : "LM Studio'nun ayarı"}</option>
-                <option value="max">Tamamı GPU'da (en hızlı, en çok VRAM)</option>
-                <option value="0.75">%75 GPU</option>
-                <option value="0.5">%50 GPU</option>
-                <option value="0.25">%25 GPU</option>
-                <option value="off">Kapalı — sadece CPU/RAM</option>
-              </select>
-              <span className="settings-hint">Model VRAM'e sığmıyorsa oranı düşür; kalan katmanlar RAM'de çalışır (daha yavaş).</span>
-            </div>
-
-            <div className="settings-checkbox-group">
-              <label>
-                <input
-                  type="checkbox"
-                  checked={settings.unloadOtherModels ?? true}
-                  onChange={(e) => onUpdate('unloadOtherModels', e.target.checked)}
-                />
-                Model yüklerken diğer yüklü modelleri boşalt (VRAM'i tek modele ver)
-              </label>
-            </div>
-          </>
-        )}
-
-        <div className="settings-group">
-          <label>Maks. yanıt uzunluğu (token)</label>
-          {numberInput('maxOutputTokens', 8192, 256)}
-          {isLocal && <span className="settings-hint">Context'in yarısını geçemez; geçerse otomatik kırpılır.</span>}
-        </div>
-
-        <h4 className="settings-section-title">Görev modelleri</h4>
-        {ROLE_MODELS.map(([key, label, hint]) => (
-          <div className="settings-group" key={key}>
-            <label>{label}</label>
-            <input
-              list="modelList"
-              className="settings-input"
-              value={settings[key] ?? ''}
-              onChange={(e) => onUpdate(key, e.target.value)}
-              placeholder="Boş: ana model"
-            />
-            <span className="settings-hint">{hint}</span>
-          </div>
-        ))}
-        <span className="settings-hint">
-          Aynı sağlayıcıdan daha küçük/hızlı bir model seçersen bu işler hızlanır ve ana modelin context'i korunur.
-          {isLocal && ' Yerelde görev modeli ana modelin yanına yüklenir (ek VRAM/RAM gerekir); "diğer modelleri boşalt" onu boşaltmaz.'}
-        </span>
-
-        <h4 className="settings-section-title">Ajan</h4>
-
-        <div className="settings-group">
-          <label>İzin modu</label>
-          <select
-            className="settings-input"
-            value={settings.permissionMode ?? 'default'}
-            onChange={(e) => onUpdate('permissionMode', e.target.value as PermissionMode)}
-          >
-            {MODES.map(m => <option key={m.value} value={m.value}>{m.label} — {m.hint}</option>)}
-          </select>
-          <span className="settings-hint">"Tümüne izin ver": dosya düzenleme, komut, web, MCP ve skill komutları onaysız çalışır (plan modunda plan onayı yine sorulur). Sohbette Shift+Tab ile de değişir.</span>
-        </div>
-
-        <div className="settings-group">
-          <label>Tek görevde en fazla otomatik tur</label>
-          {numberInput('maxAgentTurns', 50, 1)}
-          <span className="settings-hint">Model bu kadar araç turu sonunda durur ve özet verir; kaldığı yerden "devam" diyebilirsin.</span>
-        </div>
-
-        <div className="settings-group">
-          <label>/goal: hedef en fazla kaç kez denetlensin</label>
-          {numberInput('goalMaxChecks', 10, 1)}
-          <span className="settings-hint">Ajan durmak istediğinde hedef denetlenir (verilen komut ya da model); sağlanmadıysa gerekçesiyle devam eder, tur sayacı her denetimde sıfırlanır. Bu kadar denetimden sonra durur.</span>
-        </div>
-
-        <div className="settings-group">
-          <label>Repo haritası (token)</label>
-          {numberInput('repoMapTokens', 1024, 0)}
-          <span className="settings-hint">Sohbet başında dosyalar ve en çok kullanılan tanımları (fonksiyon, sınıf…) prompt'a eklenir; model projeyi daha az aramayla tanır. Bağlamın en fazla %5'i kullanılır. 0 = kapalı.</span>
-        </div>
-
-        <div className="settings-group">
-          <label>Komut zaman aşımı (saniye)</label>
-          {numberInput('commandTimeoutSec', 120, 5)}
-          <span className="settings-hint">Uzun süren komutlar (build, test) bu süreden sonra durdurulur. Sunucu gibi bitmeyen komutları ajan arka planda (run_in_background) başlatır.</span>
-        </div>
-
-        <div className="settings-group">
-          <label>Temperature (Yaratıcılık - Önerilen: 0.3)</label>
-          <input 
-            type="range"
-            min="0" max="1" step="0.1"
-            className="settings-slider"
-            value={settings.temperature ?? 0.3} 
-            onChange={(e) => onUpdate('temperature', parseFloat(e.target.value))}
-          />
-          <span className="settings-slider-val">{settings.temperature ?? 0.3}</span>
-        </div>
-
-        <div className="settings-checkbox-group">
-          <label>
-            <input
-              type="checkbox"
-              checked={settings.toolTemperature !== undefined}
-              onChange={(e) => onUpdate('toolTemperature', e.target.checked ? 0.2 : undefined)}
-            />
-            Araç turlarında ayrı temperature
-          </label>
-        </div>
-        <div className="settings-group">
-          {settings.toolTemperature !== undefined && (
-            <>
-              <input
-                type="range"
-                min="0" max="1" step="0.05"
-                className="settings-slider"
-                value={settings.toolTemperature}
-                onChange={(e) => onUpdate('toolTemperature', parseFloat(e.target.value))}
-              />
-              <span className="settings-slider-val">{settings.toolTemperature}</span>
-            </>
-          )}
-          <span className="settings-hint">Model bir araç sonucunu işlerken (iş ortasında) bu değer kullanılır; düşük değer daha tutarlı araç çağrısı demek. Kapalıyken üstteki değer geçerli. Qwen gibi bazı modeller 0'a yakın değerde kendini tekrar eder.</span>
-        </div>
-
-        <div className="settings-group">
-          <label>Ajan profili</label>
-          <select
-            className="settings-input"
-            value={settings.promptProfile ?? 'full'}
-            onChange={(e) => onUpdate('promptProfile', e.target.value as SagentSettings['promptProfile'])}
-          >
-            <option value="full">Tam — bütün araçlar ve ayrıntılı talimat</option>
-            <option value="compact">Kompakt — kısa talimat, 8 temel araç (küçük modeller için)</option>
-          </select>
-          <span className="settings-hint">Kompakt: read/edit/write, glob, grep, bash, bash_output, todo_write (+ MCP araçları). Alt ajan, web, LSP ve skill aracı kapanır; /skill komutları yine çalışır.</span>
-        </div>
-
-        <div className="settings-group">
-          <label>Araç çağrı biçimi</label>
-          <select
-            className="settings-input"
-            value={settings.toolFormat ?? 'native'}
-            onChange={(e) => onUpdate('toolFormat', e.target.value as SagentSettings['toolFormat'])}
-          >
-            <option value="native">Yerel tool calling (sağlayıcının kendi biçimi)</option>
-            <option value="json">Katı JSON — şemayla kısıtlı çıktı</option>
-          </select>
-          <span className="settings-hint">Katı JSON: araçlar talimata yazılır, model her turda tek bir JSON nesnesiyle ya bir araç çağırır ya da yanıt verir. LM Studio / llama.cpp'de çıktı şemaya zorlanır (response_format): bozuk JSON ve eksik parametre üretilemez; düşünme (reasoning) bu modda kapatılır. Ollama'da şema gönderilmez (dönüştürücüsü argümanları bozuyor), biçim talimatla istenir; hatalı çağrı düzeltme turuyla onarılır. Her turda tek araç çalıştığı için yerel biçimden yavaştır; araç çağırmayı beceremeyen modeller için. Anthropic'te etkisiz.</span>
-        </div>
-
-        <div className="settings-checkbox-group">
-          <label>
-            <input 
-              type="checkbox" 
-              checked={settings.notificationsEnabled} 
-              onChange={(e) => onUpdate('notificationsEnabled', e.target.checked)} 
-            />
-            İşlem bittiğinde bildirim gönder
-          </label>
-        </div>
-
-
-        <div className="settings-group">
-          <label>Reasoning (Düşünce Süreci)</label>
-          <select
-            className="settings-input"
-            value={settings.reasoningMode ?? 'low'}
-            onChange={(e) => onUpdate('reasoningMode', e.target.value as any)}
-          >
-            <option value="off">Kapalı — direkt cevap (daha hızlı, ama bazı görevlerde daha zayıf)</option>
-            <option value="low">Düşük (varsayılan)</option>
-            <option value="medium">Orta</option>
-            <option value="high">Yüksek — daha yavaş, daha derin düşünür</option>
-          </select>
-          <span className="settings-hint">
-            LM Studio/OpenAI'da reasoning_effort, Ollama'da think olarak gönderilir; modelin desteklemesi gerekir.
-          </span>
-        </div>
-
-        <div className="settings-group">
-          <label>Komut kabuğu (ajan ve terminal)</label>
-          <select
-            className="settings-input"
-            value={settings.shell ?? 'auto'}
-            onChange={(e) => onUpdate('shell', e.target.value as SagentSettings['shell'])}
-          >
-            <option value="auto">Otomatik (Git Bash varsa o, yoksa PowerShell)</option>
-            <option value="bash">Bash (Git Bash)</option>
-            <option value="powershell">PowerShell</option>
-          </select>
-        </div>
-
-        <h4 className="settings-section-title">Editör</h4>
-
-        <div className="settings-checkbox-group">
-          <label>
-            <input
-              type="checkbox"
-              checked={settings.autocomplete ?? true}
-              onChange={(e) => onUpdate('autocomplete', e.target.checked)}
-            />
-            Yazarken Tab ile kod tamamlama önerisi
-          </label>
-        </div>
-
-        <div className="settings-checkbox-group">
-          <label>
-            <input
-              type="checkbox"
-              checked={settings.formatOnSave ?? false}
-              onChange={(e) => onUpdate('formatOnSave', e.target.checked)}
-            />
-            Kaydederken biçimlendir
-          </label>
-        </div>
-
-        <div className="settings-checkbox-group">
-          <label>
-            <input
-              type="checkbox"
-              checked={settings.nextEdit ?? false}
-              onChange={(e) => onUpdate('nextEdit', e.target.checked)}
-            />
-            Sonraki düzenleme tahmini (son değişikliklerine bakıp imleç çevresinde düzenleme önerir; Tab ile uygula)
-          </label>
-          <span className="settings-hint">Her yazma arasında ajan modeline bir istek gider; yavaş yerel modelde kapalı tut.</span>
-        </div>
-
-        <div className="settings-checkbox-group">
-          <label>
-            <input
-              type="checkbox"
-              checked={settings.vision ?? false}
-              onChange={(e) => onUpdate('vision', e.target.checked)}
-            />
-            Model görselleri anlar
-          </label>
-          <span className="settings-hint">Açıksa ajan tarayıcıdan ekran görüntüsü alabilir ve "Öğe seç" ile seçilen öğenin görüntüsü de gider. Görsel desteklemeyen modelde kapalı tut (istek hata verir).</span>
-        </div>
-
-        <div className="settings-checkbox-group">
-          <label>
-            <input
-              type="checkbox"
-              checked={settings.autoMemory ?? true}
-              onChange={(e) => onUpdate('autoMemory', e.target.checked)}
-            />
-            Otomatik hafıza
-          </label>
-          <span className="settings-hint">Ajan öğrendiklerini (tercihlerin, düzeltmelerin, proje kararları) ~/.claude/projects/&lt;proje&gt;/memory altına yazar ve MEMORY.md her yeni sohbette okunur; Claude Code ile ortak. Girişe # ile başlayan bir not yazıp Enter'a basarak CLAUDE.md dosyalarına kendin de ekleyebilirsin.</span>
-        </div>
-
-        <div className="settings-group">
-          <label>Tamamlama modeli</label>
-          <input
-            list="modelList"
-            className="settings-input"
-            value={settings.autocompleteModel ?? ''}
-            onChange={(e) => onUpdate('autocompleteModel', e.target.value)}
-            placeholder="Boş: ajan modeli kullanılır"
-          />
-          <span className="settings-hint">
-            Küçük bir kod modeli (ör. qwen2.5-coder 1.5B/7B) öneriyi çok hızlandırır; ajan modeliyle birlikte VRAM'e sığacak boyutta seç.
-            Yerel sağlayıcıda FIM (fill-in-the-middle) destekleyen bir model gerekir. Ctrl+K satır içi düzenleme ajan modelini kullanır.
-          </span>
-        </div>
-
-        <h4 className="settings-section-title">Dil sunucuları (LSP)</h4>
-        <LspSettings settings={settings} onUpdate={onUpdate} />
-        <div className="settings-group">
-          <label>Düzenlemeden sonra tanı bekleme (saniye)</label>
-          {numberInput('lspWaitSec', 10, 1)}
-          <span className="settings-hint">Büyük projede sunucunun ilk analizi uzun sürebilir; tanılar gelmeden süre dolarsa ajan onları görmeden devam eder.</span>
-        </div>
-
-        <h4 className="settings-section-title" id="settings-permissions">İzin kuralları</h4>
-        <PermissionSettings root={root} />
-
-        <h4 className="settings-section-title" id="settings-subagents">Alt ajanlar</h4>
-        <SubagentSettings root={root} onOpenFile={onOpenFile} />
-
-        <h4 className="settings-section-title" id="settings-agents">Ajanlar (ACP)</h4>
-        <AgentSettings settings={settings} onUpdate={onUpdate} onRunInTerminal={onRunInTerminal} />
-
-        <h4 className="settings-section-title" id="settings-mcp">MCP sunucuları</h4>
-        <McpSettings root={root} />
-
-        <h4 className="settings-section-title" id="settings-plugins">Plugin'ler</h4>
-        <PluginSettings root={root} />
-
-        <div className="settings-footer">
-          <button onClick={onClose} className="settings-save-btn">Kapat</button>
         </div>
       </div>
     </div>

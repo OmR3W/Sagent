@@ -301,7 +301,7 @@ button.row:focus-visible { outline: 2px solid var(--run); outline-offset: -2px; 
 
 /* kısayollar penceresi */
 dialog.keys { width: min(440px, calc(100% - 32px)); max-height: 80vh; padding: 0; border: 1px solid var(--line2); border-radius: 18px; background: var(--raised); color: var(--ink); box-shadow: var(--shadow); }
-dialog.keys::backdrop { background: rgba(0, 0, 0, .45); }
+dialog.keys::backdrop { top: 40px; background: rgba(0, 0, 0, .45); }
 .dh { display: flex; align-items: center; padding: 10px 10px 10px 16px; border-bottom: 1px solid var(--line); }
 .dh b { flex: 1; font-size: 15px; font-weight: 800; }
 .keys table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -373,7 +373,7 @@ kbd { font: 500 10.5px var(--code); padding: 0 4px; border: 1px solid currentCol
 
 /* --- Hızlı açma (Ctrl+P) --- */
 
-.quick-open-overlay { position: fixed; inset: 0; z-index: 900; display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh; background: rgba(0, 0, 0, .3); }
+.quick-open-overlay { position: fixed; inset: 40px 0 0; z-index: 900; display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh; background: rgba(0, 0, 0, .3); }
 .quick-open { width: min(600px, 90vw); overflow: hidden; border: 1px solid var(--line2); border-radius: 16px; background: var(--raised); box-shadow: var(--shadow); }
 .quick-open-input { width: 100%; height: 44px; padding: 0 16px; border: 0; border-bottom: 1px solid var(--line); outline: 0; background: transparent; font-size: 14px; }
 .quick-open-input::placeholder { color: var(--faint); }
@@ -430,7 +430,7 @@ kbd { font: 500 10.5px var(--code); padding: 0 4px; border: 1px solid currentCol
 /* --- Settings Modal --- */
 .settings-overlay {
   position: fixed;
-  top: 0; left: 0; right: 0; bottom: 0;
+  top: 40px; left: 0; right: 0; bottom: 0; /* başlık çubuğu karartılmaz: pencere düğmeleri (işletim sistemi çizer) karartılamıyor */
   background-color: rgba(0, 0, 0, .45);
   z-index: 1000;
   display: flex;
@@ -449,7 +449,27 @@ kbd { font: 500 10.5px var(--code); padding: 0 4px; border: 1px solid currentCol
   border: 1px solid var(--line2);
   box-shadow: var(--shadow-lg);
 }
-.settings-section-title { margin: 28px 0 14px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 13.5px; font-weight: 800; color: var(--ink); }
+/* Ayarlar penceresi: solda bölümler, sağda seçili bölüm; satırlarda etiket solda, kutu sağda */
+.settings-window { display: grid; grid-template-columns: 216px minmax(0, 1fr); width: min(1040px, 100vw - 48px); height: min(720px, 100vh - 88px); max-height: none; padding: 0; overflow: hidden; }
+.settings-nav { display: flex; flex-direction: column; gap: 2px; min-height: 0; padding: 18px 10px; overflow-y: auto; border-right: 1px solid var(--line); background: var(--side); }
+.settings-nav h3 { margin: 0 0 12px; padding: 0 12px; font-size: 15px; font-weight: 800; color: var(--ink); }
+.settings-nav button { flex: none; height: 32px; padding: 0 12px; border: 0; border-radius: 10px; background: none; color: var(--soft); font-size: 13.5px; text-align: left; cursor: pointer; }
+.settings-nav button:hover { background: var(--fill); color: var(--ink); }
+.settings-nav button[aria-current] { background: var(--hi); color: var(--ink); font-weight: 600; }
+.settings-nav hr { width: calc(100% - 24px); margin: 8px 12px; border: 0; border-top: 1px solid var(--line); }
+.settings-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.settings-window .settings-header { margin: 0; padding: 16px 16px 8px 32px; }
+.settings-body { flex: 1; min-height: 0; padding: 0 32px 32px; overflow-y: auto; }
+.settings-rows > :is(.settings-group, .settings-checkbox-group) { margin: 0; padding: 14px 0; border-top: 1px solid var(--line); }
+.settings-rows > :first-child { border-top: 0; }
+.settings-rows > .settings-group { display: grid; grid-template-columns: minmax(0, 1fr) 300px; column-gap: 32px; }
+.settings-rows > .settings-group > label { grid-row: 1; grid-column: 1; align-self: center; margin: 0; color: var(--ink); }
+.settings-rows > .settings-group > .settings-hint { grid-row: 2; grid-column: 1; }
+.settings-rows > .settings-group > :is(input, select, .settings-range) { grid-row: 1; grid-column: 2; }
+.settings-range { display: flex; align-items: center; gap: 12px; }
+.settings-range .settings-slider { flex: 1; width: auto; }
+.settings-range .settings-slider-val { min-width: 3ch; margin: 0; }
+.settings-section-title { margin: 28px 0 2px; font-size: 13.5px; font-weight: 800; color: var(--ink); }
 .elicit-message { margin: 0 0 20px; white-space: pre-wrap; line-height: 1.5; color: var(--text-primary); }
 .settings-hint { display: block; margin-top: 6px; font-size: 12px; line-height: 1.4; color: var(--text-secondary); opacity: 0.8; }
 
@@ -476,20 +496,10 @@ kbd { font: 500 10.5px var(--code); padding: 0 4px; border: 1px solid currentCol
 .settings-slider { width: 85%; vertical-align: middle; accent-color: var(--accent); }
 .settings-slider-val { margin-left: 12px; font-size: 14px; color: var(--accent); font-weight: 700; }
 
-.settings-checkbox-group { margin-bottom: 16px; font-size: 14px; cursor: pointer; display: flex; align-items: center; color: var(--text-primary); }
+.settings-checkbox-group { margin-bottom: 16px; font-size: 14px; cursor: pointer; display: flex; flex-wrap: wrap; align-items: center; color: var(--text-primary); }
+.settings-checkbox-group > .settings-hint { flex-basis: 100%; padding-left: 28px; }
 .settings-checkbox-group input { margin-right: 12px; accent-color: var(--accent); width: 16px; height: 16px; }
 
-.settings-footer { display: flex; justify-content: flex-end; margin-top: 32px; }
-.settings-save-btn {
-  background: var(--ink);
-  color: var(--bg);
-  border: none;
-  padding: 7px 18px;
-  border-radius: 999px;
-  cursor: pointer;
-  font-weight: 600;
-}
-.settings-save-btn:hover { opacity: .88; }
 
 .preview-canvas { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
 .preview-header { padding: 6px 8px; border-bottom: 1px solid var(--line); background: var(--side); display: flex; justify-content: space-between; align-items: center; }
