@@ -528,7 +528,6 @@ function App() {
 
 ${text}` : text); focusComposer(); }}
                 onRunInTerminal={runInTerminal}
-                onError={text => chat.setNotice({ kind: 'error', text })}
                 onCount={setUnreviewed}
               />
             </div>

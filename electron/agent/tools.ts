@@ -624,7 +624,7 @@ const TOOLS: Record<string, Tool> = {
       const rel = relOf(ctx, abs);
       const d = await ctx.permit({
         kind: 'edit', path: abs,
-        request: { tool: 'write_file', title: `${st ? 'Üzerine yaz' : 'Oluştur'}: ${rel}`, before: old?.text.replace(/\r\n/g, '\n') ?? '', after: content.replace(/\r\n/g, '\n') },
+        request: { tool: 'write_file', title: `${st ? 'Üzerine yaz' : 'Oluştur'}: ${rel}`, path: rel, before: old?.text.replace(/\r\n/g, '\n') ?? '', after: content.replace(/\r\n/g, '\n') },
       });
       if (!d.allow) return denied(d);
       checkpoint(ctx, abs, before);

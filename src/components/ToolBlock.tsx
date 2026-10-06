@@ -1,5 +1,6 @@
-import React, { createContext, useContext, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState } from 'react';
 import type { EditDiff, Message, ToolCall } from '../types';
+import { colorizeDiff } from '../monaco';
 
 type DiffLine = { type: 'same' | 'add' | 'del'; text: string; n?: number } | null;
 
@@ -36,21 +37,34 @@ export function lineDiff(before: string, after: string, context = 2): DiffLine[]
   return out;
 }
 
-export const DiffView: React.FC<{ lines: DiffLine[] }> = ({ lines }) => (
-  <div className="diff-view">
-    {lines.length === 0 && <div className="diff-line diff-line--same">(değişiklik yok)</div>}
-    {lines.slice(0, 600).map((l, k) => l === null
-      ? <div key={k} className="diff-line diff-line--gap">⋯</div>
-      : (
-        <div key={k} className={`diff-line diff-line--${l.type}`}>
-          <span className="diff-line-no">{l.n}</span>
-          <span className="diff-line-marker">{l.type === 'add' ? '+' : l.type === 'del' ? '-' : ' '}</span>
-          <span className="diff-line-text">{l.text}</span>
-        </div>
-      ))}
-    {lines.length > 600 && <div className="diff-line diff-line--gap">… {lines.length - 600} satır daha</div>}
-  </div>
-);
+const MARK = { add: '+', del: '-', same: ' ' } as const;
+
+/** path verilirse satırlar editörle aynı renklerle boyanır (boyanana kadar düz metin). */
+export const DiffView: React.FC<{ lines: DiffLine[]; path?: string }> = ({ lines, path }) => {
+  const shown = lines.slice(0, 600);
+  const unified = shown.map(l => (l ? MARK[l.type] + l.text : ' ')).join('\n');
+  const [html, setHtml] = useState<string[]>([]);
+  useEffect(() => {
+    let live = true;
+    if (path) colorizeDiff(unified.split('\n'), path).then(h => { if (live) setHtml(h); });
+    return () => { live = false; };
+  }, [unified, path]);
+  return (
+    <div className="diff-view">
+      {lines.length === 0 && <div className="diff-line diff-line--same">(değişiklik yok)</div>}
+      {shown.map((l, k) => l === null
+        ? <div key={k} className="diff-line diff-line--gap">⋯</div>
+        : (
+          <div key={k} className={`diff-line diff-line--${l.type}`}>
+            <span className="diff-line-no">{l.n}</span>
+            <span className="diff-line-marker">{MARK[l.type]}</span>
+            {html[k] ? <span className="diff-line-text" dangerouslySetInnerHTML={{ __html: html[k] }} /> : <span className="diff-line-text">{l.text}</span>}
+          </div>
+        ))}
+      {lines.length > 600 && <div className="diff-line diff-line--gap">… {lines.length - 600} satır daha</div>}
+    </div>
+  );
+};
 
 export const editDiffLines = (d: EditDiff): DiffLine[] => [
   ...d.removed.map((text, k) => ({ type: 'del' as const, text, n: d.startLine + k })),
@@ -120,7 +134,7 @@ export const ToolBlock: React.FC<Props> = ({ call, result, pending }) => {
         {arg && <span className="tool-arg">({arg})</span>}
       </div>
       {summary && <div className="tool-sub">⎿ {summary}</div>}
-      {meta?.diff && <DiffView lines={editDiffLines(meta.diff)} />}
+      {meta?.diff && <DiffView lines={editDiffLines(meta.diff)} path={meta.diff.path} />}
       {meta?.todos && (
         <ul className="todo-list">
           {meta.todos.map((t, k) => (

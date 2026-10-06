@@ -252,7 +252,8 @@ export interface PermissionRequest {
   title: string;
   command?: string;
   diff?: EditDiff;
-  /** write_file: dosyanın eski ve yeni tam hali. */
+  /** write_file: dosyanın eski ve yeni tam hali; path farkı boyamak için (dil uzantıdan). */
+  path?: string;
   before?: string;
   after?: string;
   plan?: string;

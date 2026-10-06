@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { monaco } from '../monaco';
+import { colorizeDiff, type monaco } from '../monaco';
 import type { Message } from '../types';
 import { countLines, hunkPatch, lineNumbers, parseDiff, type FileDiff } from '../hunks';
 import { isAbs, joinPath, relPath } from '../paths';
@@ -19,7 +19,6 @@ interface Props {
   /** Satır yorumlarını yazma kutusuna ekler. */
   onComments: (text: string) => void;
   onRunInTerminal: (cmd: string) => void;
-  onError: (text: string) => void;
   /** İncelenmemiş (hazırlanmamış) dosya sayısı: sekme rozeti. */
   onCount: (n: number) => void;
 }
@@ -44,7 +43,7 @@ export function agentEdits(messages: Message[], root: string, turn: boolean): st
 const edited = (messages: Message[], root: string, top: string, scope: Scope) =>
   new Set(agentEdits(messages, root, scope === 'turn').map(p => relPath(top, p).toLowerCase()));
 
-export const ChangesPane: React.FC<Props> = ({ root, active, messages, onOpen, onComments, onRunInTerminal, onError, onCount }) => {
+export const ChangesPane: React.FC<Props> = ({ root, active, messages, onOpen, onComments, onRunInTerminal, onCount }) => {
   /** undefined: yükleniyor, null: git deposu değil. */
   const [top, setTop] = useState<string | null | undefined>(undefined);
   const [files, setFiles] = useState<Entry[]>([]);
@@ -56,6 +55,10 @@ export const ChangesPane: React.FC<Props> = ({ root, active, messages, onOpen, o
   const [draft, setDraft] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  /** Dosya → parça → satır HTML'i (editör renkleri); boş dizi: boyanıyor. */
+  const colored = useRef(new WeakMap<Entry, string[][]>());
+  const [, repaint] = useState(0);
   const countRef = useRef(onCount);
   countRef.current = onCount;
   const activeRef = useRef(active);
@@ -104,14 +107,24 @@ export const ChangesPane: React.FC<Props> = ({ root, active, messages, onOpen, o
     return () => { clearTimeout(t); offs.forEach(f => f()); };
   }, [root, active]);
 
-  useEffect(() => { setComments([]); setForm(null); }, [root]);
+  useEffect(() => { setComments([]); setForm(null); setError(''); }, [root]);
+
+  const isOpen = (f: Entry) => toggled.has(f.path) !== f.hunks.reduce((n, h) => n + h.lines.length, 0) <= BIG;
+  // Açık dosyaların farkı editörle aynı renklerle boyanır; boyanana kadar düz metin görünür.
+  useEffect(() => {
+    for (const f of files) if (!f.binary && isOpen(f) && !colored.current.has(f)) {
+      colored.current.set(f, []);
+      Promise.all(f.hunks.map(h => colorizeDiff(h.lines, f.path))).then(c => { colored.current.set(f, c); repaint(n => n + 1); });
+    }
+  }, [files, toggled]);
 
   const act = async (label: string, args: string[], input?: string) => {
     if (!top || busy) return false;
     setBusy(label);
+    setError('');
     const r = await gitAt(top, args, input);
     setBusy('');
-    if (!r.ok) onError(r.err || `git ${args[0]} başarısız oldu.`);
+    if (!r.ok) setError(r.err.trim() || `git ${args[0]} başarısız oldu.`);
     load();
     return r.ok;
   };
@@ -134,20 +147,24 @@ export const ChangesPane: React.FC<Props> = ({ root, active, messages, onOpen, o
   const acceptAll = () => act('accept', ['add', '--', ...shown.map(f => spec(f.path))]);
 
   const commit = async () => {
-    const msg = message.trim();
-    if (!msg) { onError('Commit mesajı yaz ya da ✨ ile yazdır.'); return; }
     if (!staged) {
-      if (!files.length) { onError('Commit edilecek değişiklik yok.'); return; }
+      if (!files.length) { setError('Commit edilecek değişiklik yok.'); return; }
       if (!window.confirm('Kabul edilmiş (hazırlanmış) değişiklik yok. Tüm değişiklikler kabul edilip commit edilsin mi?')) return;
       if (!await act('stage', ['add', '-A'])) return;
     }
-    if (await act('commit', ['commit', '-m', msg])) setMessage('');
+    // Mesaj boşsa model yazar (hazırlanan değişikliklerden); yazamazsa hata burada görünür.
+    const msg = message.trim() || await writeMessage();
+    if (msg && await act('commit', ['commit', '-m', msg])) setMessage('');
   };
+  /** Commit mesajını model yazar ve kutuya koyar; hata olursa boş döner. */
   const writeMessage = async () => {
     setBusy('ai');
+    setError('');
     const r = await window.sagentAPI.gitCommitMessage(top);
     setBusy('');
-    if (r.error) onError(r.error); else setMessage(r.text);
+    if (r.error) { setError(r.error); return ''; }
+    setMessage(r.text);
+    return r.text.trim();
   };
 
   const sendComments = () => {
@@ -161,8 +178,7 @@ export const ChangesPane: React.FC<Props> = ({ root, active, messages, onOpen, o
   };
 
   const file = (f: Entry) => {
-    const c = countLines(f.hunks), size = f.hunks.reduce((n, h) => n + h.lines.length, 0);
-    const open = toggled.has(f.path) !== size <= BIG;
+    const c = countLines(f.hunks), open = isOpen(f);
     return (
       <section key={f.path} className="file">
         <div className="fh">
@@ -194,12 +210,16 @@ export const ChangesPane: React.FC<Props> = ({ root, active, messages, onOpen, o
               {h.lines.map((l, li) => {
                 const key = `${f.path}:${hi}:${li}`, line = nums[li];
                 const kind = l[0] === '+' ? 'p' : l[0] === '-' ? 'm' : '';
+                const html = colored.current.get(f)?.[hi]?.[li];
                 return (
                   <React.Fragment key={li}>
                     <div className={`dl ${kind}`}>
                       {line > 0 && <button className="addc" onClick={() => { setForm({ key, path: f.path, line }); setDraft(''); }} title={`${line}. satıra yorum ekle`} aria-label={`${line}. satıra yorum ekle`}>+</button>}
                       <span className="ln">{line || ''}</span>
-                      <code onDoubleClick={() => line > 0 && onOpen(abs(f.path), { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 })}>{l.replace(/\r$/, '') || ' '}</code>
+                      <code onDoubleClick={() => line > 0 && onOpen(abs(f.path), { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 })}>
+                        <span className="dk">{l[0] || ' '}</span>
+                        {html ? <span dangerouslySetInnerHTML={{ __html: html }} /> : l.slice(1).replace(/\r$/, '')}
+                      </code>
                     </div>
                     {comments.filter(c => c.key === key).map((c, ci) => (
                       <div key={ci} className="cmt"><p>{c.text}</p><button className="link" onClick={() => setComments(cs => cs.filter(x => x !== c))}>Sil</button></div>
@@ -261,11 +281,12 @@ export const ChangesPane: React.FC<Props> = ({ root, active, messages, onOpen, o
             <button className="b xs pri" onClick={sendComments} title="Yorumlar yazma kutusuna eklenir; gönder ile ajan düzeltir">Sohbete ekle</button>
           </div>
         )}
+        {error && <pre className="mcp-error pferr" role="alert">{error}</pre>}
         <div className="pfoot">
           <label htmlFor="commit-msg">{staged ? `${staged} dosya kabul edildi; commit'e hazır.` : 'Kabul ettiğin değişiklikler commit edilir.'}</label>
-          <input id="commit-msg" value={message} onChange={e => setMessage(e.target.value)} placeholder="Commit mesajı" onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) commit(); }} />
+          <input id="commit-msg" value={message} onChange={e => setMessage(e.target.value)} placeholder="Commit mesajı (boş bırakırsan model yazar)" onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) commit(); }} />
           <button className="ib" onClick={writeMessage} disabled={!!busy} title="Mesajı model yazsın" aria-label="Commit mesajını model yazsın">✨</button>
-          <button className="b pri" onClick={commit} disabled={!!busy}>{busy === 'commit' ? 'Commit ediliyor…' : 'Commit et'}</button>
+          <button className="b pri" onClick={commit} disabled={!!busy}>{busy === 'commit' ? 'Commit ediliyor…' : busy === 'ai' ? 'Mesaj yazılıyor…' : 'Commit et'}</button>
           <button className="b" onClick={() => act('push', ['push'])} disabled={!!busy} title="git push">{busy === 'push' ? 'Gönderiliyor…' : 'Push et'}</button>
           <button className="b ghost" onClick={() => onRunInTerminal('gh pr create --fill')} title="GitHub CLI ile PR açar (terminalde, Enter'a sen basarsın)">PR aç</button>
         </div>

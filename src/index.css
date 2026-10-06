@@ -271,7 +271,7 @@ button.row:focus-visible { outline: 2px solid var(--run); outline-offset: -2px; 
 .dl { position: relative; display: flex; font: 12.5px/1.65 var(--code); }
 .dl code { flex: 1; min-width: 0; padding: 0 12px 0 8px; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
 .dl.p { background: var(--add-bg); } .dl.m { background: var(--del-bg); }
-.dl.p code::first-letter { color: var(--add); } .dl.m code::first-letter { color: var(--del); }
+.dl .dk { user-select: none; } .dl.p .dk { color: var(--add); } .dl.m .dk { color: var(--del); }
 .ln { flex: none; width: 50px; padding-right: 6px; text-align: right; color: var(--faint); user-select: none; }
 .addc { position: absolute; left: 4px; top: 2px; display: grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 999px; background: var(--run); color: var(--bg); font: 700 13px/1 var(--ui); cursor: pointer; opacity: 0; }
 .dl:hover .addc, .addc:focus-visible { opacity: 1; }
@@ -286,6 +286,7 @@ button.row:focus-visible { outline: 2px solid var(--run); outline-offset: -2px; 
 .pdock { position: sticky; bottom: 0; z-index: 3; margin-top: auto; }
 .pfoot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line); background: var(--side); font-size: 13px; }
 .pfoot--cmt { background: var(--run-bg); }
+.pferr { margin: 0; padding: 8px 12px; border-top: 1px solid var(--line); background: var(--side); font-size: 12px; }
 .pfoot label { width: 100%; font-size: 12px; color: var(--faint); }
 .pfoot input { flex: 1; min-width: 120px; height: 30px; padding: 0 9px; border: 1px solid var(--line2); border-radius: 10px; outline: 0; background: var(--bg); }
 .pfoot input:focus { border-color: var(--faint); }

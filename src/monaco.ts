@@ -46,4 +46,28 @@ monaco.editor.defineTheme('sagent', {
   },
 });
 
+/** Dosya adından Monaco dil kimliği (tanınmazsa plaintext). */
+export function languageOf(path: string): string {
+  const name = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1).toLowerCase();
+  const ext = name.includes('.') ? name.slice(name.lastIndexOf('.')) : '';
+  return monaco.languages.getLanguages().find(l => l.filenames?.some(f => f.toLowerCase() === name) || (!!ext && l.extensions?.includes(ext)))?.id ?? 'plaintext';
+}
+
+/**
+ * Birleşik fark satırlarını ("+", "-", " " önekli) editörle aynı renklerle boyar: satır başına HTML (önek hariç), dil tanınmazsa boş.
+ * Eski taraf (silinen + bağlam) ve yeni taraf (eklenen + bağlam) ayrı boyanır ki çok satırlı yorum ve dizeler doğru kalsın.
+ * ponytail: parça dosyanın ortasından başlar; gömülü dilin (HTML içindeki script) başı parçada yoksa o kısım düz kalır.
+ */
+export async function colorizeDiff(lines: string[], path: string): Promise<string[]> {
+  const lang = languageOf(path);
+  const out: string[] = [];
+  if (lang === 'plaintext') return out;
+  for (const skip of ['+', '-']) {
+    const idx = lines.flatMap((l, i) => (l[0] === skip ? [] : [i]));
+    const html = (await monaco.editor.colorize(idx.map(i => lines[i].slice(1).replace(/\r$/, '')).join('\n'), lang, { tabSize: 4 })).replace(/&#160;|\u00a0/g, ' ').split('<br/>'); // kopyalanan kodda bölünmez boşluk kalmasın
+    idx.forEach((i, k) => { if (skip === '-' || lines[i][0] === '-') out[i] = html[k]; });
+  }
+  return out;
+}
+
 export { monaco };
