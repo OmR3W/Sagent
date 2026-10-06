@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { FileItem } from '../types';
-import { dirName, joinPath, samePath } from '../paths';
+import { dirName, joinPath, pathKey, samePath } from '../paths';
 
 interface Props {
   root: string;
   activeFile: string | null;
   contextFiles: string[];
+  /** Ajanın değiştirdiği dosyalar: küçük harfli tam yol → sohbet adı (turuncu nokta). */
+  marks: Map<string, string>;
   onOpen: (path: string) => void;
   onToggleContext: (path: string) => void;
 }
@@ -14,7 +16,7 @@ const sortItems = (items: FileItem[]) =>
   items.filter(f => f.name !== '.git').sort((a, b) => (a.isDirectory === b.isDirectory ? a.name.localeCompare(b.name) : a.isDirectory ? -1 : 1));
 
 /** Proje ağacı: klasörler açıldıkça yüklenir; diskteki değişiklikler (ajan, terminal) izleyiciyle yansır. */
-export const FileTree: React.FC<Props> = ({ root, activeFile, contextFiles, onOpen, onToggleContext }) => {
+export const FileTree: React.FC<Props> = ({ root, activeFile, contextFiles, marks, onOpen, onToggleContext }) => {
   const [children, setChildren] = useState<Record<string, FileItem[]>>({});
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const loaded = useRef(children);
@@ -46,35 +48,41 @@ export const FileTree: React.FC<Props> = ({ root, activeFile, contextFiles, onOp
     setExpanded(next);
   };
 
-  const render = (dir: string, depth: number): React.ReactNode =>
+  const keys = [...marks.keys()];
+  const render = (dir: string): React.ReactNode =>
     children[dir]?.map(f => {
-      const p = joinPath(dir, f.name);
-      const open = expanded.has(p);
+      const p = joinPath(dir, f.name), lp = pathKey(p);
+      if (f.isDirectory) {
+        const open = expanded.has(p);
+        const inside = keys.some(k => k.startsWith(lp) && k[lp.length] === '/');
+        return (
+          <React.Fragment key={p}>
+            <button className="fbtn dir" aria-expanded={open} onClick={() => toggle(p)} title={inside ? `${f.name}: içinde ajanın değiştirdiği dosyalar var` : p}>
+              <span className="chev">›</span><span className="tt">{f.name}</span>{inside && <i className="ic wait" aria-hidden="true" />}
+            </button>
+            {open && <div className="tree">{render(p)}</div>}
+          </React.Fragment>
+        );
+      }
+      const mark = marks.get(lp);
       const inContext = contextFiles.some(c => samePath(c, p));
       return (
-        <React.Fragment key={p}>
-          <div
-            className={`tree-item ${activeFile && samePath(activeFile, p) ? 'tree-item--active' : ''}`}
-            style={{ paddingLeft: 8 + depth * 12 }}
-            onClick={() => (f.isDirectory ? toggle(p) : onOpen(p))}
-            title={p}
+        <div key={p} className="sitem">
+          <button className={`ses ${activeFile && samePath(activeFile, p) ? 'on' : ''}`} onClick={() => onOpen(p)} title={mark ? `"${mark}" sohbeti değiştirdi; commit edilmedi` : p}>
+            <span className="tt">{f.name}</span>
+            {mark && <><i className="ic wait" aria-hidden="true" /><span className="sr">{mark} sohbeti değiştirdi</span></>}
+          </button>
+          <button
+            className={`tx fctx ${inContext ? 'on' : ''}`}
+            onClick={() => onToggleContext(p)}
+            title={inContext ? 'Sohbet bağlamından çıkar' : 'Sohbete ekle (@)'}
+            aria-pressed={inContext}
           >
-            <span className="tree-twisty">{f.isDirectory ? (open ? '▾' : '▸') : ''}</span>
-            <span className={`tree-name ${f.isDirectory ? 'tree-name--dir' : ''}`}>{f.name}</span>
-            {!f.isDirectory && (
-              <button
-                className={`tree-context ${inContext ? 'tree-context--on' : ''}`}
-                onClick={e => { e.stopPropagation(); onToggleContext(p); }}
-                title={inContext ? 'Sohbet bağlamından çıkar' : 'Sohbete ekle (@)'}
-              >
-                @
-              </button>
-            )}
-          </div>
-          {f.isDirectory && open && render(p, depth + 1)}
-        </React.Fragment>
+            @
+          </button>
+        </div>
       );
     });
 
-  return <div className="tree">{render(root, 0)}</div>;
+  return <>{render(root)}</>;
 };

@@ -4,10 +4,12 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { Worktree } from '../src/types.ts'
 
-/** git komutu (kabuksuz). Kimlik bilgisi isterse takılmasın: terminal istemi kapalı. */
-export const git = (root: string, args: string[]) => new Promise<{ ok: boolean; out: string; err: string }>(res =>
-  execFile('git', args, { cwd: root, maxBuffer: 64 << 20, timeout: 120_000, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
-    (e, out, err) => res({ ok: !e, out, err: (err || e?.message || '').trim() })))
+/** git komutu (kabuksuz). Kimlik bilgisi isterse takılmasın: terminal istemi kapalı. input: stdin (ör. git apply'a yama). */
+export const git = (root: string, args: string[], input?: string) => new Promise<{ ok: boolean; out: string; err: string }>(res => {
+  const p = execFile('git', args, { cwd: root, maxBuffer: 64 << 20, timeout: 120_000, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
+    (e, out, err) => res({ ok: !e, out, err: (err || e?.message || '').trim() }))
+  if (input !== undefined) p.stdin?.end(input)
+})
 
 /**
  * Sohbete ayrı çalışma kopyası: <git dizini>/sagent-worktrees/<ad>, dal sagent/<ad>, HEAD'den.

@@ -4,6 +4,12 @@ import type { Notice } from '../hooks/useChat';
 import { fold } from '../text';
 import { MessageBubble } from './MessageBubble';
 import { PermissionCard } from './PermissionCard';
+import { ToolDetail } from './ToolBlock';
+import { agentEdits } from './ChangesPane';
+import { relPath } from '../paths';
+
+/** Özet: yalnız konuşma (adımlar gizli); Normal: adımlar kapalı; Ayrıntılı: araç çıktıları açık. */
+export type ChatView = 'ozet' | 'normal' | 'detay';
 
 interface Props {
   messages: Message[];
@@ -18,6 +24,12 @@ interface Props {
   onFork: (id: string) => void;
   onApplyCode: (code: string) => void;
   onRunCommand: (cmd: string) => void;
+  onOpenFile: (path: string) => void;
+  /** Son turda değişen dosyalar kartındaki "İncele": Değişiklikler panelini açar. */
+  onReview: () => void;
+  view: ChatView;
+  /** Ajanın çalıştığı klasör (göreli yol göstermek için). */
+  root: string | null;
   /** Sohbet aramasından gelindi: index'teki mesaja kaydır, sorguyu vurgula (n her açılışta değişir). */
   focus?: { index: number; query: string; n: number } | null;
 }
@@ -97,10 +109,11 @@ export const ChatArea: React.FC<Props> = (p) => {
   }, [p.focus]);
 
   const { streaming, running } = p;
+  const changed = !running && p.root ? agentEdits(p.messages, p.root, true) : [];
   const statusText = p.status || (streaming.reasoning && !streaming.text ? 'Düşünüyor…' : streaming.text ? 'Yazıyor…' : 'Çalışıyor…');
 
   return (
-    <div className="chat-area" ref={containerRef} onScroll={() => setShowScrollButton(!nearBottom())}>
+    <div className={`chat-area chat-area--${p.view}`} ref={containerRef} onScroll={() => setShowScrollButton(!nearBottom())}>
       <div className="chat-message-list">
         {!p.messages.length && !running && (
           <div className="chat-empty">
@@ -109,7 +122,23 @@ export const ChatArea: React.FC<Props> = (p) => {
             <div className="chat-empty-hint">Shift+Tab ile izin modunu değiştir · Esc ile durdur · Esc Esc zaman çizelgesi</div>
           </div>
         )}
-        {list}
+        <ToolDetail value={p.view === 'detay'}>{list}</ToolDetail>
+        {changed.length > 0 && (
+          <div className="chg">
+            <div className="chh">
+              <b>Bu turda {changed.length} dosya değişti</b>
+              <span className="sp" />
+              <button className="b xs" onClick={p.onReview}>İncele</button>
+            </div>
+            {changed.slice(0, 8).map(f => (
+              <button key={f} className="cf" onClick={() => p.onOpenFile(f)} title={f}>
+                <code>{relPath(p.root, f)}</code>
+                <span className="st">aç</span>
+              </button>
+            ))}
+            {changed.length > 8 && <button className="cf" onClick={p.onReview}><code>{changed.length - 8} dosya daha</code></button>}
+          </div>
+        )}
         {running && (streaming.reasoning || streaming.text) && (
           <div className="message-row message-row--assistant">
             {streaming.reasoning && (

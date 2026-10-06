@@ -30,7 +30,7 @@ interface Options {
   clearContextFiles: () => void;
   mode: PermissionMode;
   onModeChange: (m: PermissionMode) => void;
-  saveSession: (id: string, messages: Message[], worktree?: Worktree, title?: string, goal?: Goal) => void;
+  saveSession: (id: string, messages: Message[], worktree?: Worktree, title?: string, goal?: Goal, project?: string | null) => void;
   deleteSession: (id: string) => void;
   /** Gönderim anındaki editör bağlamı (açık dosya / seçim). */
   getIdeContext: () => IdeContext | null;
@@ -101,7 +101,7 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     views.current.set(id, { ...v, ...p });
     if (id === chatIdRef.current || 'running' in p || 'asks' in p) render();
   };
-  const save = (id: string, msgs: Message[]) => saveSession(id, msgs, get(id).worktree, get(id).title, get(id).goal);
+  const save = (id: string, msgs: Message[]) => saveSession(id, msgs, get(id).worktree, get(id).title, get(id).goal, currentPath);
   const notify = (body: string, always = false) => {
     if (always || !document.hasFocus()) window.sagentAPI.showNotification('Sagent', body);
   };

@@ -43,6 +43,9 @@ interface ChatInputProps {
   onToggleContextChat: (c: ChatRef) => void;
   /** Esc Esc (boştayken): zaman çizelgesi. */
   onTimeline: () => void;
+  /** Durum satırında gösterilen model; null = bağlantı yok. */
+  model: string | null;
+  onSettings: () => void;
 }
 
 interface McpResourceRef { server: string; uri: string; name: string; description?: string }
@@ -82,7 +85,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   input, onInputChange, onSend, onStop, running, isConnected,
   contextFiles, onToggleContextFile, attachedImage, onImageAttach, element, onDismissElement, onNote,
   root, ide, onDismissIde, mode, onModeChange, onCycleMode, agents, agent, onAgentChange, usage, queued, btw, onCloseBtw,
-  sessions, contextChats, onToggleContextChat, onTimeline,
+  sessions, contextChats, onToggleContextChat, onTimeline, model, onSettings,
 }) => {
   const [projectFiles, setProjectFiles] = useState<string[]>([]);
   const [mcpResources, setMcpResources] = useState<McpResourceRef[]>([]);
@@ -105,7 +108,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       if (btw) onCloseBtw();
       else if (running) onStop();
-      else if (e.target === document.body || (e.target as Element).closest?.('.chat-panel')) {
+      else if (e.target === document.body || (e.target as Element).closest?.('.center')) {
         if (Date.now() - lastEsc.current < 500) { lastEsc.current = 0; onTimeline(); } else lastEsc.current = Date.now();
       }
     };
@@ -235,151 +238,139 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     usage?.cachedTokens !== undefined && `Önbellekten: ${usage.cachedTokens.toLocaleString()} token`,
   ].filter(Boolean).join('\n');
 
+  const item = (key: string, i: number, active: boolean, pick: () => void, body: React.ReactNode, el?: (el: HTMLButtonElement | null) => void) => (
+    <button
+      key={key}
+      type="button"
+      className={active ? 'sel' : ''}
+      ref={el}
+      onMouseDown={e => { e.preventDefault(); pick(); }}
+      onMouseEnter={() => setSelectedIndex(i)}
+    >
+      {body}
+    </button>
+  );
+
   return (
-    <div className="chat-input-container">
-      <div className="chat-input-box">
-        {attachedImage && (
-          <div className="chat-attachment-preview">
-            <img src={attachedImage} alt="Ek" />
-            <button onClick={() => onImageAttach(null)}>✕</button>
-          </div>
-        )}
-
-        {(contextFiles.length > 0 || contextChats.length > 0 || ide || element) && (
-          <div className="message-attached">
-            {element && (
-              <span className="file-chip" title={`${element.url}\n${element.selector}\nMesajla birlikte seçilen öğe olarak gider`}>
-                ◎ {element.selector.split(' > ').pop()} <button onClick={onDismissElement} title="Bu mesajda gönderme">✕</button>
-              </span>
-            )}
-            {ide && (
-              <span className="file-chip file-chip--ide" title={`${ide.path}\nMesajla birlikte editör bağlamı olarak gider`}>
-                ⧉ {ideLabel(ide)} <button onClick={onDismissIde} title="Bu mesajda gönderme">✕</button>
-              </span>
-            )}
-            {contextFiles.map(f => (
-              <span key={f} className="file-chip" title={f}>
-                @{baseName(f)} <button onClick={() => onToggleContextFile(f)}>✕</button>
-              </span>
-            ))}
-            {contextChats.map(c => (
-              <span key={c.id} className="file-chip file-chip--chat" title={`Geçmiş sohbet: ${c.title}\nİçeriği mesajla birlikte modele gider`}>
-                💬 {c.title} <button onClick={() => onToggleContextChat(c)}>✕</button>
-              </span>
-            ))}
-          </div>
-        )}
-
+    <div className="dock">
+      <div className="composer">
         {atItems.length > 0 && (
-          <div className="chat-mention-menu">
-            {atItems.map((it, i) => (
-              <div
-                key={atKey(it)}
-                className={`chat-mention-item ${i === selectedIndex ? 'chat-mention-item--active' : ''}`}
-                ref={i === selectedIndex ? el => el?.scrollIntoView({ block: 'nearest' }) : undefined}
-                onMouseDown={e => { e.preventDefault(); pickAt(it); }}
-                onMouseEnter={() => setSelectedIndex(i)}
-              >
-                {'chat' in it
-                  ? <>💬 {it.chat.title} <span className="chat-mention-dir">geçmiş sohbet · {new Date(it.chat.updatedAt).toLocaleDateString()}</span></>
-                  : 'resource' in it ? <>🔗 {it.resource.name} <span className="chat-mention-dir" title={it.resource.description}>{it.resource.server}:{it.resource.uri}</span></>
-                  : <>{baseName(it.file)} <span className="chat-mention-dir">{dirName(it.file)}</span></>}
-              </div>
-            ))}
+          <div className="menu" role="listbox">
+            {atItems.map((it, i) => item(atKey(it), i, i === selectedIndex, () => pickAt(it),
+              'chat' in it
+                ? <>{it.chat.title}<span>geçmiş sohbet · {new Date(it.chat.updatedAt).toLocaleDateString()}</span></>
+                : 'resource' in it ? <>{it.resource.name}<span title={it.resource.description}>{it.resource.server}:{it.resource.uri}</span></>
+                : <>{baseName(it.file)}<span>{dirName(it.file)}</span></>,
+              i === selectedIndex ? el => el?.scrollIntoView({ block: 'nearest' }) : undefined))}
           </div>
         )}
-
         {slashMatches.length > 0 && (
-          <div className="chat-mention-menu">
-            {slashMatches.map((c, i) => (
-              <div
-                key={c.name}
-                className={`chat-mention-item ${i === selectedIndex ? 'chat-mention-item--active' : ''}`}
-                onMouseDown={e => { e.preventDefault(); pickCommand(c); }}
-                onMouseEnter={() => setSelectedIndex(i)}
-              >
-                /{c.name} <span className="chat-mention-dir">{c.hint ? `${c.hint} · ` : ''}{c.description}</span>
-              </div>
-            ))}
+          <div className="menu" role="listbox">
+            {slashMatches.map((c, i) => item(c.name, i, i === selectedIndex, () => pickCommand(c),
+              <>/{c.name}<span>{c.hint ? `${c.hint} · ` : ''}{c.description}</span></>))}
           </div>
         )}
-
         {noteTargets.length > 0 && (
-          <div className="chat-mention-menu">
-            {noteTargets.map((t, i) => (
-              <div
-                key={t.target}
-                className={`chat-mention-item ${i === selectedIndex % noteTargets.length ? 'chat-mention-item--active' : ''}`}
-                onMouseDown={e => { e.preventDefault(); onNote(t.target); }}
-                onMouseEnter={() => setSelectedIndex(i)}
-              >
-                # {t.label} <span className="chat-mention-dir">{t.hint}</span>
-              </div>
-            ))}
+          <div className="menu" role="listbox">
+            <div className="mh">Notu hangi hafızaya ekleyeyim?</div>
+            {noteTargets.map((t, i) => item(t.target, i, i === selectedIndex % noteTargets.length, () => onNote(t.target),
+              <>{t.label}<span>{t.hint}</span></>))}
           </div>
         )}
 
         {btw && (
-          <div className="chat-btw">
-            <div className="chat-btw-head">
-              <span className="chat-btw-q" title={btw.question}>/btw {btw.question}</span>
-              <button onClick={onCloseBtw} title="Kapat (Esc)">✕</button>
+          <div className="btw">
+            <div className="qh">
+              <span className="tt" title={btw.question}>/btw {btw.question}</span>
+              <button className="tx" onClick={onCloseBtw} title="Kapat (Esc)" aria-label="Kapat">✕</button>
             </div>
-            <div className="chat-btw-body">
-              {btw.error ? <span className="chat-btw-error">{btw.error}</span>
+            <div className="btw-body">
+              {btw.error ? <span className="r">{btw.error}</span>
                 : btw.text ? <Markdown>{btw.text}</Markdown>
                 : <span className="status-line"><span className="status-spinner">✻</span> Yanıtlanıyor…</span>}
             </div>
-            {btw.done && !btw.error && <div className="chat-btw-foot">Konuşmaya eklenmedi · Esc ile kapat</div>}
+            {btw.done && !btw.error && <div className="qh">Konuşmaya eklenmedi · Esc ile kapat</div>}
           </div>
         )}
 
-        {queued.map(m => (
-          <div key={m.id} className="chat-queued" title="Ajan bir sonraki adımda görecek">⏳ {m.content}</div>
-        ))}
+        {queued.length > 0 && (
+          <div className="queue">
+            <div className="qh">Sırada · ajan bir sonraki adımda görecek</div>
+            {queued.map((m, i) => <div key={m.id} className="qi"><span className="qn">{i + 1}</span><span className="qt">{m.content}</span></div>)}
+          </div>
+        )}
+
+        {(attachedImage || contextFiles.length > 0 || contextChats.length > 0 || ide || element) && (
+          <div className="attach">
+            {attachedImage && (
+              <span className="chip"><img src={attachedImage} alt="Ek görsel" className="thumb" />görsel<button className="x" onClick={() => onImageAttach(null)} aria-label="Görseli kaldır">×</button></span>
+            )}
+            {element && (
+              <span className="chip" title={`${element.url}\n${element.selector}\nMesajla birlikte seçilen öğe olarak gider`}>
+                ◎ {element.selector.split(' > ').pop()}<button className="x" onClick={onDismissElement} title="Bu mesajda gönderme" aria-label="Öğeyi kaldır">×</button>
+              </span>
+            )}
+            {ide && (
+              <span className="chip run" title={`${ide.path}\nMesajla birlikte editör bağlamı olarak gider`}>
+                {ideLabel(ide)}<button className="x" onClick={onDismissIde} title="Bu mesajda gönderme" aria-label="Editör bağlamını kaldır">×</button>
+              </span>
+            )}
+            {contextFiles.map(f => (
+              <span key={f} className="chip" title={f}>
+                @{baseName(f)}<button className="x" onClick={() => onToggleContextFile(f)} aria-label={`${baseName(f)} kaldır`}>×</button>
+              </span>
+            ))}
+            {contextChats.map(c => (
+              <span key={c.id} className="chip" title={`Geçmiş sohbet: ${c.title}\nİçeriği mesajla birlikte modele gider`}>
+                {c.title}<button className="x" onClick={() => onToggleContextChat(c)} aria-label={`${c.title} kaldır`}>×</button>
+              </span>
+            ))}
+          </div>
+        )}
 
         <textarea
           ref={textareaRef}
-          className="chat-textarea"
+          rows={2}
           value={input}
           onChange={handleTextChange}
           onKeyDown={handleKeyDown}
+          aria-label="Mesaj"
           placeholder={
-            !isConnected ? 'Model bağlantısı bekleniyor… (Ayarlar\'dan sağlayıcıyı kontrol et)'
-            : running ? 'Ajan çalışıyor… Yazdığın mesaj sıraya girer · Esc ile durdur'
-            : "Ne yapalım? (@ dosya ekle · / komutlar ve skill'ler)"
+            !isConnected ? 'Model bağlı değil. Aşağıdan sağlayıcıyı seç.'
+            : running ? 'Ajan çalışıyor. Yazdığın mesaj sıraya girer, Esc durdurur.'
+            : 'Ne yapılsın? @ ile dosya, / ile komut ekle'
           }
         />
-        <div className="chat-input-actions">
-          <div className="chat-input-tools">
-            <input type="file" accept="image/*" ref={fileInputRef} onChange={handleImageUpload} style={{ display: 'none' }} id="image-upload" />
-            <label htmlFor="image-upload" className="chat-attach-btn" title="Resim ekle">📎</label>
-            <select className="mode-select agent-select" value={agent} onChange={e => onAgentChange(e.target.value)} title="Sohbeti yürüten ajan (Ayarlar → Ajanlar: giriş ve özel ajanlar)">
-              <option value="">Sagent</option>
-              {agent && !agents.some(a => a.id === agent) && <option value={agent}>{agent}</option>}
-              {agents.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
-            </select>
-            <select
-              className={`mode-select mode-select--${mode}`}
-              value={mode}
-              onChange={e => onModeChange(e.target.value as PermissionMode)}
-              title={`${MODES.find(m => m.value === mode)?.hint} (Shift+Tab ile değiştir)`}
-            >
-              {MODES.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
-            </select>
-            {usageTitle && (
-              <span className={`context-usage ${pct !== null && pct >= 80 ? 'context-usage--high' : ''}`} title={usageTitle}>
-                {pct !== null ? `Bağlam %${pct}${ttft ? ` · ${ttft}` : ''}` : `İlk token ${ttft}`}
-              </span>
-            )}
-          </div>
-
-          {running ? (
-            <button className="chat-stop-btn" onClick={onStop}>Durdur</button>
-          ) : (
-            <button className="chat-send-btn" onClick={onSend} disabled={!input.trim() && !attachedImage}>Gönder</button>
-          )}
+        <div className="crow">
+          <input type="file" accept="image/*" ref={fileInputRef} onChange={handleImageUpload} hidden id="image-upload" />
+          <button type="button" className="ib" onClick={() => fileInputRef.current?.click()} title="Görsel ekle" aria-label="Görsel ekle">
+            <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>
+          </button>
+          <select
+            className={`gsel mode--${mode}`}
+            value={mode}
+            onChange={e => onModeChange(e.target.value as PermissionMode)}
+            aria-label="İzin modu"
+            title={`${MODES.find(m => m.value === mode)?.hint} (Shift+Tab ile değiştir)`}
+          >
+            {MODES.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
+          </select>
+          <select className="gsel" value={agent} onChange={e => onAgentChange(e.target.value)} aria-label="Ajan" title="Sohbeti yürüten ajan (Ayarlar → Ajanlar: giriş ve özel ajanlar)">
+            <option value="">Sagent</option>
+            {agent && !agents.some(a => a.id === agent) && <option value={agent}>{agent}</option>}
+            {agents.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </select>
+          {running
+            ? <button type="button" className="b pri" onClick={onStop} title="Ajanı durdur (Esc)">Durdur</button>
+            : <button type="button" className="b pri" onClick={onSend} disabled={!input.trim() && !attachedImage}>Gönder</button>}
         </div>
+      </div>
+      <div className="status">
+        <button className={`link ${model ? '' : 'r'}`} onClick={onSettings} title="Model ve sağlayıcı ayarları">{model ?? 'Model bağlı değil'}</button>
+        {pct !== null && (
+          <span className={pct >= 80 ? 'w' : ''} title={usageTitle}>Bağlam <span className="meter"><i style={{ width: `${Math.min(pct, 100)}%` }} /></span> %{pct}</span>
+        )}
+        {ttft && <span title={usageTitle}>İlk token {ttft}</span>}
       </div>
     </div>
   );

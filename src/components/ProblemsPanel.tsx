@@ -8,19 +8,20 @@ const ICON = ['', '⊗', '⚠', 'ⓘ'];
 interface Props {
   root: string | null;
   problems: Problems;
-  height: number;
+  /** Terminal / Sorunlar / Hata ayıklama seçici. */
+  switcher: React.ReactNode;
   onOpen: (path: string, at: monaco.IRange) => void;
   onHide: () => void;
 }
 
-export const ProblemsPanel: React.FC<Props> = ({ root, problems, height, onOpen, onHide }) => {
+export const ProblemsPanel: React.FC<Props> = ({ root, problems, switcher, onOpen, onHide }) => {
   const files = [...problems.values()].sort((a, b) => a.path.localeCompare(b.path));
   return (
-    <div className="terminal-panel" style={{ height, display: 'flex' }}>
+    <div className="terminal-panel" style={{ display: 'flex' }}>
       <div className="terminal-tabs">
-        <div className="terminal-tab terminal-tab--active"><span>Sorunlar</span></div>
+        {switcher}
         <span className="terminal-spacer" />
-        <button className="terminal-action" onClick={onHide} title="Paneli gizle (Ctrl+Shift+M)">⌄</button>
+        <button className="terminal-action" onClick={onHide} title="Paneli gizle (Ctrl+Shift+M)" aria-label="Paneli gizle">✕</button>
       </div>
       <div className="problems">
         {!files.length && <div className="problems-empty">Sorun yok. Dil sunucusu açık dosyaları denetler.</div>}

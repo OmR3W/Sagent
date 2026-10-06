@@ -12,7 +12,8 @@ interface Props {
   ref: React.Ref<TerminalHandle>;
   root: string | null;
   visible: boolean;
-  height: number;
+  /** Terminal / Sorunlar / Hata ayıklama seçici; panel başlığının solunda. */
+  switcher: React.ReactNode;
   onHide: () => void;
 }
 
@@ -20,8 +21,8 @@ interface Tab { key: number; exited: boolean; initial?: string }
 interface View { paste(text: string): void; focus(): void }
 
 const THEME = {
-  background: '#131418', foreground: '#e8e6e1', cursor: '#e0a458', selectionBackground: '#e0a45855',
-  black: '#1a1c22', red: '#e5484d', green: '#4caf7d', yellow: '#d9a441', blue: '#5b9bd5', magenta: '#c678dd', cyan: '#56b6c2', white: '#e8e6e1',
+  background: '#131416', foreground: '#e8e9ec', cursor: '#7ea6ff', selectionBackground: '#7ea6ff44',
+  black: '#1f2125', red: '#f08a80', green: '#5fca8c', yellow: '#e9a23b', blue: '#7ea6ff', magenta: '#c99bf0', cyan: '#6fcfd6', white: '#e8e9ec',
 };
 
 let nextKey = 1;
@@ -36,7 +37,7 @@ const XTerm: React.FC<{ root: string | null; active: boolean; initial?: string; 
   useEffect(() => {
     const api = window.sagentAPI;
     const term = new Terminal({
-      fontFamily: "'JetBrains Mono', 'Cascadia Code', Consolas, monospace",
+      fontFamily: "'Cascadia Mono', Consolas, monospace",
       fontSize: 13, cursorBlink: true, scrollback: 5000, theme: THEME,
     });
     const fit = new FitAddon();
@@ -100,7 +101,7 @@ const XTerm: React.FC<{ root: string | null; active: boolean; initial?: string; 
   return <div ref={box} className="xterm-box" style={{ display: active ? 'block' : 'none' }} />;
 };
 
-export const TerminalPanel: React.FC<Props> = ({ ref, root, visible, height, onHide }) => {
+export const TerminalPanel: React.FC<Props> = ({ ref, root, visible, switcher, onHide }) => {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [active, setActive] = useState(0);
   const views = useRef(new Map<number, View>());
@@ -131,8 +132,9 @@ export const TerminalPanel: React.FC<Props> = ({ ref, root, visible, height, onH
   }));
 
   return (
-    <div className="terminal-panel" style={{ display: visible ? 'flex' : 'none', height }}>
+    <div className="terminal-panel" style={{ display: visible ? 'flex' : 'none' }}>
       <div className="terminal-tabs">
+        {switcher}
         {tabs.map((t, i) => (
           <div key={t.key} className={`terminal-tab ${t.key === active ? 'terminal-tab--active' : ''}`} onClick={() => setActive(t.key)}>
             <span>{i + 1}: terminal{t.exited ? ' (bitti)' : ''}</span>
@@ -141,7 +143,7 @@ export const TerminalPanel: React.FC<Props> = ({ ref, root, visible, height, onH
         ))}
         <button className="terminal-action" onClick={() => add()} title="Yeni terminal">+</button>
         <span className="terminal-spacer" />
-        <button className="terminal-action" onClick={onHide} title="Paneli gizle (Ctrl+`)">⌄</button>
+        <button className="terminal-action" onClick={onHide} title="Paneli gizle (Ctrl+`)" aria-label="Paneli gizle">✕</button>
       </div>
       <div className="terminal-body">
         {tabs.map(t => (

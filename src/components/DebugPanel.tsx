@@ -28,12 +28,13 @@ interface Props {
   debug: Debug;
   root: string | null;
   activeFile: string | null;
-  height: number;
+  /** Terminal / Sorunlar / Hata ayıklama seçici. */
+  switcher: React.ReactNode;
   onOpen: (file: string, line: number) => void;
   onHide: () => void;
 }
 
-export const DebugPanel: React.FC<Props> = ({ debug: d, root, activeFile, height, onOpen, onHide }) => {
+export const DebugPanel: React.FC<Props> = ({ debug: d, root, activeFile, switcher, onOpen, onHide }) => {
   const [expr, setExpr] = useState('');
   const out = useRef<HTMLDivElement>(null);
   useEffect(() => { out.current?.scrollTo(0, out.current.scrollHeight); }, [d.output]);
@@ -45,9 +46,9 @@ export const DebugPanel: React.FC<Props> = ({ debug: d, root, activeFile, height
   );
 
   return (
-    <div className="terminal-panel" style={{ height, display: 'flex' }}>
+    <div className="terminal-panel" style={{ display: 'flex' }}>
       <div className="terminal-tabs">
-        <div className="terminal-tab terminal-tab--active"><span>Hata ayıklama</span></div>
+        {switcher}
         <select className="debug-config" value={d.config?.name ?? ''} onChange={e => d.setConfigName(e.target.value)} disabled={!idle} title="Başlatma yapılandırması (.vscode/launch.json)">
           {d.configs.map(c => <option key={c.name} value={c.name}>{c.name}</option>)}
         </select>
@@ -64,7 +65,7 @@ export const DebugPanel: React.FC<Props> = ({ debug: d, root, activeFile, height
         )}
         <span className="terminal-spacer" />
         <button className="terminal-action" onClick={d.clearOutput} title="Konsolu temizle">⌫</button>
-        <button className="terminal-action" onClick={onHide} title="Paneli gizle (Ctrl+Shift+D)">⌄</button>
+        <button className="terminal-action" onClick={onHide} title="Paneli gizle (Ctrl+Shift+D)" aria-label="Paneli gizle">✕</button>
       </div>
       <div className="debug-body">
         <div className="debug-side">

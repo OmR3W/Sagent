@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { createContext, useContext, useState } from 'react';
 import type { EditDiff, Message, ToolCall } from '../types';
 
 type DiffLine = { type: 'same' | 'add' | 'del'; text: string; n?: number } | null;
@@ -100,8 +100,13 @@ interface Props {
   pending: boolean;
 }
 
+/** Ayrıntılı görünüm: araç çıktıları açık başlar (kullanıcı tek tek kapatabilir). */
+export const ToolDetail = createContext(false);
+
 export const ToolBlock: React.FC<Props> = ({ call, result, pending }) => {
-  const [open, setOpen] = useState(false);
+  const [toggled, setOpen] = useState<boolean | null>(null);
+  const detail = useContext(ToolDetail);
+  const open = toggled ?? detail;
   const [verb, arg] = toolLabel(call);
   const meta = result?.meta;
   const state = !result ? (pending ? 'running' : 'error') : meta?.isError ? 'error' : 'ok';
@@ -109,7 +114,7 @@ export const ToolBlock: React.FC<Props> = ({ call, result, pending }) => {
 
   return (
     <div className="tool-block">
-      <div className="tool-head" onClick={() => result && setOpen(o => !o)} title={result ? 'Çıktıyı göster/gizle' : undefined}>
+      <div className="tool-head" onClick={() => result && setOpen(!open)} title={result ? 'Çıktıyı göster/gizle' : undefined}>
         <span className={`tool-dot tool-dot--${state}`}>●</span>
         <span className="tool-verb">{verb}</span>
         {arg && <span className="tool-arg">({arg})</span>}

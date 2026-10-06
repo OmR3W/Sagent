@@ -50,7 +50,7 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   lspStatus: () => ipcRenderer.invoke('lsp-status'),
   lspRequest: (root, path, method, params, text) => ipcRenderer.invoke('lsp-request', root, path, method, params, text),
   search: (root, query) => ipcRenderer.invoke('search', root, query),
-  git: (root, args) => ipcRenderer.invoke('git', root, args),
+  git: (root, args, input) => ipcRenderer.invoke('git', root, args, input),
   gitCommitMessage: (root) => ipcRenderer.invoke('git-commit-message', root),
   ptyCreate: (cwd, cols, rows) => ipcRenderer.invoke('pty-create', cwd, cols, rows),
   ptyWrite: (id, data) => ipcRenderer.send('pty-write', id, data),

@@ -17,6 +17,11 @@ export function relPath(root: string | null, abs: string): string {
 
 export const samePath = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
+export const isAbs = (p: string) => /^([a-zA-Z]:)?[\\/]/.test(p);
+
+/** Karşılaştırma anahtarı: küçük harf, / ayraç (git "C:/x", Node "C:\x" verir). */
+export const pathKey = (p: string) => p.toLowerCase().replace(/\\/g, '/');
+
 /** "App.tsx" ya da seçim varsa "App.tsx:12-18". */
 export const ideLabel = (c: { path: string; startLine?: number; endLine?: number }) =>
   baseName(c.path) + (c.startLine ? `:${c.startLine}${c.endLine !== c.startLine ? `-${c.endLine}` : ''}` : '');

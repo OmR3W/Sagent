@@ -20,15 +20,23 @@ export function useProject(canSwitch: () => boolean) {
     window.sagentAPI.setSetting('lastProjectPath', root);
   }, [root]);
 
-  const selectFolder = async () => {
-    const dir: string | null = await window.sagentAPI.selectFolder();
-    if (!dir || (root && samePath(dir, root)) || !canSwitch()) return;
+  /** Klasörü açar (zaten açıksa dokunmaz); kullanıcı kaydedilmemiş dosyalar yüzünden vazgeçerse false. */
+  const open = (dir: string) => {
+    if (root && samePath(dir, root)) return true;
+    if (!canSwitch()) return false;
     setRoot(dir);
     setContextFiles([]);
+    return true;
+  };
+
+  /** Klasör seçtirir ve açar; açılan klasörü döner. */
+  const selectFolder = async () => {
+    const dir: string | null = await window.sagentAPI.selectFolder();
+    return dir && open(dir) ? dir : null;
   };
 
   const toggleContextFile = (p: string) =>
     setContextFiles(fs => (fs.some(f => samePath(f, p)) ? fs.filter(f => !samePath(f, p)) : [...fs, p]));
 
-  return { root, selectFolder, contextFiles, toggleContextFile, clearContextFiles: () => setContextFiles([]) };
+  return { root, open, selectFolder, contextFiles, toggleContextFile, clearContextFiles: () => setContextFiles([]) };
 }

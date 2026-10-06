@@ -8,6 +8,8 @@ export interface SagentSettings {
   apiKey: string;
   apiModel: string;
   lastProjectPath: string;
+  /** Kenar çubuğundaki klasörler (sohbetler bunların altında listelenir). */
+  folders?: string[];
   notificationsEnabled: boolean;
   localPort?: number;
   temperature?: number;
@@ -349,6 +351,8 @@ export interface SessionSummary {
   createdAt: string;
   updatedAt: string;
   totalTokens: number;
+  /** Sohbetin çalıştığı proje klasörü (kenar çubuğunda bu klasörün altında). Eski oturumlarda yok. */
+  project?: string;
 }
 
 export interface ChatRef { id: string; title: string }

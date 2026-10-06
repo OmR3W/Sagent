@@ -1296,7 +1296,7 @@ ipcMain.handle('get-sessions', async () => {
       if (!file.endsWith('.json')) continue
       try {
         const data = JSON.parse(await fs.readFile(path.join(dir, file), 'utf-8'))
-        sessions.push({ id: data.id, title: data.title, createdAt: data.createdAt, updatedAt: data.updatedAt, totalTokens: data.totalTokens ?? 0 })
+        sessions.push({ id: data.id, title: data.title, createdAt: data.createdAt, updatedAt: data.updatedAt, totalTokens: data.totalTokens ?? 0, project: data.project ?? data.worktree?.project })
       } catch { /* bozuk dosya */ }
     }
     return sessions.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())

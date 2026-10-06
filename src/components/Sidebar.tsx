@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import type { SessionHit, SessionSummary } from '../types';
-import { baseName } from '../paths';
+import { baseName, samePath } from '../paths';
 import { FileTree } from './FileTree';
 
-export type SideTab = 'files' | 'search' | 'git' | 'chat';
+export type SideTab = 'chats' | 'files' | 'search' | 'git';
 
 interface SidebarProps {
   tab: SideTab;
@@ -13,27 +13,46 @@ interface SidebarProps {
   git: React.ReactNode;
   gitCount: number;
   sessions: SessionSummary[];
+  /** Klasör ağacının kökleri: eklenen klasörler, açık klasör ve sohbeti olan klasörler. */
+  folders: string[];
   currentSessionId: string | null;
   /** Çalışan (run) ya da onay bekleyen (ask) sohbetler. */
   busy: Record<string, 'run' | 'ask'>;
   root: string | null;
   activeFile: string | null;
   contextFiles: string[];
+  /** Ajanın değiştirdiği, henüz commit edilmemiş dosyalar: küçük harfli tam yol → sohbet adı. */
+  marks: Map<string, string>;
   onSelectSession: (id: string) => void;
   onDeleteSession: (id: string) => void;
   /** Arama sonucu: sohbeti açar, index'teki mesaja gider (-1 = yalnız başlık eşleşti). */
   onOpenHit: (id: string, index: number, query: string) => void;
-  onSelectFolder: () => void;
+  onNewChat: (folder?: string) => void;
+  onNewWorktreeChat: () => void;
+  onAddFolder: () => void;
   onOpenFile: (path: string) => void;
   onToggleContext: (path: string) => void;
+  onSettings: () => void;
+  onShortcuts: () => void;
 }
 
+const PLUS = <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>;
+const BRANCH = <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="4" cy="3.5" r="1.8" /><circle cx="4" cy="12.5" r="1.8" /><circle cx="12" cy="5" r="1.8" /><path d="M4 5.3v5.4M12 6.8c0 3.2-8 1.6-8 3.9" /></svg>;
+const SHOW = 5; // klasör başına ilk 5 sohbet, kalanı "n sohbet daha"
+
+const ago = (iso: string) => {
+  const m = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  return m < 1 ? 'şimdi' : m < 60 ? `${m} dk` : m < 1440 ? `${Math.round(m / 60)} sa` : `${Math.round(m / 1440)} gün`;
+};
+
 export const Sidebar: React.FC<SidebarProps> = ({
-  tab, onTab, search, git, gitCount, sessions, currentSessionId, busy, root, activeFile, contextFiles,
-  onSelectSession, onDeleteSession, onOpenHit, onSelectFolder, onOpenFile, onToggleContext,
+  tab, onTab, search, git, gitCount, sessions, folders, currentSessionId, busy, root, activeFile, contextFiles, marks,
+  onSelectSession, onDeleteSession, onOpenHit, onNewChat, onNewWorktreeChat, onAddFolder, onOpenFile, onToggleContext, onSettings, onShortcuts,
 }) => {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SessionHit[] | null>(null);
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [more, setMore] = useState<Set<string>>(new Set());
   // Yazmayı bitirince ara; oturumlar değişince (kayıt, silme) sonuçlar tazelenir.
   useEffect(() => {
     if (!query.trim()) { setResults(null); return; }
@@ -42,76 +61,139 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return () => { live = false; clearTimeout(t); };
   }, [query, sessions]);
 
-  const tabs: [SideTab, string, string][] = [['files', 'Gezgin', 'Ctrl+Shift+E'], ['search', 'Ara', 'Ctrl+Shift+F'], ['git', 'Git', 'Ctrl+Shift+G'], ['chat', 'Sohbetler', '']];
+  const flip = (set: Set<string>, key: string) => { const n = new Set(set); if (!n.delete(key)) n.add(key); return n; };
+
+  const row = (s: SessionSummary) => {
+    const b = busy[s.id];
+    const why = b === 'ask' ? 'Seni bekliyor: izin ya da cevap' : b === 'run' ? 'Çalışıyor' : '';
+    return (
+      <div key={s.id} className="sitem">
+        <button className={`ses ${b === 'ask' ? 'wait' : ''} ${s.id === currentSessionId ? 'on' : ''}`} onClick={() => onSelectSession(s.id)} title={why || s.title}>
+          <span className="tt">{s.title}</span>
+          {b ? <><i className={`ic ${b === 'ask' ? 'wait' : 'run'}`} aria-hidden="true" /><span className="sr">{why}</span></> : <time>{ago(s.updatedAt)}</time>}
+        </button>
+        <button className="tx sdel" onClick={() => onDeleteSession(s.id)} title="Sohbeti sil" aria-label={`${s.title} sohbetini sil`}>✕</button>
+      </div>
+    );
+  };
+
+  // Klasörler son hareket sırasıyla (sohbetler zaten yeniden eskiye gelir); sohbetsiz klasörler sonda.
+  const groups = folders.map(f => ({ key: f, name: baseName(f), title: f, chats: sessions.filter(s => s.project && samePath(s.project, f)) }));
+  groups.sort((a, b) => (b.chats[0]?.updatedAt ?? '').localeCompare(a.chats[0]?.updatedAt ?? ''));
+  const loose = sessions.filter(s => !s.project);
+  if (loose.length) groups.push({ key: '', name: 'Klasörsüz', title: 'Klasör bilgisi olmayan eski sohbetler', chats: loose });
+
+  const tree = groups.map(g => {
+    const open = !collapsed.has(g.key);
+    const waits = g.chats.filter(s => busy[s.id] === 'ask').length;
+    const agg = open ? null : waits
+      ? <><i className="ic wait" aria-hidden="true" />{waits}<span className="sr"> sohbet seni bekliyor</span></>
+      : g.chats.some(s => busy[s.id]) ? <><i className="ic run" aria-hidden="true" /><span className="sr">Çalışan sohbet var</span></> : g.chats.length || null;
+    const shown = more.has(g.key) ? g.chats : g.chats.slice(0, SHOW);
+    const current = !!root && !!g.key && samePath(g.key, root);
+    return (
+      <div key={g.key || '-'} className="fold">
+        <div className="fhead">
+          <button className={`fbtn ${current ? 'cur' : ''}`} aria-expanded={open} onClick={() => setCollapsed(c => flip(c, g.key))} title={current ? `${g.title} (açık klasör)` : g.title}>
+            <span className="chev">›</span><span className="tt">{g.name}</span><span className="agg">{agg}</span>
+          </button>
+          {g.key && <button className="ib fadd" onClick={() => onNewChat(g.key)} title={`${g.name} klasöründe yeni sohbet`} aria-label={`${g.name} klasöründe yeni sohbet`}>{PLUS}</button>}
+        </div>
+        {open && (
+          <div className="tree">
+            {shown.map(row)}
+            {g.chats.length > shown.length && <button className="more" onClick={() => setMore(m => flip(m, g.key))}>{g.chats.length - shown.length} sohbet daha</button>}
+            {!g.chats.length && <button className="more" onClick={() => onNewChat(g.key)}>Bu klasörde sohbet başlat</button>}
+          </div>
+        )}
+      </div>
+    );
+  });
+
+  const tabs: [SideTab, string, string][] = [['chats', 'Sohbetler', ''], ['files', 'Dosyalar', 'Ctrl+Shift+E'], ['search', 'Ara', 'Ctrl+Shift+F'], ['git', 'Git', 'Ctrl+Shift+G']];
 
   return (
-    <div className="sidebar">
-      <div className="sidebar-tabs">
+    <>
+      <div className="tabs" role="tablist">
         {tabs.map(([k, label, key]) => (
-          <button key={k} className={`sidebar-tab ${tab === k ? 'sidebar-tab--active' : ''}`} onClick={() => onTab(k)} title={key}>
-            {label}{k === 'git' && gitCount > 0 && <span className="sidebar-badge">{gitCount}</span>}
+          <button key={k} className="tab" role="tab" aria-selected={tab === k} onClick={() => onTab(k)} title={key || undefined}>
+            {label}{k === 'git' && gitCount > 0 && <span className="n w">{gitCount}</span>}
           </button>
         ))}
       </div>
 
-      <div className="sidebar-content">
-        {root ? (
-          // Gizlenince de bağlı: ağacın açık klasörleri sekme değişince kaybolmasın.
-          <div style={{ display: tab === 'files' ? 'contents' : 'none' }}>
-            <div className="sidebar-project">
-              <span className="sidebar-project-name" title={root}>{baseName(root)}</span>
-              <button className="sidebar-icon-btn" onClick={onSelectFolder} title="Başka klasör aç">⇄</button>
-            </div>
-            <FileTree root={root} activeFile={activeFile} contextFiles={contextFiles} onOpen={onOpenFile} onToggleContext={onToggleContext} />
-          </div>
-        ) : tab !== 'chat' && <button className="sidebar-btn-primary" onClick={onSelectFolder}>Proje klasörü aç</button>}
-
-        {root && <div className="sidebar-pane" hidden={tab !== 'search'}>{search}</div>}
-        {root && <div className="sidebar-pane" hidden={tab !== 'git'}>{git}</div>}
-
-        {tab === 'chat' && (
-          <input
-            className="session-search"
-            type="search"
-            placeholder="Sohbetlerde ara…"
-            value={query}
-            onChange={e => setQuery(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Escape' && query) { e.preventDefault(); setQuery(''); } }}
-          />
-        )}
-        {tab === 'chat' && results && (
-          <div className="session-list">
-            {!results.length && <div className="session-empty">Eşleşen sohbet yok.</div>}
-            {results.map(r => (
-              <div key={r.id} className="session-result">
-                <div className={`session-item ${currentSessionId === r.id ? 'session-item--active' : ''}`} onClick={() => onOpenHit(r.id, r.hits[0]?.index ?? -1, query)}>
-                  <div className="session-title">{r.title}</div>
-                  {r.count > 0 && <span className="session-tokens">{r.count} mesaj</span>}
+      <div className="sview" hidden={tab !== 'chats'}>
+        <div className="sbox">
+          <label className="search">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3.5 3.5" /></svg>
+            <input
+              type="search"
+              placeholder="Sohbetlerde ara"
+              aria-label="Sohbetlerde ara"
+              value={query}
+              onChange={e => setQuery(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Escape' && query) { e.preventDefault(); setQuery(''); } }}
+            />
+          </label>
+        </div>
+        <div className="navs">
+          <button className="row" onClick={() => onNewChat()}>{PLUS}<span className="tt">Yeni sohbet</span><kbd>Ctrl N</kbd></button>
+          {root && <button className="row" onClick={onNewWorktreeChat} title="Projenin ayrı bir kopyasında (git worktree) çalışır; paralel ajanlar birbirine dokunmaz">{BRANCH}<span className="tt">Worktree'de yeni sohbet</span></button>}
+        </div>
+        <nav className="list" aria-label="Sohbetler">
+          {results ? (
+            <>
+              <div className="lhead"><span>Arama sonuçları</span></div>
+              {!results.length && <p className="lempty">Eşleşen sohbet yok.</p>}
+              {results.map(r => (
+                <div key={r.id} className="hit">
+                  <button className={`ses ${currentSessionId === r.id ? 'on' : ''}`} onClick={() => onOpenHit(r.id, r.hits[0]?.index ?? -1, query)}>
+                    <span className="tt">{r.title}</span>{r.count > 0 && <time>{r.count} mesaj</time>}
+                  </button>
+                  {r.hits.map(h => (
+                    <button key={h.index} className="hitline" onClick={() => onOpenHit(r.id, h.index, query)}>
+                      {h.before}<mark>{h.match}</mark>{h.after}
+                    </button>
+                  ))}
                 </div>
-                {r.hits.map(h => (
-                  <div key={h.index} className="session-hit" onClick={() => onOpenHit(r.id, h.index, query)}>
-                    {h.before}<mark>{h.match}</mark>{h.after}
-                  </div>
-                ))}
+              ))}
+            </>
+          ) : (
+            <>
+              <div className="lhead">
+                <span>Klasörler</span>
+                <button className="ib" onClick={onAddFolder} title="Klasör ekle ve aç" aria-label="Klasör ekle">{PLUS}</button>
               </div>
-            ))}
-          </div>
-        )}
-        {tab === 'chat' && !results && (
-          <div className="session-list">
-            {sessions.map(s => (
-              <div key={s.id} className={`session-item ${currentSessionId === s.id ? 'session-item--active' : ''}`}>
-                <div className="session-title" onClick={() => onSelectSession(s.id)}>
-                  {busy[s.id] && <span className={`session-busy session-busy--${busy[s.id]}`} title={busy[s.id] === 'ask' ? 'Onay bekliyor' : 'Çalışıyor'} />}
-                  {s.title}
-                  <span className="session-tokens">{s.totalTokens ? `~${s.totalTokens} t` : ''}</span>
-                </div>
-                <button className="session-delete" onClick={() => onDeleteSession(s.id)}>✕</button>
-              </div>
-            ))}
-          </div>
-        )}
+              {tree.length ? tree : <p className="lempty">Bir klasör ekle; sohbetler o klasörün altında toplanır.</p>}
+            </>
+          )}
+        </nav>
       </div>
-    </div>
+
+      <div className="sview" hidden={tab !== 'files'}>
+        {root ? (
+          <>
+            <div className="lhead lhead--files" title={root}>
+              <span className="tt">{baseName(root)}</span>
+              <button className="ib" onClick={onAddFolder} title="Başka klasör aç" aria-label="Başka klasör aç">⇄</button>
+            </div>
+            <nav className="list ftree" aria-label="Dosyalar">
+              <FileTree root={root} activeFile={activeFile} contextFiles={contextFiles} marks={marks} onOpen={onOpenFile} onToggleContext={onToggleContext} />
+            </nav>
+          </>
+        ) : <p className="lempty"><button className="b" onClick={onAddFolder}>Proje klasörü aç</button></p>}
+      </div>
+
+      {(['search', 'git'] as const).map(k => (
+        <div key={k} className="sview spane" hidden={tab !== k}>
+          {root ? (k === 'search' ? search : git) : <p className="lempty"><button className="b" onClick={onAddFolder}>Proje klasörü aç</button></p>}
+        </div>
+      ))}
+
+      <div className="foot">
+        <button className="link" onClick={onSettings}>Ayarlar</button>
+        <button className="link" onClick={onShortcuts}>Kısayollar</button>
+      </div>
+    </>
   );
 };

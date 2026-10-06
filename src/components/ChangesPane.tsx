@@ -1,0 +1,275 @@
+import React, { useEffect, useRef, useState } from 'react';
+import type { monaco } from '../monaco';
+import type { Message } from '../types';
+import { countLines, hunkPatch, lineNumbers, parseDiff, type FileDiff } from '../hunks';
+import { isAbs, joinPath, relPath } from '../paths';
+
+type Scope = 'turn' | 'chat' | 'all';
+type Entry = FileDiff & { untracked?: boolean };
+type GitResult = { ok: boolean; out: string; err: string };
+interface Comment { key: string; path: string; line: number; text: string }
+
+interface Props {
+  /** Ajanın çalıştığı klasör (worktree sohbetinde kopyası). */
+  root: string | null;
+  /** Panel görünürken farklar okunur; gizliyken yalnız sayı tutulur. */
+  active: boolean;
+  messages: Message[];
+  onOpen: (path: string, at?: monaco.IRange) => void;
+  /** Satır yorumlarını yazma kutusuna ekler. */
+  onComments: (text: string) => void;
+  onRunInTerminal: (cmd: string) => void;
+  onError: (text: string) => void;
+  /** İncelenmemiş (hazırlanmamış) dosya sayısı: sekme rozeti. */
+  onCount: (n: number) => void;
+}
+
+const EDIT_TOOLS = new Set(['edit_file', 'write_file', 'notebook_edit']);
+const BIG = 400; // bundan uzun farklar kapalı başlar
+
+/** Ajanın düzenlediği dosyalar (tam yol, tekrarsız); turn = son kullanıcı mesajından sonrası. */
+export function agentEdits(messages: Message[], root: string, turn: boolean): string[] {
+  const from = turn ? Math.max(0, messages.findLastIndex(m => m.role === 'user' && !m.summary)) : 0;
+  const out = new Map<string, string>();
+  for (const m of messages.slice(from))
+    for (const c of m.toolCalls ?? [])
+      if (EDIT_TOOLS.has(c.name) && typeof c.args.path === 'string') {
+        const p = isAbs(c.args.path) ? c.args.path : joinPath(root, c.args.path);
+        out.set(p.toLowerCase(), p);
+      }
+  return [...out.values()];
+}
+
+/** Kapsamdaki ajan düzenlemeleri: küçük harfli, depo köküne göre yol. */
+const edited = (messages: Message[], root: string, top: string, scope: Scope) =>
+  new Set(agentEdits(messages, root, scope === 'turn').map(p => relPath(top, p).toLowerCase()));
+
+export const ChangesPane: React.FC<Props> = ({ root, active, messages, onOpen, onComments, onRunInTerminal, onError, onCount }) => {
+  /** undefined: yükleniyor, null: git deposu değil. */
+  const [top, setTop] = useState<string | null | undefined>(undefined);
+  const [files, setFiles] = useState<Entry[]>([]);
+  const [staged, setStaged] = useState(0);
+  const [scope, setScope] = useState<Scope>('all');
+  const [toggled, setToggled] = useState<Set<string>>(new Set());
+  const [comments, setComments] = useState<Comment[]>([]);
+  const [form, setForm] = useState<{ key: string; path: string; line: number } | null>(null);
+  const [draft, setDraft] = useState('');
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState('');
+  const countRef = useRef(onCount);
+  countRef.current = onCount;
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const seq = useRef(0);
+
+  const gitAt = (dir: string, args: string[], input?: string): Promise<GitResult> => window.sagentAPI.git(dir, args, input);
+
+  const load = async () => {
+    const n = ++seq.current;
+    if (!root) { setTop(null); setFiles([]); countRef.current(0); return; }
+    const t = await gitAt(root, ['rev-parse', '--show-toplevel']);
+    if (n !== seq.current) return;
+    if (!t.ok) { setTop(null); setFiles([]); countRef.current(0); return; }
+    // git Windows'ta da "C:/a/b" verir; kökün ayracına çevrilir.
+    const tp = root.includes('\\') ? t.out.trim().replace(/\//g, '\\') : t.out.trim();
+    if (!activeRef.current) { // gizliyken yalnız rozet
+      const [d, u] = await Promise.all([gitAt(tp, ['diff', '--name-only', '-z']), gitAt(tp, ['ls-files', '--others', '--exclude-standard', '-z'])]);
+      if (n === seq.current) countRef.current(new Set([...d.out.split('\0'), ...u.out.split('\0')].filter(Boolean)).size);
+      return;
+    }
+    const [d, u, s] = await Promise.all([
+      gitAt(tp, ['-c', 'core.quotepath=off', 'diff', '--no-color', '--no-ext-diff']),
+      gitAt(tp, ['ls-files', '--others', '--exclude-standard', '-z']),
+      gitAt(tp, ['diff', '--cached', '--name-only', '-z']),
+    ]);
+    // ponytail: izlenmeyen ilk 100 dosya okunur; daha fazlası Git panelinde.
+    const news = await Promise.all(u.out.split('\0').filter(Boolean).slice(0, 100).map(async (p): Promise<Entry> => {
+      const r: { content?: string } = await window.sagentAPI.readFile(joinPath(tp, p));
+      const lines = r.content?.replace(/\r?\n$/, '').split('\n');
+      return { path: p, head: '', untracked: true, binary: !lines, hunks: lines ? [{ header: '@@ yeni dosya @@', lines: lines.map(l => '+' + l), oldStart: 0, newStart: 1 }] : [] };
+    }));
+    if (n !== seq.current) return;
+    const all = [...parseDiff(d.out), ...news];
+    setTop(tp);
+    setFiles(all);
+    setStaged(s.out.split('\0').filter(Boolean).length);
+    countRef.current(all.length);
+  };
+
+  useEffect(() => {
+    let t: ReturnType<typeof setTimeout> | undefined;
+    const later = () => { clearTimeout(t); t = setTimeout(load, 250); };
+    load();
+    const offs = ['git-changed', 'fs-changed'].map(ch => window.sagentAPI.on(ch, later));
+    return () => { clearTimeout(t); offs.forEach(f => f()); };
+  }, [root, active]);
+
+  useEffect(() => { setComments([]); setForm(null); }, [root]);
+
+  const act = async (label: string, args: string[], input?: string) => {
+    if (!top || busy) return false;
+    setBusy(label);
+    const r = await gitAt(top, args, input);
+    setBusy('');
+    if (!r.ok) onError(r.err || `git ${args[0]} başarısız oldu.`);
+    load();
+    return r.ok;
+  };
+
+  if (!root) return <p className="pempty">Değişiklikleri görmek için bir proje klasörü aç.</p>;
+  if (top === undefined) return <p className="pempty">Yükleniyor…</p>;
+  if (top === null) return <p className="pempty">Bu klasör bir git deposu değil. Ajanın değişikliklerini parça parça incelemek için Git sekmesinden depo oluştur.</p>;
+
+  const scoped = scope === 'all' ? null : edited(messages, root, top, scope);
+  const shown = scoped ? files.filter(f => scoped.has(f.path.toLowerCase())) : files;
+  const total = countLines(shown.flatMap(f => f.hunks));
+  const abs = (p: string) => joinPath(top, p);
+  const spec = (p: string) => `:/${p}`;
+
+  const acceptFile = (f: Entry) => act('accept', ['add', '--', spec(f.path)]);
+  const revertFile = (f: Entry) => {
+    if (!window.confirm(f.untracked ? `${f.path} yeni bir dosya; silinsin mi? Geri alınamaz.` : `${f.path} dosyasındaki hazırlanmamış değişiklikler geri alınsın mı? Geri alınamaz.`)) return;
+    act('revert', f.untracked ? ['clean', '-f', '-q', '--', spec(f.path)] : ['restore', '--', spec(f.path)]);
+  };
+  const acceptAll = () => act('accept', ['add', '--', ...shown.map(f => spec(f.path))]);
+
+  const commit = async () => {
+    const msg = message.trim();
+    if (!msg) { onError('Commit mesajı yaz ya da ✨ ile yazdır.'); return; }
+    if (!staged) {
+      if (!files.length) { onError('Commit edilecek değişiklik yok.'); return; }
+      if (!window.confirm('Kabul edilmiş (hazırlanmış) değişiklik yok. Tüm değişiklikler kabul edilip commit edilsin mi?')) return;
+      if (!await act('stage', ['add', '-A'])) return;
+    }
+    if (await act('commit', ['commit', '-m', msg])) setMessage('');
+  };
+  const writeMessage = async () => {
+    setBusy('ai');
+    const r = await window.sagentAPI.gitCommitMessage(top);
+    setBusy('');
+    if (r.error) onError(r.error); else setMessage(r.text);
+  };
+
+  const sendComments = () => {
+    onComments(`Değişiklikler hakkında yorumlarım:\n${comments.map(c => `- ${c.path}:${c.line} — ${c.text}`).join('\n')}`);
+    setComments([]);
+  };
+  const saveDraft = () => {
+    if (form && draft.trim()) setComments(cs => [...cs, { ...form, text: draft.trim() }]);
+    setForm(null);
+    setDraft('');
+  };
+
+  const file = (f: Entry) => {
+    const c = countLines(f.hunks), size = f.hunks.reduce((n, h) => n + h.lines.length, 0);
+    const open = toggled.has(f.path) !== size <= BIG;
+    return (
+      <section key={f.path} className="file">
+        <div className="fh">
+          <button className="chevb" aria-expanded={open} onClick={() => setToggled(t => { const n = new Set(t); if (!n.delete(f.path)) n.add(f.path); return n; })} aria-label={open ? 'Kapat' : 'Aç'}>
+            <span className="chev">›</span>
+          </button>
+          <code title={f.path}>{f.path}</code>
+          {f.untracked && <span className="chip">yeni</span>}
+          <span className="a">+{c.add}</span><span className="r">−{c.del}</span>
+          <span className="sp" />
+          <button className="b xs ghost" onClick={() => onOpen(abs(f.path))}>Aç</button>
+          <button className="b xs" onClick={() => revertFile(f)} disabled={!!busy}>Geri al</button>
+          <button className="b xs" onClick={() => acceptFile(f)} disabled={!!busy}>Kabul et</button>
+        </div>
+        {open && f.binary && <p className="fwhy">İkili dosya; içeriği gösterilmiyor.</p>}
+        {open && f.hunks.map((h, hi) => {
+          const nums = lineNumbers(h);
+          return (
+            <div key={hi} className="hunk">
+              <div className="hh">
+                <span className="sp">{h.header.replace(/^(@@[^@]*@@).*/, '$1')}</span>
+                {!f.untracked && (
+                  <span className="hact">
+                    <button className="b xs ghost" onClick={() => act('revert', ['apply', '-R', '--whitespace=nowarn', '-'], hunkPatch(f, h))} disabled={!!busy} title="Bu parçayı diskten geri al">Geri al</button>
+                    <button className="b xs" onClick={() => act('accept', ['apply', '--cached', '--whitespace=nowarn', '-'], hunkPatch(f, h))} disabled={!!busy} title="Bu parçayı kabul et (hazırla)">Kabul et</button>
+                  </span>
+                )}
+              </div>
+              {h.lines.map((l, li) => {
+                const key = `${f.path}:${hi}:${li}`, line = nums[li];
+                const kind = l[0] === '+' ? 'p' : l[0] === '-' ? 'm' : '';
+                return (
+                  <React.Fragment key={li}>
+                    <div className={`dl ${kind}`}>
+                      {line > 0 && <button className="addc" onClick={() => { setForm({ key, path: f.path, line }); setDraft(''); }} title={`${line}. satıra yorum ekle`} aria-label={`${line}. satıra yorum ekle`}>+</button>}
+                      <span className="ln">{line || ''}</span>
+                      <code onDoubleClick={() => line > 0 && onOpen(abs(f.path), { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 })}>{l.replace(/\r$/, '') || ' '}</code>
+                    </div>
+                    {comments.filter(c => c.key === key).map((c, ci) => (
+                      <div key={ci} className="cmt"><p>{c.text}</p><button className="link" onClick={() => setComments(cs => cs.filter(x => x !== c))}>Sil</button></div>
+                    ))}
+                    {form?.key === key && (
+                      <div className="cform">
+                        <textarea
+                          autoFocus
+                          rows={2}
+                          value={draft}
+                          placeholder={`${f.path}:${line} hakkında ne değişsin?`}
+                          onChange={e => setDraft(e.target.value)}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveDraft(); }
+                            if (e.key === 'Escape') { e.preventDefault(); setForm(null); }
+                          }}
+                        />
+                        <div className="btns">
+                          <button className="b xs ghost" onClick={() => setForm(null)}>Vazgeç</button>
+                          <button className="b xs pri" onClick={saveDraft} disabled={!draft.trim()}>Yorumu ekle</button>
+                        </div>
+                      </div>
+                    )}
+                  </React.Fragment>
+                );
+              })}
+            </div>
+          );
+        })}
+      </section>
+    );
+  };
+
+  return (
+    <div className="pbody">
+      <div className="ptop">
+        <span className="seg" role="group" aria-label="Kapsam">
+          {([['turn', 'Son tur'], ['chat', 'Bu sohbet'], ['all', 'Tümü']] as const).map(([k, label]) => (
+            <button key={k} aria-pressed={scope === k} onClick={() => setScope(k)}>{label}</button>
+          ))}
+        </span>
+        <span>{shown.length} dosya <span className="a">+{total.add}</span> <span className="r">−{total.del}</span></span>
+        <span className="sp" />
+        {shown.length > 0 && <button className="b xs" onClick={acceptAll} disabled={!!busy}>Tümünü kabul et</button>}
+      </div>
+      {!shown.length && (
+        <p className="pempty">
+          {scope === 'all' ? 'İncelenecek değişiklik yok.' : scope === 'turn' ? 'Ajan son turda dosya değiştirmedi ya da değişiklikler kabul edildi.' : 'Bu sohbetin değiştirdiği dosyalarda bekleyen değişiklik yok.'}
+          {staged > 0 && ` Kabul edilen ${staged} dosya commit'e hazır.`}
+        </p>
+      )}
+      {shown.map(file)}
+      <div className="pspace" />
+      <div className="pdock">
+        {comments.length > 0 && (
+          <div className="pfoot pfoot--cmt">
+            <span className="sp">{comments.length} yorum gönderilmeyi bekliyor</span>
+            <button className="b xs ghost" onClick={() => setComments([])}>Temizle</button>
+            <button className="b xs pri" onClick={sendComments} title="Yorumlar yazma kutusuna eklenir; gönder ile ajan düzeltir">Sohbete ekle</button>
+          </div>
+        )}
+        <div className="pfoot">
+          <label htmlFor="commit-msg">{staged ? `${staged} dosya kabul edildi; commit'e hazır.` : 'Kabul ettiğin değişiklikler commit edilir.'}</label>
+          <input id="commit-msg" value={message} onChange={e => setMessage(e.target.value)} placeholder="Commit mesajı" onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) commit(); }} />
+          <button className="ib" onClick={writeMessage} disabled={!!busy} title="Mesajı model yazsın" aria-label="Commit mesajını model yazsın">✨</button>
+          <button className="b pri" onClick={commit} disabled={!!busy}>{busy === 'commit' ? 'Commit ediliyor…' : 'Commit et'}</button>
+          <button className="b" onClick={() => act('push', ['push'])} disabled={!!busy} title="git push">{busy === 'push' ? 'Gönderiliyor…' : 'Push et'}</button>
+          <button className="b ghost" onClick={() => onRunInTerminal('gh pr create --fill')} title="GitHub CLI ile PR açar (terminalde, Enter'a sen basarsın)">PR aç</button>
+        </div>
+      </div>
+    </div>
+  );
+};

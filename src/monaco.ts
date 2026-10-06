@@ -34,14 +34,15 @@ monaco.editor.defineTheme('sagent', {
   inherit: true,
   rules: [],
   colors: {
-    'editor.background': '#131418',
-    'editorGutter.background': '#131418',
-    'editor.lineHighlightBackground': '#1b1d23',
-    'editorLineNumber.foreground': '#4b4b47',
-    'editorLineNumber.activeForeground': '#97968f',
-    'editorCursor.foreground': '#e0a458',
-    'editor.selectionBackground': '#e0a45840',
-    'editorWidget.background': '#1a1c22',
+    'editor.background': '#131416',
+    'editorGutter.background': '#131416',
+    'editor.lineHighlightBackground': '#1b1d21',
+    'editorLineNumber.foreground': '#6e717a',
+    'editorLineNumber.activeForeground': '#a2a5ad',
+    'editorCursor.foreground': '#7ea6ff',
+    'editor.selectionBackground': '#7ea6ff40',
+    'editorWidget.background': '#1f2125',
+    'editorWidget.border': '#3a3c43',
   },
 });
 

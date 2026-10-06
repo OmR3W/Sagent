@@ -18,8 +18,8 @@ export function useSession() {
 
   useEffect(() => { loadSessions(); }, []);
 
-  /** title: yeni sohbetin başlığı (dal, best-of-n denemesi); yoksa ilk kullanıcı mesajı. */
-  const saveSession = async (id: string, messages: Message[], worktree?: Worktree, title?: string, goal?: Goal) => {
+  /** title: yeni sohbetin başlığı (dal, best-of-n denemesi); yoksa ilk kullanıcı mesajı. project: ilk kayıttaki proje klasörü kalır. */
+  const saveSession = async (id: string, messages: Message[], worktree?: Worktree, title?: string, goal?: Goal, project?: string | null) => {
     const existing = sessionsRef.current.find(s => s.id === id);
     if (!messages.length && !existing) return; // kayıtlı sohbet boşaltılabilir (ilk mesaja geri alma)
     const firstUser = messages.find(m => m.role === 'user' && !m.summary)?.content ?? 'Yeni Sohbet';
@@ -32,6 +32,7 @@ export function useSession() {
       messages,
       worktree,
       goal,
+      project: existing?.project ?? worktree?.project ?? project ?? undefined,
     });
     if (res?.error) console.error('Oturum kaydedilemedi:', res.error);
     loadSessions();

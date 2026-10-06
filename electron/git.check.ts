@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { addWorktree, git, mergeWorktree, removeWorktree, reviewDiff, worktreeStat, type ReviewDiff } from './git.ts'
+import { countLines, hunkPatch, lineNumbers, parseDiff } from '../src/hunks.ts'
 
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'sagent-wt-'))
 const g = async (args: string[], cwd = repo) => { const r = await git(cwd, args); assert.ok(r.ok, `git ${args.join(' ')}: ${r.err}`); return r.out }
@@ -69,6 +70,29 @@ assert.ok('error' in await addWorktree(os.tmpdir(), 'x'), 'git olmayan klasör')
   assert.ok(!('error' in br) && br.target.includes('main...HEAD') && br.focus === 'hata yönetimi' && names(br) === 'a.txt,boşluklu ad.txt', JSON.stringify(br))
   assert.equal(names(await reviewDiff(repo, 'HEAD..HEAD')), 'HEAD..HEAD aralığında değişiklik yok.')
   assert.ok('error' in await reviewDiff(os.tmpdir(), ''), 'git olmayan klasör')
+}
+
+// Değişiklikler paneli: iki ayrı parçadan biri kabul (stage), öbürü geri al; CRLF dosya bozulmamalı.
+{
+  const lines = Array.from({ length: 30 }, (_, i) => `satır ${i + 1}`)
+  fs.writeFileSync(path.join(repo, 'h.txt'), lines.join('\r\n') + '\r\n')
+  await g(['add', 'h.txt'])
+  await g(['commit', '-qm', 'h'])
+  const edited = [...lines]
+  edited[1] = 'İKİ'
+  edited.splice(25, 1, 'yirmi altı', 'ek')
+  fs.writeFileSync(path.join(repo, 'h.txt'), edited.join('\r\n') + '\r\n')
+  const [f] = parseDiff(await g(['-c', 'core.quotepath=off', 'diff', '--no-color', '--no-ext-diff', '--', 'h.txt']))
+  assert.equal(f.path, 'h.txt')
+  assert.equal(f.hunks.length, 2, 'uzak iki değişiklik iki parça')
+  assert.deepEqual(countLines(f.hunks), { add: 3, del: 2 })
+  const nums = lineNumbers(f.hunks[0]), at = f.hunks[0].lines.findIndex(l => l.startsWith('+'))
+  assert.equal(nums[at], 2, 'eklenen satırın yeni dosyadaki numarası')
+  assert.ok((await git(repo, ['apply', '--cached', '--whitespace=nowarn', '-'], hunkPatch(f, f.hunks[0]))).ok, 'ilk parça hazırlanmalı')
+  assert.ok((await git(repo, ['apply', '-R', '--whitespace=nowarn', '-'], hunkPatch(f, f.hunks[1]))).ok, 'ikinci parça geri alınmalı')
+  assert.equal((await g(['show', ':h.txt'])).split('\r\n')[1], 'İKİ', 'indekste ilk parça')
+  assert.equal(fs.readFileSync(path.join(repo, 'h.txt'), 'utf8'), [...lines.slice(0, 1), 'İKİ', ...lines.slice(2)].join('\r\n') + '\r\n', 'diskte ikinci parça geri alındı')
+  assert.equal(await g(['diff', '--', 'h.txt']), '', 'hazırlanmamış değişiklik kalmadı')
 }
 
 fs.rmSync(repo, { recursive: true, force: true })

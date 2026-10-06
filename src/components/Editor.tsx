@@ -1,4 +1,5 @@
 import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { monaco } from '../monaco';
 import { baseName, relPath, samePath } from '../paths';
 import { diffLines, hunkText, minimalEdit, type LineHunk } from '../diff';
@@ -15,6 +16,8 @@ export interface EditorHandle {
   context(): IdeContext | null;
   /** Kaydedilmemiş değişiklik varsa sorar; kullanıcı vazgeçerse false. */
   closeAll(): boolean;
+  /** İkinci editör grubunu açar / kapatır. */
+  toggleSplit(): void;
 }
 
 interface Tab { path: string; dirty: boolean; conflict: boolean }
@@ -22,6 +25,12 @@ interface Tab { path: string; dirty: boolean; conflict: boolean }
 interface Props {
   ref: React.Ref<EditorHandle>;
   root: string | null;
+  /** Dosya sekmeleri sağ panelin sekme çubuğuna buraya çizilir. */
+  tabsHost: HTMLElement | null;
+  /** Editör sağ panelde görünüyor (sekme seçili görünsün). */
+  shown: boolean;
+  /** Dosya sekmesine tıklanınca editörü göster. */
+  onShow: () => void;
   onContextChange: (ctx: IdeContext | null) => void;
   onError: (message: string) => void;
   /** Ajan çalışıyor: açık dosyalardaki dış değişiklikler satır içi fark olarak gösterilir. */
@@ -36,6 +45,20 @@ interface Props {
 }
 
 const MAX_SELECTION = 20_000;
+const OPTIONS: monaco.editor.IStandaloneEditorConstructionOptions = {
+  model: null,
+  theme: 'sagent',
+  automaticLayout: true,
+  fontFamily: "'Cascadia Mono', Consolas, monospace",
+  fontSize: 13,
+  minimap: { enabled: false },
+  scrollBeyondLastLine: false,
+  smoothScrolling: true,
+  renderWhitespace: 'selection',
+  fixedOverflowWidgets: true,
+  inlineSuggest: { enabled: true },
+  glyphMargin: true,
+};
 /** Ajan durduktan sonra izleyiciden geç gelen değişiklikler de farka girsin. */
 const TRACK_GRACE_MS = 3000;
 const modelOf = (p: string) => monaco.editor.getModel(monaco.Uri.file(p));
@@ -87,7 +110,7 @@ function hunkNode(removed: string[], font: monaco.editor.FontInfo, accept: () =>
   return node;
 }
 
-export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, trackChanges, autocomplete, nextEdit, formatOnSave, breakpoints, pausedAt, onBreakpoints }) => {
+export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, onContextChange, onError, trackChanges, autocomplete, nextEdit, formatOnSave, breakpoints, pausedAt, onBreakpoints }) => {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const [diffCount, setDiffCount] = useState(0);
@@ -116,6 +139,14 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
   const gutter = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
   const bpDecos = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
   const pausedDeco = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
+  /** Bölünmüş editör: false = kapalı, yoksa sağ grupta açık dosya (null = boş). */
+  const [split, setSplit] = useState<string | null | false>(false);
+  /** Odaktaki grup: dosya açma ve sekme tıklaması oraya gider. */
+  const [group, setGroup] = useState<1 | 2>(1);
+  const groupRef = useRef(group);
+  groupRef.current = group;
+  const box2 = useRef<HTMLDivElement>(null);
+  const editor2 = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
 
   useEffect(() => { if (!trackChanges) trackEnded.current = Date.now(); }, [trackChanges]);
 
@@ -318,7 +349,16 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
     renderDiff();
     renderGutter();
     renderDebug();
-    if (p) ed.focus();
+    if (p) requestAnimationFrame(() => ed.focus()); // panel bu karede gizli olabilir
+  };
+
+  /** Sağ grupta göster (Monaco aynı modeli iki editörde paylaşır). */
+  const showRight = (p: string, at?: monaco.IRange) => {
+    const ed = editor2.current!;
+    ed.setModel(modelOf(p));
+    setSplit(p);
+    if (at) { ed.setSelection(at); ed.revealRangeInCenterIfOutsideViewport(at); }
+    requestAnimationFrame(() => ed.focus());
   };
 
   const open = async (path: string, at?: monaco.IRange) => {
@@ -333,6 +373,7 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
         setTabs(ts => [...ts, { path: p, dirty: false, conflict: false }]);
       }
     }
+    if (groupRef.current === 2 && editor2.current) { showRight(p, at); return; }
     activate(p);
     if (at) {
       editor.current?.setSelection(at);
@@ -356,6 +397,7 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
       activeRef.current = null; // kapanan modelin görünüm durumu saklanmasın
       activate(rest[Math.min(i, rest.length - 1)]?.path ?? null);
     }
+    if (split === p) setSplit(rest[Math.min(i, rest.length - 1)]?.path ?? null);
     dispose(p);
     setTabs(rest);
   };
@@ -369,6 +411,7 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
     disposePreviews();
     gitBase.current.clear();
     setTabs([]);
+    setSplit(s => (s === false ? s : null));
     return true;
   };
 
@@ -390,10 +433,22 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
     patchTab(p, { dirty: isDirty(p), conflict: false });
   };
 
+  const toggleSplit = () => {
+    if (split !== false) {
+      setSplit(false);
+      setGroup(1);
+      editor.current?.focus();
+    } else {
+      setSplit(activeRef.current);
+      setGroup(2);
+    }
+  };
+
   useImperativeHandle(ref, () => ({
     open,
     closeAll,
     context,
+    toggleSplit,
     async transform(path, fn) {
       const t = tabsRef.current.find(x => samePath(x.path, path));
       const m = t && modelOf(t.path);
@@ -422,20 +477,7 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
   }));
 
   useEffect(() => {
-    const ed = monaco.editor.create(box.current!, {
-      model: null,
-      theme: 'sagent',
-      automaticLayout: true,
-      fontFamily: "'JetBrains Mono', 'Cascadia Code', Consolas, monospace",
-      fontSize: 13,
-      minimap: { enabled: false },
-      scrollBeyondLastLine: false,
-      smoothScrolling: true,
-      renderWhitespace: 'selection',
-      fixedOverflowWidgets: true,
-      inlineSuggest: { enabled: true },
-      glyphMargin: true,
-    });
+    const ed = monaco.editor.create(box.current!, OPTIONS);
     editor.current = ed;
     decos.current = ed.createDecorationsCollection();
     gutter.current = ed.createDecorationsCollection();
@@ -474,6 +516,7 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
         if (t) patchTab(t.path, { dirty: isDirty(t.path) });
       })),
       ed.onDidChangeCursorSelection(report),
+      ed.onDidFocusEditorText(() => setGroup(1)),
       // Tab önerisi: satır sonunda (ya da sadece kapanış karakterlerinden önce) yazmaya ara verince istenir.
       // Öneri yoksa ve dosyada yakın zamanda düzenleme yapıldıysa sonraki düzenleme tahmini (Monaco satır içi düzenleme görünümü).
       monaco.languages.registerInlineCompletionsProvider('*', {
@@ -532,6 +575,26 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
     };
   }, []);
 
+  // ponytail: sağ grup düz editör (Ctrl+S kaydeder); satır içi fark, git işaretleri, kesme noktaları ve Ctrl+K yalnız sol grupta.
+  const splitOn = split !== false;
+  useEffect(() => {
+    if (!splitOn) return;
+    const ed = monaco.editor.create(box2.current!, OPTIONS);
+    editor2.current = ed;
+    ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
+      const p = tabsRef.current.find(t => modelOf(t.path) === ed.getModel())?.path;
+      if (p) save(p);
+    });
+    const sub = ed.onDidFocusEditorText(() => setGroup(2));
+    return () => { sub.dispose(); ed.dispose(); editor2.current = null; };
+  }, [splitOn]);
+  useEffect(() => {
+    const ed = editor2.current;
+    if (!ed || split === false) return;
+    const m = split ? modelOf(split) : null;
+    if (ed.getModel() !== m) { ed.setModel(m); if (m) requestAnimationFrame(() => ed.focus()); }
+  }, [split]);
+
   useEffect(renderDebug, [breakpoints, pausedAt?.file, pausedAt?.line]);
 
   useEffect(() => window.sagentAPI.on('git-changed', () => { gitBase.current.clear(); renderGutter(); }), []);
@@ -558,51 +621,58 @@ export const Editor: React.FC<Props> = ({ ref, root, onContextChange, onError, t
     }
   }), []);
 
+  const current = group === 2 && split !== false ? split : active;
+  const pick = (p: string) => {
+    onShow();
+    if (group === 2 && editor2.current) showRight(p);
+    else activate(p);
+  };
+  const fileTabs = tabs.map(t => (
+    <span key={t.path} className="ftab" onAuxClick={e => { if (e.button === 1) close(t.path); }}>
+      <button className="tab" role="tab" aria-selected={shown && t.path === current} onClick={() => pick(t.path)} title={relPath(root, t.path)}>
+        {baseName(t.path)}
+        {t.dirty && <span className="dot" title="Kaydedilmedi">●</span>}
+        {t.conflict && <span className="n w" title="Diskte değişti; kaydedersen üzerine yazılır">⚠</span>}
+      </button>
+      <button className="tx" onClick={() => close(t.path)} title="Kapat" aria-label={`${baseName(t.path)} kapat`}>✕</button>
+    </span>
+  ));
+
   return (
     <div className="editor">
-      {tabs.length > 0 && (
-        <div className="editor-tabs">
-          {tabs.map(t => (
-            <div
-              key={t.path}
-              className={`editor-tab ${t.path === active ? 'editor-tab--active' : ''}`}
-              title={relPath(root, t.path)}
-              onClick={() => activate(t.path)}
-              onAuxClick={e => { if (e.button === 1) close(t.path); }}
-            >
-              <span className="editor-tab-name">{baseName(t.path)}</span>
-              {t.conflict && <span className="editor-tab-conflict" title="Diskte değişti; kaydedersen üzerine yazılır">⚠</span>}
-              <button className={`editor-tab-close ${t.dirty ? 'editor-tab-close--dirty' : ''}`} onClick={e => { e.stopPropagation(); close(t.path); }} title="Kapat">
-                {t.dirty ? '●' : '✕'}
-              </button>
-            </div>
-          ))}
+      {tabsHost && createPortal(fileTabs, tabsHost)}
+      {active && diffCount > 0 && (
+        <div className="edbar">
+          <span className="sp">Ajan bu dosyada {diffCount} yeri değiştirdi</span>
+          <button className="b xs ghost" onClick={() => settle(() => true, false)}>Tümünü geri al</button>
+          <button className="b xs" onClick={() => settle(() => true, true)}>Tümünü kabul et</button>
         </div>
       )}
-      {active && (
-        <div className="editor-breadcrumb">
-          <span className="editor-breadcrumb-path">{relPath(root, active)}</span>
-          {diffCount > 0 && (
-            <span className="editor-diffbar">
-              {diffCount} değişiklik
-              <button onClick={() => settle(() => true, true)}>✓ Tümünü kabul et</button>
-              <button onClick={() => settle(() => true, false)}>↶ Tümünü geri al</button>
-            </span>
+      <div className="edgroups">
+        <div className={`edgroup ${splitOn && group === 1 ? 'focus' : ''}`}>
+          {active && <div className="edpath" title={active}>{relPath(root, active)}</div>}
+          <div className="editor-body" ref={box} style={{ display: active ? 'block' : 'none' }} />
+          {!active && (
+            <div className="editor-empty">
+              <div className="editor-empty-keys">
+                {([['Dosya aç', 'Ctrl P'], ['Terminal', 'Ctrl `'], ['Kaydet', 'Ctrl S'], ['Satır içi düzenle', 'Ctrl K'],
+                  ['Editörü böl', 'Ctrl \\'], ['Projede ara', 'Ctrl Shift F'], ['Git', 'Ctrl Shift G']] as const).map(([label, keys]) => (
+                  <React.Fragment key={label}><span>{label}</span><div>{keys.split(' ').map(k => <kbd key={k}>{k}</kbd>)}</div></React.Fragment>
+                ))}
+              </div>
+            </div>
           )}
         </div>
-      )}
-      <div className="editor-body" ref={box} style={{ display: active ? 'block' : 'none' }} />
-      {!active && (
-        <div className="editor-empty">
-          <div className="editor-empty-logo">Sagent</div>
-          <div className="editor-empty-keys">
-            {([['Dosya aç', 'Ctrl P'], ['Terminal', 'Ctrl `'], ['Kaydet', 'Ctrl S'], ['Satır içi düzenle', 'Ctrl K'],
-              ['Projede ara', 'Ctrl Shift F'], ['Git', 'Ctrl Shift G'], ['Ajan modu', 'Shift Tab']] as const).map(([label, keys]) => (
-              <React.Fragment key={label}><span>{label}</span><div>{keys.split(' ').map(k => <kbd key={k}>{k}</kbd>)}</div></React.Fragment>
-            ))}
+        {splitOn && (
+          <div className={`edgroup ${group === 2 ? 'focus' : ''}`}>
+            <div className="edpath">
+              <span className="sp" title={split || undefined}>{split ? relPath(root, split) : 'Bir sekme seç ya da Ctrl+P ile dosya aç'}</span>
+              <button className="tx" onClick={toggleSplit} title="Bölmeyi kapat" aria-label="Bölmeyi kapat">✕</button>
+            </div>
+            <div className="editor-body" ref={box2} style={{ display: split ? 'block' : 'none' }} />
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 };
