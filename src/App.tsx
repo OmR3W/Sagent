@@ -319,6 +319,17 @@ function App() {
       className={`app ${isIde ? 'ide' : ''} ${paneShown ? '' : 'nopane'}`}
       style={{ gridTemplateColumns: isIde ? `${layout.side}px ${layout.center}px minmax(0, 1fr)` : `${layout.side}px minmax(0, 1fr) ${paneShown ? layout.pane : 0}px` }}
     >
+      <header className="titlebar">
+        <span className="brand">Sagent</span>
+        {root && (
+          <button className="cmdk" onClick={() => setQuickOpen(true)}>
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3.5 3.5" /></svg>
+            <span className="tt">{baseName(root)} içinde dosya aç</span>
+            <kbd>Ctrl</kbd><kbd>P</kbd>
+          </button>
+        )}
+      </header>
+
       <aside className="side">
         <Sidebar
           tab={sideTab}
@@ -483,8 +494,8 @@ function App() {
         />
       </section>
 
+      <Splitter axis="x" className="splitter--pane" onDrag={d => (isIde ? resize('center', d) : resize('pane', -d))} />
       <aside className="pane">
-        <Splitter axis="x" className="splitter--pane" onDrag={d => (isIde ? resize('center', d) : resize('pane', -d))} />
         <div className="tabs" role="tablist">
           {tab('changes', 'Değişiklikler', unreviewed > 0 && <span className="n w">{unreviewed}</span>)}
           {tab('plan', 'Plan', todos && <span className="n">{todos.filter(t => t.status === 'completed').length}/{todos.length}</span>)}

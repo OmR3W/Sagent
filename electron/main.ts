@@ -276,7 +276,11 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1200,
     height: 800,
-    title: 'Sagent AI',
+    title: 'Sagent',
+    backgroundColor: '#0f1012',
+    // Başlık çubuğu uygulamanın (App.tsx .titlebar); pencere düğmelerini işletim sistemi çizer.
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#0f1012', symbolColor: '#a2a5ad', height: 40 },
     webPreferences: {
       preload: path.join(__dirname, isDev ? '../public/preload.js' : '../dist/preload.js'),
       contextIsolation: true,
