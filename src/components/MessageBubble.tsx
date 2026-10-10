@@ -6,6 +6,7 @@ import { useLight } from '../theme';
 import type { Message } from '../types';
 import { ToolBlock } from './ToolBlock';
 import { baseName, ideLabel } from '../paths';
+import { legacySections, stripLegacyTags } from '../legacy';
 
 interface MarkdownProps {
   children: string;
@@ -50,9 +51,11 @@ interface Props {
   onFork?: (id: string) => void;
   onApplyCode?: (code: string) => void;
   onRunCommand?: (cmd: string) => void;
+  /** Eski sürüm oturumu: asistan metnindeki XML araç etiketleri gizlenir. */
+  legacy?: boolean;
 }
 
-export const MessageBubble: React.FC<Props> = ({ msg, results, running, onRewind, onFork, onApplyCode, onRunCommand }) => {
+export const MessageBubble: React.FC<Props> = ({ msg, results, running, onRewind, onFork, onApplyCode, onRunCommand, legacy }) => {
   if (msg.summary) {
     return (
       <details className="summary-divider">
@@ -90,6 +93,8 @@ export const MessageBubble: React.FC<Props> = ({ msg, results, running, onRewind
   }
 
   if (msg.role === 'assistant') {
+    const text = legacy ? stripLegacyTags(msg.content) : msg.content;
+    if (!text && !msg.reasoning && !msg.toolCalls?.length) return null;
     return (
       <div className="message-row message-row--assistant">
         {msg.reasoning && (
@@ -98,9 +103,9 @@ export const MessageBubble: React.FC<Props> = ({ msg, results, running, onRewind
             <div className="sagent-reasoning-content">{msg.reasoning}</div>
           </details>
         )}
-        {msg.content && (
+        {text && (
           <div className="assistant-text">
-            <Markdown onApplyCode={onApplyCode} onRunCommand={onRunCommand}>{msg.content}</Markdown>
+            <Markdown onApplyCode={onApplyCode} onRunCommand={onRunCommand}>{text}</Markdown>
           </div>
         )}
         {msg.toolCalls?.map(c => <ToolBlock key={c.id} call={c} result={results.get(c.id)} pending={running} />)}
@@ -108,10 +113,21 @@ export const MessageBubble: React.FC<Props> = ({ msg, results, running, onRewind
     );
   }
 
-  // Eski oturumlardaki sistem mesajları ve eşleşmeyen araç çıktıları
+  // Eski oturumların araç çıktıları ("[DOSYA İÇERİĞİ - yol]" bölümleri): bugünkü araç satırları gibi
+  if (msg.role === 'system') {
+    return (
+      <div className="message-row message-row--assistant">
+        {legacySections(msg.content).map((s, k) => (
+          <ToolBlock key={k} call={{ id: '', name: 'legacy', args: s }} result={{ role: 'tool', content: s.body, meta: { isError: s.error } }} pending={false} />
+        ))}
+      </div>
+    );
+  }
+
+  // Eşleşmeyen araç çıktısı
   return (
     <details className="legacy-block">
-      <summary>{msg.name ?? 'Sistem'}: {msg.content.split('\n')[0].slice(0, 80)}</summary>
+      <summary>{msg.name ?? 'Araç'}: {msg.content.split('\n')[0].slice(0, 80)}</summary>
       <pre className="tool-output">{msg.content}</pre>
     </details>
   );

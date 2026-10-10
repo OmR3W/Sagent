@@ -68,6 +68,7 @@ export const ChatArea: React.FC<Props> = (p) => {
   cb.current = p;
   const list = useMemo(() => {
     const results = new Map<string, Message>();
+    const legacy = p.messages.some(m => m.role === 'system');
     for (const m of p.messages) if (m.role === 'tool' && m.toolCallId) results.set(m.toolCallId, m);
     const handlers = {
       onRewind: (id: string) => cb.current.onRewind(id),
@@ -78,7 +79,7 @@ export const ChatArea: React.FC<Props> = (p) => {
     // data-msg: konuşmadaki sıra (arama sonucu buraya kaydırır); display: contents düzeni değiştirmez.
     return p.messages.map((m, i) => (m.role === 'tool' && m.toolCallId ? null : (
       <div key={m.id ?? i} data-msg={i} className="message-slot">
-        <MessageBubble msg={m} results={results} running={p.running} {...handlers} />
+        <MessageBubble msg={m} results={results} running={p.running} legacy={legacy} {...handlers} />
       </div>
     )));
   }, [p.messages, p.running]);
