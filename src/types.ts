@@ -51,6 +51,8 @@ export interface SagentSettings {
   nextEdit?: boolean;
   /** Ctrl+S önce belgeyi biçimlendirir (dil sunucusu ya da Monaco'nun biçimlendiricisi). */
   formatOnSave?: boolean;
+  /** Editörde Vim tuşları (monaco-vim); :w kaydeder. */
+  vim?: boolean;
   /** Model görselleri anlar: tarayıcı ekran görüntüsü ve seçilen öğenin görüntüsü modele gider. */
   vision?: boolean;
   /** Ajan öğrendiklerini ~/.claude/projects/<proje>/memory altına yazar; MEMORY.md her sohbette prompt'a girer. */

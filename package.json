@@ -35,6 +35,7 @@
     "@xterm/xterm": "^6.0.0",
     "ignore": "^7.0.6",
     "monaco-editor": "^0.57.0",
+    "monaco-vim": "^0.4.4",
     "node-pty": "^1.1.0",
     "pdfjs-dist": "^6.4.299",
     "react": "^19.2.7",

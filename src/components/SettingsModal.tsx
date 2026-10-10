@@ -481,6 +481,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
                   <label>
                     <input
                       type="checkbox"
+                      checked={settings.vim ?? false}
+                      onChange={(e) => onUpdate('vim', e.target.checked)}
+                    />
+                    Vim tuşları (:w kaydeder)
+                  </label>
+                </div>
+
+                <div className="settings-checkbox-group">
+                  <label>
+                    <input
+                      type="checkbox"
                       checked={settings.nextEdit ?? false}
                       onChange={(e) => onUpdate('nextEdit', e.target.checked)}
                     />

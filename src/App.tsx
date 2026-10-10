@@ -593,6 +593,7 @@ ${text}` : text); focusComposer(); }}
                 trackChanges={chat.projectRunning}
                 autocomplete={settings.autocomplete ?? true}
                 formatOnSave={settings.formatOnSave ?? false}
+                vim={settings.vim ?? false}
                 nextEdit={settings.nextEdit ?? false}
                 breakpoints={debug.breakpoints}
                 pausedAt={debug.pausedAt}

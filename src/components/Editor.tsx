@@ -44,6 +44,7 @@ interface Props {
   trackChanges: boolean;
   autocomplete: boolean;
   formatOnSave: boolean;
+  vim: boolean;
   nextEdit: boolean;
   /** Hata ayıklama: dosya → kesme noktası satırları; duraklanan satır. */
   breakpoints: Record<string, number[]>;
@@ -119,7 +120,7 @@ function hunkNode(removed: string[], font: monaco.editor.FontInfo, accept: () =>
   return node;
 }
 
-export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, onContextChange, onCursor, onError, trackChanges, autocomplete, nextEdit, formatOnSave, breakpoints, pausedAt, onBreakpoints }) => {
+export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, onContextChange, onCursor, onError, trackChanges, autocomplete, nextEdit, formatOnSave, vim, breakpoints, pausedAt, onBreakpoints }) => {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const [diffCount, setDiffCount] = useState(0);
@@ -740,6 +741,20 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
 
   useEffect(renderDebug, [breakpoints, pausedAt?.file, pausedAt?.line]);
 
+  // Vim tuşları yalnız sol grupta; mod ve : komut satırı editörün altındaki çubukta.
+  const vimBar = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const ed = editor.current;
+    if (!vim || !ed) return;
+    let mode: { dispose(): void } | undefined, dead = false;
+    import('monaco-vim').then(({ initVimMode, VimMode }) => {
+      if (dead) return;
+      (VimMode as any).Vim.defineEx('write', 'w', () => save());
+      mode = initVimMode(ed, vimBar.current);
+    });
+    return () => { dead = true; mode?.dispose(); };
+  }, [vim]);
+
   useEffect(() => window.sagentAPI.on('git-changed', () => { gitBase.current.clear(); renderGutter(); }), []);
 
   // Ajan ya da başka bir program açık dosyayı değiştirdi: kaydedilmemiş değişiklik yoksa yeniden yükle.
@@ -817,6 +832,7 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
               <div className="md-preview assistant-text"><Markdown>{modelOf(active!)?.getValue() ?? ''}</Markdown></div>
             )}
           </div>
+          {vim && <div className="vim-bar" ref={vimBar} style={{ display: active ? undefined : 'none' }} />}
           {!active && (
             <div className="editor-empty">
               <div className="editor-empty-keys">
