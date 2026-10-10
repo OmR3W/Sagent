@@ -244,6 +244,8 @@ assert.equal(cleanNextEdit('```ts\n<|region_start|>\nlet a<|cursor|> = 1;\n<|reg
 assert.equal(cleanNextEdit('  x();\n  y();'), '  x();\n  y();', 'girinti korunur');
 assert.equal(cleanCompletion('if (a) {\n  b();\n}', '\n}\n'), 'if (a) {\n  b();\n}', 'tek } satırı kesme sebebi değil');
 assert.equal(cleanCompletion('abc<|endoftext|>zzz  ', ''), 'abc');
+assert.equal(cleanCompletion('  a + b', ';\n}', '  return '), 'a + b', 'imleçten önceki boşluk tekrarlanmaz');
+assert.equal(cleanCompletion('  a + b', ';\n}', '  return'), '  a + b', 'önce boşluk yoksa dokunulmaz');
 assert.equal(stripFence('```ts\n  const a = 1;\n```'), '  const a = 1;', 'çit soyulur, girinti kalır');
 assert.equal(stripFence('\n  x()\n\n'), '  x()');
 assert.equal(stripFence('<selection>\nx\n</selection>'), 'x');

@@ -37,6 +37,8 @@ export interface LlmConfig {
   /** OpenAI'ın yeni modelleri max_tokens yerine bunu ister. */
   maxTokensField?: 'max_tokens' | 'max_completion_tokens';
   reasoningEffort?: string;
+  /** llama.cpp: sohbet şablonuna değişkenler (ör. enable_thinking: false). */
+  templateKwargs?: Record<string, unknown>;
   /** Ollama: num_ctx, num_gpu vb. */
   options?: Record<string, unknown>;
   think?: boolean;
@@ -251,6 +253,7 @@ async function openaiChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult> {
   if (cfg.streamUsage) body.stream_options = { include_usage: true };
   if (cfg.promptProgress) body.return_progress = true;
   if (cfg.reasoningEffort) body.reasoning_effort = cfg.reasoningEffort;
+  if (cfg.templateKwargs) body.chat_template_kwargs = cfg.templateKwargs;
   if (req.format) body.response_format = { type: 'json_schema', json_schema: { name: 'action', schema: req.format } };
 
   const res = await post(cfg.url, cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}, body, req);

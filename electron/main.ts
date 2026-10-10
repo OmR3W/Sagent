@@ -43,9 +43,9 @@ const isKeptModel = (name: string) => [settings.autocompleteModel, settings.suba
 
 const isLocalProvider = () => !settings.apiProvider || settings.apiProvider === 'local'
 
-/** LM Studio ve Ollama'nın adresi. localPort 0 ise sağlayıcının varsayılan portu kullanılır. */
+/** LM Studio, Ollama ve llama.cpp sunucusunun adresi. localPort 0 ise sağlayıcının varsayılan portu kullanılır. */
 function localBaseUrl(): string {
-  const port = settings.localPort || (settings.apiProvider === 'ollama' ? 11434 : 1234)
+  const port = settings.localPort || ({ ollama: 11434, llamacpp: 8080 } as Record<string, number>)[settings.apiProvider] || 1234
   return `http://127.0.0.1:${port}`
 }
 
@@ -204,6 +204,20 @@ async function providerLlm(status: (t: string) => void, role?: string): Promise<
         llm: { kind: 'ollama', url: `${localBaseUrl()}/api/chat`, model, temperature, maxTokens: out(ctx), options, think: s.reasoningMode === 'off' ? false : undefined },
       }
     }
+    case 'llamacpp': {
+      // Context ve GPU ayarı llama-server başlatılırken verilir (-c, -ngl); burada yalnız okunur.
+      const r = await fetch(`${localBaseUrl()}/props`, { signal: AbortSignal.timeout(5000) })
+      if (!r.ok) throw new Error(`${localBaseUrl()} bir llama.cpp sunucusu değil (/props: HTTP ${r.status}). Ayarlar'da portu kontrol et.`)
+      const props = (await r.json()) as { model_alias?: string; default_generation_settings?: { n_ctx?: number } }
+      const ctx = props.default_generation_settings?.n_ctx || 32_768
+      return {
+        ctx,
+        llm: {
+          kind: 'openai', url: `${localBaseUrl()}/v1/chat/completions`, model: s.apiModel || props.model_alias || 'default', temperature, maxTokens: out(ctx),
+          streamUsage: true, promptProgress: true, templateKwargs: s.reasoningMode === 'off' ? { enable_thinking: false } : undefined,
+        },
+      }
+    }
     case 'anthropic': {
       const ctx = 200_000
       return { ctx, llm: { kind: 'anthropic', url: 'https://api.anthropic.com/v1/messages', apiKey: s.apiKey, model: s.apiModel || 'claude-sonnet-5', temperature, maxTokens: out(ctx) } }
@@ -256,6 +270,7 @@ function describeError(e: unknown): string {
   const detail = `${msg} ${(e as { cause?: { code?: string } })?.cause?.code ?? ''}`
   if (/ECONNREFUSED|fetch failed|Failed to connect|connect ECONN/i.test(detail)) {
     if (settings.apiProvider === 'ollama') return `Ollama'ya bağlanılamadı (${localBaseUrl()}). Alttaki "AI'ı başlat" ile yeniden dene.`
+    if (settings.apiProvider === 'llamacpp') return `llama.cpp sunucusuna bağlanılamadı (${localBaseUrl()}). llama-server'ı bu portla başlat (ör. llama-server -m model.gguf --port ${new URL(localBaseUrl()).port}).`
     if (isLocalProvider()) return `LM Studio sunucusuna bağlanılamadı (${localBaseUrl()}). LM Studio'da Developer sekmesinden "Start Server" de.`
     return `Sunucuya bağlanılamadı: ${msg}`
   }
@@ -530,6 +545,11 @@ async function fillInMiddle(prefix: string, suffix: string, signal: AbortSignal)
     }, signal)
     return j.response ?? ''
   }
+  if (s.apiProvider === 'llamacpp') {
+    // Yerel /infill: modelin kendi FIM belirteçleriyle kurulur, şablon tahmini gerekmez.
+    const j = await postJson(`${localBaseUrl()}/infill`, { input_prefix: prefix, input_suffix: suffix, n_predict: sample.max, temperature: sample.temperature, stop: FIM_STOP }, signal)
+    return j.content ?? ''
+  }
   if (isLocalProvider() || s.apiProvider === 'custom_openai') {
     const base = isLocalProvider() ? localBaseUrl() : (s.apiBaseUrl || '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '').replace(/\/v1$/, '')
     const j = await postJson(`${base}/v1/completions`, {
@@ -550,7 +570,7 @@ ipcMain.handle('complete', async (_e, prefix: string, suffix: string) => {
   if (settings.autocomplete === false) return { text: '' }
   const ctl = completing = new AbortController()
   try {
-    return { text: cleanCompletion(await fillInMiddle(prefix, suffix, ctl.signal), suffix) }
+    return { text: cleanCompletion(await fillInMiddle(prefix, suffix, ctl.signal), suffix, prefix) }
   } catch (err) {
     if (ctl.signal.aborted) return { text: '' }
     const msg = describeError(err)

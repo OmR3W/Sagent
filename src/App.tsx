@@ -184,7 +184,7 @@ function App() {
     openSettings: section => { setSettingsSection(section); setShowSettings(true); },
     openFile: p => openFile(p),
     model: settings.apiModel,
-    localModels: settings.apiProvider === 'local' || settings.apiProvider === 'ollama',
+    localModels: ['local', 'ollama', 'llamacpp'].includes(settings.apiProvider),
     onModelChange: m => updateSetting('apiModel', m),
   });
 

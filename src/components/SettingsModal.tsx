@@ -93,13 +93,17 @@ export const SETTINGS_TABS = [
 /** Bu sıradan sonrası uzantılar; menüde çizgiyle ayrılır. */
 const EXTENSIONS = 6;
 
+/** Yerel sunucular: port ayarı ve model listesi (/v1/models) olanlar, API anahtarı istemeyenler. */
+const LOCAL_SERVERS = ['local', 'ollama', 'llamacpp'];
+const DEFAULT_PORT: Record<string, number> = { local: 1234, ollama: 11434, llamacpp: 8080 };
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate, onClose, root, section, onRunInTerminal, onOpenFile }) => {
   const [localModels, setLocalModels] = useState<{ id: string }[]>([]);
   const [modelMaxCtx, setModelMaxCtx] = useState(0);
   const isLocal = settings.apiProvider === 'local' || settings.apiProvider === 'ollama';
 
   useEffect(() => {
-    if (settings.apiProvider === 'local' || settings.apiProvider === 'ollama') {
+    if (LOCAL_SERVERS.includes(settings.apiProvider)) {
       window.sagentAPI.getLocalModels().then((m: any) => {
         if (m) setLocalModels(m);
       }).catch(console.error);
@@ -148,10 +152,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
                   <select
                     className="settings-input"
                     value={settings.apiProvider}
-                    onChange={(e) => onUpdate('apiProvider', e.target.value as any)}
+                    onChange={(e) => {
+                      // eski sağlayıcının varsayılan portu yeni sağlayıcıya taşınmasın (Ollama'nın 11434'ü llama.cpp'ye gitmesin)
+                      if (settings.localPort === DEFAULT_PORT[settings.apiProvider]) onUpdate('localPort', 0);
+                      onUpdate('apiProvider', e.target.value as any);
+                    }}
                   >
                     <option value="local">Yerel LM Studio (localhost:1234)</option>
                     <option value="ollama">Ollama (localhost:11434)</option>
+                    <option value="llamacpp">llama.cpp sunucusu (localhost:8080)</option>
                     <option value="openai">OpenAI (ChatGPT)</option>
                     <option value="gemini">Google Gemini</option>
                     <option value="anthropic">Anthropic (Claude)</option>
@@ -159,14 +168,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
                   </select>
                 </div>
 
-                {(settings.apiProvider === 'local' || settings.apiProvider === 'ollama') && (
+                {LOCAL_SERVERS.includes(settings.apiProvider) && (
                   <div className="settings-group">
-                    <label>Yerel Port (boş = varsayılan {settings.apiProvider === 'ollama' ? '11434' : '1234'})</label>
+                    <label>Yerel Port (boş = varsayılan {DEFAULT_PORT[settings.apiProvider]})</label>
                     <input
                       type="number"
                       className="settings-input"
                       value={settings.localPort || ''}
-                      placeholder={settings.apiProvider === 'ollama' ? '11434' : '1234'}
+                      placeholder={String(DEFAULT_PORT[settings.apiProvider])}
                       onChange={(e) => onUpdate('localPort', parseInt(e.target.value) || 0)}
                     />
                   </div>
@@ -185,7 +194,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
                   </div>
                 )}
 
-                {settings.apiProvider !== 'local' && settings.apiProvider !== 'ollama' && (
+                {!LOCAL_SERVERS.includes(settings.apiProvider) && (
                   <div className="settings-group">
                     <label>API Key</label>
                     <input
@@ -211,7 +220,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
               </div>
               <h4 className="settings-section-title">Donanım</h4>
               <div className="settings-rows">
-                <div className="settings-group">
+                {settings.apiProvider === 'llamacpp' ? (
+                  <span className="settings-hint">Context ve GPU katmanları llama-server başlatılırken verilir (-c, -ngl); Sagent context'i sunucudan okur.</span>
+                ) : <div className="settings-group">
                   <label>Context uzunluğu (token)</label>
                   <select
                     className="settings-input"
@@ -232,7 +243,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
                     {modelMaxCtx > 0 && ` Bu modelin desteklediği en fazla: ${Math.round(modelMaxCtx / 1024)}K.`}
                     {isLocal && ' Değişiklik bir sonraki mesajda modeli yeniden yükler.'}
                   </span>
-                </div>
+                </div>}
 
                 {isLocal && (
                   <>
@@ -269,7 +280,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
                 <div className="settings-group">
                   <label>Maks. yanıt uzunluğu (token)</label>
                   {numberInput('maxOutputTokens', 8192, 256)}
-                  {isLocal && <span className="settings-hint">Context'in yarısını geçemez; geçerse otomatik kırpılır.</span>}
+                  {LOCAL_SERVERS.includes(settings.apiProvider) && <span className="settings-hint">Context'in yarısını geçemez; geçerse otomatik kırpılır.</span>}
                 </div>
               </div>
             </>}
@@ -385,7 +396,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
                     <option value="native">Yerel tool calling (sağlayıcının kendi biçimi)</option>
                     <option value="json">Katı JSON — şemayla kısıtlı çıktı</option>
                   </select>
-                  <span className="settings-hint">Katı JSON: araçlar talimata yazılır, model her turda tek bir JSON nesnesiyle ya bir araç çağırır ya da yanıt verir. LM Studio / llama.cpp'de çıktı şemaya zorlanır (response_format): bozuk JSON ve eksik parametre üretilemez; düşünme (reasoning) bu modda kapatılır. Ollama'da şema gönderilmez (dönüştürücüsü argümanları bozuyor), biçim talimatla istenir; hatalı çağrı düzeltme turuyla onarılır. Her turda tek araç çalıştığı için yerel biçimden yavaştır; araç çağırmayı beceremeyen modeller için. Anthropic'te etkisiz.</span>
+                  <span className="settings-hint">Katı JSON: araçlar talimata yazılır, model her turda tek bir JSON nesnesiyle ya bir araç çağırır ya da yanıt verir. LM Studio / llama.cpp'de çıktı şemaya zorlanır (response_format): bozuk JSON ve eksik parametre üretilemez; LM Studio'da düşünme (reasoning) bu modda kapatılır, llama.cpp sağlayıcısında açık kalır (model önce düşünür, sonra şemaya uyan JSON yazar). Ollama'da şema gönderilmez (dönüştürücüsü argümanları bozuyor), biçim talimatla istenir; hatalı çağrı düzeltme turuyla onarılır. Her turda tek araç çalıştığı için yerel biçimden yavaştır; araç çağırmayı beceremeyen modeller için. Anthropic'te etkisiz.</span>
                 </div>
 
                 <div className="settings-checkbox-group">

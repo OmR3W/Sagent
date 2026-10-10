@@ -12,8 +12,10 @@ export function fimPrompt(model: string, prefix: string, suffix: string): string
 export const FIM_STOP = ['<|endoftext|>', '<|fim_pad|>', '<|file_sep|>', '<|im_end|>', '<|fim_prefix|>', '<EOT>', '<｜end▁of▁sentence｜>', '\n\n\n'];
 
 /** Model imlecin sonrasındaki satırı tekrar yazdıysa oradan keser; sondaki boşlukları atar. */
-export function cleanCompletion(text: string, suffix: string): string {
+export function cleanCompletion(text: string, suffix: string, prefix = ''): string {
   let out = text;
+  // imleçten önce boşluk varsa modelin başa koyduğu boşluk çift olur ("return ␣␣a")
+  if (/[ \t]$/.test(prefix)) out = out.replace(/^[ \t]+/, '');
   for (const s of FIM_STOP) { const i = out.indexOf(s); if (i >= 0) out = out.slice(0, i); }
   const next = suffix.split('\n').find(l => l.trim())?.trim();
   if (next && next.length > 2) {
