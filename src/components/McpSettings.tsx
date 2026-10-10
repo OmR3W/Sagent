@@ -89,6 +89,12 @@ export const McpSettings: React.FC<{ root: string | null }> = ({ root }) => {
                 <span className="settings-hint">{s.tools.join(', ')}</span>
               </details>
             )}
+            {s.logs && (
+              <details>
+                <summary className="settings-hint">Günlük ({s.logs.length})</summary>
+                <pre className="mcp-error mcp-log">{s.logs.join('\n')}</pre>
+              </details>
+            )}
           </div>
         ))}
       {servers?.some(s => s.approvalKey) && (

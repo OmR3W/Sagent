@@ -12,7 +12,7 @@ import { chat as llmChat, ollama, roleModel, type LlmConfig } from './agent/llm.
 import { cleanCompletion, COMMIT_SYSTEM, commitPrompt, COMPLETE_SYSTEM, cleanNextEdit, EDIT_SYSTEM, editPrompt, FIM_STOP, fimPrompt, NEXT_EDIT_SYSTEM, nextEditPrompt, stripFence, type InlineEditRequest, type NextEditRequest } from './agent/assist.ts'
 import { chatMarkdown, compactNow, contextReport, pastChatText, resultCapFor, reviewText, runAgent, runningCalls, sideQuestion } from './agent/loop.ts'
 import { fold, searchChat } from '../src/text.ts'
-import { activeMcpConfigs, closeMcp, type ElicitPrompt, loginMcp, logoutMcp, mcpMentions, mcpPrompts, mcpResources, setMcpElicitHandler, setMcpSamplingHandler, syncMcp } from './agent/mcp.ts'
+import { activeMcpConfigs, closeMcp, type ElicitPrompt, loginMcp, logoutMcp, mcpComplete, mcpMentions, mcpPrompts, mcpResources, setMcpElicitHandler, setMcpSamplingHandler, syncMcp } from './agent/mcp.ts'
 import { elicitContent } from './agent/elicit.ts'
 import { authenticate as acpAuthenticate, authMethods as acpAuthMethods, closeAcp, connect as acpConnect, customAgents, REGISTRY_URL, registryAgents, runAcp, type AcpAgent } from './agent/acp.ts'
 import type { ElicitResult } from '@modelcontextprotocol/sdk/types.js'
@@ -605,6 +605,7 @@ ipcMain.handle('list-skills', async (_e, root: string | null) => {
 })
 
 ipcMain.handle('mcp-resources', async (_e, root: string | null) => { await mcpWarm(root); return mcpResources() })
+ipcMain.handle('mcp-complete', (_e, name: string, args: string[]) => mcpComplete(name, args).catch(() => []))
 
 /** Reddedilen proje hook yapılandırmaları: bu oturumda tekrar sorulmaz. */
 const hooksDenied = new Set<string>()

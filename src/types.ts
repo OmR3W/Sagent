@@ -79,6 +79,8 @@ export interface McpServerStatus {
   approvalKey?: string;
   /** Uzak sunucu: kayıtlı OAuth token'ı var mı (Çıkış yap). */
   signedIn?: boolean;
+  /** Sunucunun günlük bildirimleri (son 100). */
+  logs?: string[];
 }
 
 export type ElicitValue = string | number | boolean | string[];

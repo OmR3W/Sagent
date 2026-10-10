@@ -681,6 +681,7 @@ kbd { font: 500 10.5px var(--code); padding: 0 4px; border: 1px solid currentCol
 .mcp-state { font-size: 12px; color: var(--text-secondary); }
 .mcp-target { display: block; margin-top: 4px; font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary); word-break: break-all; }
 .mcp-error { margin: 6px 0 0; font-family: var(--font-mono); font-size: 11px; color: var(--danger); white-space: pre-wrap; word-break: break-word; max-height: 120px; overflow: auto; }
+.mcp-log { color: var(--text-secondary); max-height: 200px; }
 .mcp-config { min-height: 140px; font-family: var(--font-mono); font-size: 12px; resize: vertical; }
 .lsp-row { padding: 4px 0; }
 .file-chip--chat { color: var(--text-primary); border-color: var(--accent-border); }

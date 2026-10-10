@@ -1304,8 +1304,9 @@ async function runMcp(call: ToolCall, ctx: ToolContext): Promise<ToolResult> {
   if (!t) return err(`MCP server for "${call.name}" is not connected.`);
   if (t.ask) {
     const d = await ctx.permit({
-      kind: 'mcp', key: call.name,
-      request: { tool: call.name, title: `MCP: ${t.server} → ${t.tool}`, command: JSON.stringify(call.args, null, 2) },
+      // Geri alınamaz diye işaretli araçta "oturum boyunca izin ver" sunulmaz.
+      kind: 'mcp', key: t.destructive ? undefined : call.name,
+      request: { tool: call.name, title: `MCP: ${t.server} → ${t.tool}${t.destructive ? ' (geri alınamaz)' : ''}`, command: JSON.stringify(call.args, null, 2) },
     });
     if (!d.allow) return denied(d);
   }

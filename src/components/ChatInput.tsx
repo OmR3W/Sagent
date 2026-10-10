@@ -106,6 +106,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   // / ile komut menüsü (yerleşikler + .claude/skills ve .claude/commands)
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
   const [skills, setSkills] = useState<Command[]>([]);
+  // MCP prompt argümanı önerileri (sunucunun completion/complete yanıtı): from = tamamlanan kelimenin başı.
+  const [argHints, setArgHints] = useState<{ from: number; values: string[] } | null>(null);
+  const argReq = useRef(0);
 
   // Esc: önce açık /btw yanıtını kapatır, yoksa çalışan ajanı her yerden durdurur (menüler kendi Esc'lerini preventDefault ile yutar).
   // Boştayken sohbet panelinde iki kez Esc: zaman çizelgesi.
@@ -168,6 +171,16 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       return;
     }
     setSlashQuery(null);
+    const arg = /^\/(mcp__\S+) (.*)$/.exec(uptoCursor);
+    const req = ++argReq.current;
+    if (arg && skills.some(c => c.name === arg[1])) {
+      const words = arg[2].split(/\s+/);
+      window.sagentAPI.mcpComplete(arg[1], words).then((values: string[]) => {
+        if (req !== argReq.current) return;
+        setArgHints(values.length ? { from: uptoCursor.length - words.at(-1)!.length, values } : null);
+        setSelectedIndex(0);
+      });
+    } else setArgHints(null);
     const atIdx = uptoCursor.lastIndexOf('@');
     const between = uptoCursor.slice(atIdx + 1);
     if (atIdx === -1 || /\s/.test(between)) { closeAtMenu(); return; }
@@ -211,8 +224,22 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     });
   };
 
+  const pickArg = (value: string) => {
+    if (!argHints) return;
+    const cursor = textareaRef.current?.selectionStart ?? input.length;
+    const before = `${input.slice(0, argHints.from)}${value} `;
+    onInputChange(before + input.slice(cursor));
+    argReq.current++;
+    setArgHints(null);
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+      textareaRef.current?.setSelectionRange(before.length, before.length);
+    });
+  };
+  const argValues = argHints?.values ?? [];
+
   const noteTargets = /^#(?!#)\s*\S/.test(input) && !slashMatches.length && !atItems.length ? NOTE_TARGETS.filter(t => root || t.target === 'user') : [];
-  const menuSize = slashMatches.length || atItems.length || noteTargets.length;
+  const menuSize = slashMatches.length || atItems.length || argValues.length || noteTargets.length;
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (menuSize > 0) {
@@ -223,10 +250,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       if ((e.key === 'Enter' || e.key === 'Tab') && !typed) {
         e.preventDefault();
         if (noteTargets.length) { if (e.key === 'Enter' && !e.shiftKey) onNote(noteTargets[selectedIndex % noteTargets.length].target); }
-        else if (slashMatches.length) pickCommand(slashMatches[selectedIndex]); else pickAt(atItems[selectedIndex]);
+        else if (slashMatches.length) pickCommand(slashMatches[selectedIndex]);
+        else if (argValues.length) pickArg(argValues[selectedIndex]); else pickAt(atItems[selectedIndex]);
         return;
       }
-      if (e.key === 'Escape') { e.preventDefault(); closeAtMenu(); setSlashQuery(null); return; }
+      if (e.key === 'Escape') { e.preventDefault(); closeAtMenu(); setSlashQuery(null); argReq.current++; setArgHints(null); return; }
     }
     if (e.key === 'Tab' && e.shiftKey) { e.preventDefault(); onCycleMode(); return; }
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -276,6 +304,12 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           <div className="menu" role="listbox">
             {slashMatches.map((c, i) => item(c.name, i, i === selectedIndex, () => pickCommand(c),
               <>/{c.name}<span>{c.hint ? `${c.hint} · ` : ''}{c.description}</span></>))}
+          </div>
+        )}
+        {argValues.length > 0 && (
+          <div className="menu" role="listbox">
+            {argValues.map((v, i) => item(v, i, i === selectedIndex, () => pickArg(v), <>{v}</>,
+              i === selectedIndex ? el => el?.scrollIntoView({ block: 'nearest' }) : undefined))}
           </div>
         )}
         {noteTargets.length > 0 && (

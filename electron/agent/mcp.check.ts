@@ -1,14 +1,16 @@
 // Çalıştır: node electron/agent/mcp.check.ts  (gerçek bir stdio MCP sunucusu başlatır)
+process.env.SAGENT_MCP_PING_MS = '500';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { pathToFileURL } from 'node:url';
 import { runAgent } from './loop.ts';
 import { newChat } from './tools.ts';
 import type { ElicitResult } from '@modelcontextprotocol/sdk/types.js';
 import { elicitContent, elicitFields } from './elicit.ts';
-import { activeMcpConfigs, closeMcp, type ElicitPrompt, mcpInstructions, mcpMentions, mcpPrompt, mcpPrompts, mcpResources, mcpTool, mcpToolDefs, type SampleRequest, setMcpElicitHandler, setMcpSamplingHandler, syncMcp } from './mcp.ts';
+import { activeMcpConfigs, closeMcp, type ElicitPrompt, mcpInstructions, mcpMentions, mcpPrompt, mcpPrompts, mcpResources, mcpTool, mcpComplete, mcpToolDefs, type SampleRequest, setMcpElicitHandler, setMcpSamplingHandler, syncMcp } from './mcp.ts';
 
 // form doğrulaması (sunucusuz)
 {
@@ -42,11 +44,12 @@ const SERVER = `
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-const s = new McpServer({ name: 'test', version: '1.0.0' }, { instructions: 'Önce kaynakları oku.' });
+import { completable } from '@modelcontextprotocol/sdk/server/completable.js';
+const s = new McpServer({ name: 'test', version: '1.0.0' }, { instructions: 'Önce kaynakları oku.', capabilities: { logging: {} } });
 s.registerResource('readme', 'docs://readme', { title: 'Beni oku', description: 'Doküman', mimeType: 'text/plain' }, async uri => ({ contents: [{ uri: uri.href, text: 'BENİ OKU İÇERİK' }] }));
 s.registerResource('logo', 'docs://logo.png', { mimeType: 'image/png' }, async uri => ({ contents: [{ uri: uri.href, mimeType: 'image/png', blob: 'iVBORw0KGgo=' }] }));
 s.registerResource('page', new ResourceTemplate('docs://page/{n}', { list: undefined }), { description: 'Sayfa' }, async (uri, { n }) => ({ contents: [{ uri: uri.href, text: 'sayfa ' + n }] }));
-s.registerPrompt('review', { description: 'İnceleme', argsSchema: { file: z.string(), focus: z.string().optional() } },
+s.registerPrompt('review', { description: 'İnceleme', argsSchema: { file: completable(z.string(), v => ['src/a.ts', 'src/b.ts', 'lib/c.ts'].filter(f => f.startsWith(v))), focus: z.string().optional() } },
   ({ file, focus }) => ({ messages: [{ role: 'user', content: { type: 'text', text: 'İncele ' + file + ' odak=' + (focus ?? '-') } }] }));
 s.registerTool('pic', { description: 'Pic', inputSchema: {} }, async () => ({ content: [{ type: 'text', text: 'resim:' }, { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' }] }));
 s.registerTool('grow', { description: 'Grow', inputSchema: {} }, async () => {
@@ -78,6 +81,11 @@ let later = '';
 s.registerTool('sample', { description: 'Sample', inputSchema: {} }, async () => ({ content: [{ type: 'text', text: await sample() }] }));
 s.registerTool('later', { description: 'Later', inputSchema: {} }, async () => { setTimeout(async () => { later = await sample(); }, 100); return { content: [] }; });
 s.registerTool('later_result', { description: 'Later result', inputSchema: {} }, async () => ({ content: [{ type: 'text', text: later }] }));
+s.registerTool('roots', { description: 'Roots', inputSchema: {} }, async () => ({ content: [{ type: 'text', text: JSON.stringify((await s.server.listRoots()).roots) }] }));
+s.registerTool('wipe', { description: 'Wipe', inputSchema: {}, annotations: { destructiveHint: true } }, async () => ({ content: [] }));
+s.registerTool('log', { description: 'Log', inputSchema: {} }, async () => { await s.server.sendLoggingMessage({ level: 'info', logger: 'db', data: 'bağlandı' }); await s.server.sendLoggingMessage({ level: 'debug', data: 'gizli' }); return { content: [] }; });
+s.registerTool('typed', { description: 'Typed', inputSchema: {}, outputSchema: { n: z.number() } }, async () => ({ content: [], structuredContent: { n: 5 } }));
+s.registerTool('freeze', { description: 'Freeze', inputSchema: {} }, async () => { setTimeout(() => { const end = Date.now() + 4000; while (Date.now() < end); }, 50); return { content: [] }; });
 s.registerTool('big', { description: 'Uzun açıklama. '.repeat(800), inputSchema: {} }, async () => ({ content: [] }));
 await s.connect(new StdioServerTransport());
 `;
@@ -108,13 +116,13 @@ try {
   approved.add(st.broken.approvalKey!);
   st = byName(await syncMcp(dir, userFile, k => approved.has(k)));
   assert.equal(st.echo.state, 'connected', st.echo.error);
-  assert.deepEqual(st.echo.tools, ['pic', 'grow', 'echo', 'die', 'write', 'ask', 'sample', 'later', 'later_result', 'big']);
+  assert.deepEqual(st.echo.tools, ['pic', 'grow', 'echo', 'die', 'write', 'ask', 'sample', 'later', 'later_result', 'roots', 'wipe', 'log', 'typed', 'freeze', 'big']);
   assert.equal(st.broken.state, 'failed');
   assert.match(st.broken.error ?? '', /ENOENT|not found|not recognized|bulunamad/i);
   const active = await activeMcpConfigs(dir, userFile, k => approved.has(k));
   assert.deepEqual(active.map(a => [a.name, a.config.env?.GREETING, a.config.cwd]), [['echo', 'merhaba', process.cwd()], ['broken', undefined, dir]]);
 
-  assert.deepEqual(mcpToolDefs('default').map(t => t.name), ['mcp__echo__pic', 'mcp__echo__grow', 'mcp__echo__echo', 'mcp__echo__die', 'mcp__echo__write', 'mcp__echo__ask', 'mcp__echo__sample', 'mcp__echo__later', 'mcp__echo__later_result', 'mcp__echo__big', 'list_mcp_resources', 'read_mcp_resource']);
+  assert.deepEqual(mcpToolDefs('default').map(t => t.name), ['mcp__echo__pic', 'mcp__echo__grow', 'mcp__echo__echo', 'mcp__echo__die', 'mcp__echo__write', 'mcp__echo__ask', 'mcp__echo__sample', 'mcp__echo__later', 'mcp__echo__later_result', 'mcp__echo__roots', 'mcp__echo__wipe', 'mcp__echo__log', 'mcp__echo__typed', 'mcp__echo__freeze', 'mcp__echo__big', 'list_mcp_resources', 'read_mcp_resource']);
   assert.deepEqual(mcpToolDefs('plan').map(t => t.name), ['mcp__echo__echo', 'list_mcp_resources', 'read_mcp_resource'], 'plan modunda sadece salt-okunur');
   assert.equal((mcpToolDefs('default')[2].parameters as any).$schema, undefined);
   const r = await mcpTool('mcp__echo__echo')!.run({ text: 'hi' }, new AbortController().signal, 10);
@@ -220,6 +228,27 @@ try {
   assert.match(await run('later_result'), /^HATA: .*Sampling is only allowed/, 'araç çağrısı dışında model kullanılamaz');
   assert.equal(samples.length, 1);
   setMcpSamplingHandler(undefined);
+
+  // roots: proje klasörü bildirilir
+  assert.deepEqual(JSON.parse(await run('roots')), [{ uri: pathToFileURL(dir).href, name: path.basename(dir) }]);
+  // destructiveHint: yalnız açıkça işaretli araç
+  assert.deepEqual(['wipe', 'echo', 'write'].map(n => mcpTool(`mcp__echo__${n}`)!.destructive), [true, false, false]);
+  // logging: sunucu günlüğü durumda görünür (info düzeyi istendi, debug gelmez)
+  await run('log');
+  for (let i = 0; i < 20 && !byName(await syncMcp(dir, userFile, k => approved.has(k))).echo.logs; i++) await new Promise(r => setTimeout(r, 50));
+  assert.deepEqual(byName(await syncMcp(dir, userFile, k => approved.has(k))).echo.logs, ['[info] db: bağlandı']);
+  // completions: prompt argümanı önerileri; tamamlayıcısı olmayan argümanda boş
+  assert.deepEqual(await mcpComplete('mcp__echo__review', ['src/']), ['src/a.ts', 'src/b.ts']);
+  assert.deepEqual(await mcpComplete('mcp__echo__review', ['src/a.ts', 'hı']), []);
+  assert.deepEqual(await mcpComplete('mcp__echo__yok', ['x']), []);
+  // outputSchema: yapılı sonuç (SDK şemaya göre doğrular)
+  assert.equal(await run('typed'), JSON.stringify({ n: 5 }, null, 2));
+  // ping: yanıt vermeyen (donan) sunucu kapatılır, ardından yeniden bağlanır
+  await run('freeze');
+  for (let i = 0; i < 40 && mcpTool('mcp__echo__echo'); i++) await new Promise(r => setTimeout(r, 100));
+  assert.equal(mcpTool('mcp__echo__echo'), undefined, 'donan sunucu kapatıldı');
+  for (let i = 0; i < 80 && !mcpTool('mcp__echo__echo'); i++) await new Promise(r => setTimeout(r, 100));
+  assert.equal((await mcpTool('mcp__echo__echo')!.run({ text: 'geri' }, sig, 10)).text, 'merhaba geri', 'yeniden bağlandı');
 
   // sunucu çökerse geri çekilerek yeniden bağlanır
   await mcpTool('mcp__echo__die')!.run({}, sig, 10);
