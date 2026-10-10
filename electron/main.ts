@@ -5,11 +5,12 @@ import fsSync from 'node:fs'
 import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 import crypto from 'node:crypto'
+import { spawn } from 'node:child_process'
 import { LMStudioClient } from '@lmstudio/sdk'
 import { DEFAULT_SETTINGS, type AgentEvent, type Goal, type McpServerStatus, type Message, type PermissionDecision, type PermissionMode, type PermissionRequest, type PluginOp, type PluginsState, type SagentSettings } from '../src/types.ts'
 import { chat as llmChat, ollama, roleModel, type LlmConfig } from './agent/llm.ts'
 import { cleanCompletion, COMMIT_SYSTEM, commitPrompt, COMPLETE_SYSTEM, cleanNextEdit, EDIT_SYSTEM, editPrompt, FIM_STOP, fimPrompt, NEXT_EDIT_SYSTEM, nextEditPrompt, stripFence, type InlineEditRequest, type NextEditRequest } from './agent/assist.ts'
-import { chatMarkdown, compactNow, contextReport, pastChatText, resultCapFor, reviewText, runAgent, sideQuestion } from './agent/loop.ts'
+import { chatMarkdown, compactNow, contextReport, pastChatText, resultCapFor, reviewText, runAgent, runningCalls, sideQuestion } from './agent/loop.ts'
 import { fold, searchChat } from '../src/text.ts'
 import { activeMcpConfigs, closeMcp, type ElicitPrompt, loginMcp, logoutMcp, mcpMentions, mcpPrompts, mcpResources, setMcpElicitHandler, syncMcp } from './agent/mcp.ts'
 import { elicitContent } from './agent/elicit.ts'
@@ -103,8 +104,33 @@ async function prepareLocalModel(status: (t: string) => void, role?: string): Pr
 
 // ---------- Ollama ----------
 
+/** Ollama kapalıysa `ollama serve`i arka planda başlatır (terminal gerekmesin) ve yanıt verene kadar bekler. */
+let ollamaStarting: Promise<void> | null = null
+function ensureOllama(status: (t: string) => void): Promise<void> {
+  const base = localBaseUrl()
+  const up = () => fetch(`${base}/api/version`, { signal: AbortSignal.timeout(1500) }).then(r => r.ok, () => false)
+  return ollamaStarting ??= (async () => {
+    if (await up()) return
+    status('Ollama başlatılıyor…')
+    const exe = [path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'Ollama', 'ollama.exe'), '/Applications/Ollama.app/Contents/Resources/ollama']
+      .find(f => fsSync.existsSync(f)) ?? 'ollama'
+    const env = settings.localPort ? { ...process.env, OLLAMA_HOST: `127.0.0.1:${settings.localPort}` } : process.env
+    await new Promise<void>((ok, fail) => {
+      const p = spawn(exe, ['serve'], { detached: true, stdio: 'ignore', windowsHide: true, env })
+      p.once('spawn', () => { p.unref(); ok() })
+      p.once('error', e => fail((e as NodeJS.ErrnoException).code === 'ENOENT' ? new Error('Ollama kurulu değil. https://ollama.com/download adresinden indirip kur.') : e))
+    })
+    for (let i = 0; i < 180; i++) { // ilk açılışta GPU taraması 20+ sn sürebiliyor
+      await new Promise(r => setTimeout(r, 500))
+      if (await up()) return
+    }
+    throw new Error(`Ollama başlatıldı ama 90 sn içinde yanıt vermedi (${base}).`)
+  })().finally(() => { ollamaStarting = null })
+}
+
 async function prepareOllama(status: (t: string) => void, role?: string): Promise<{ model: string; ctx: number; options: Record<string, unknown> }> {
   const base = localBaseUrl()
+  await ensureOllama(status)
   const model = role || settings.apiModel || (await ollama.models(base))[0]
   if (!model) throw new Error('Ollama\'da model yok. Önce `ollama pull <model>` ile bir model indir.')
   const same = (name: string) => name === model || name === `${model}:latest`
@@ -151,6 +177,18 @@ async function prepareLlm(status: (t: string) => void, model?: string): Promise<
   return { ...r, llm: { ...r.llm, toolFormat, toolTemperature: r.llm.temperature === undefined ? undefined : toolTemperature } }
 }
 
+/** llama.cpp sunucusu mu (/props'ta build_info var): öyleyse istem işleme ilerlemesi istenir. Başka sunucular
+ *  bilinmeyen alanı reddedebileceği için yalnız ona gönderilir. Adres başına bir kez yoklanır. */
+const llamaCpp = new Map<string, Promise<boolean>>()
+function isLlamaCpp(base: string, apiKey?: string): Promise<boolean> {
+  if (!llamaCpp.has(base)) {
+    llamaCpp.set(base, fetch(`${base}/props`, { headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {}, signal: AbortSignal.timeout(2000) })
+      .then(r => (r.ok ? r.json() : null)).then((j: any) => !!j?.build_info).catch(() => false)
+      .then(yes => { if (!yes) llamaCpp.delete(base); return yes })) // sunucu henüz açık değilse sonra yine yoklanır
+  }
+  return llamaCpp.get(base)!
+}
+
 /** model: görev modeli (aynı sağlayıcıda); yoksa ayardaki ana model. */
 async function providerLlm(status: (t: string) => void, role?: string): Promise<{ llm: LlmConfig; ctx: number }> {
   const s = { ...settings, apiModel: role || settings.apiModel }
@@ -194,7 +232,8 @@ async function providerLlm(status: (t: string) => void, role?: string): Promise<
       let url = (s.apiBaseUrl || '').trim().replace(/\/+$/, '')
       if (!url) throw new Error('Özel sağlayıcı için Ayarlar\'dan API adresi gir.')
       if (!url.includes('/chat/completions')) url += url.endsWith('/v1') ? '/chat/completions' : '/v1/chat/completions'
-      return { ctx, llm: { kind: 'openai', url, apiKey: s.apiKey || undefined, model: s.apiModel || 'default', temperature, maxTokens: out(ctx) } }
+      const promptProgress = await isLlamaCpp(url.replace(/\/v1\/chat\/completions$|\/chat\/completions$/, ''), s.apiKey)
+      return { ctx, llm: { kind: 'openai', url, apiKey: s.apiKey || undefined, model: s.apiModel || 'default', temperature, maxTokens: out(ctx), promptProgress } }
     }
     default: {
       const { id, ctx } = await prepareLocalModel(status, role)
@@ -216,7 +255,7 @@ function describeError(e: unknown): string {
   const msg = e instanceof Error ? e.message : String(e)
   const detail = `${msg} ${(e as { cause?: { code?: string } })?.cause?.code ?? ''}`
   if (/ECONNREFUSED|fetch failed|Failed to connect|connect ECONN/i.test(detail)) {
-    if (settings.apiProvider === 'ollama') return `Ollama'ya bağlanılamadı (${localBaseUrl()}). Ollama açık mı? Terminalde \`ollama serve\` ile başlatabilirsin.`
+    if (settings.apiProvider === 'ollama') return `Ollama'ya bağlanılamadı (${localBaseUrl()}). Alttaki "AI'ı başlat" ile yeniden dene.`
     if (isLocalProvider()) return `LM Studio sunucusuna bağlanılamadı (${localBaseUrl()}). LM Studio'da Developer sekmesinden "Start Server" de.`
     return `Sunucuya bağlanılamadı: ${msg}`
   }
@@ -375,11 +414,23 @@ function startRun(chatId: string): Run {
   runs.get(chatId)?.controller.abort()
   const run: Run = { controller: new AbortController() }
   runs.set(chatId, run)
+  taskbar()
   return run
 }
 
 function endRun(chatId: string, run: Run) {
   if (runs.get(chatId) === run) runs.delete(chatId)
+  taskbar()
+  if (mainWindow && !mainWindow.isFocused()) mainWindow.flashFrame(true) // bitti: görev çubuğunda yanıp söner (odaklanınca durur)
+}
+
+/** Görev çubuğu: ajan çalışırken belirsiz ilerleme, onay beklerken sarı ve yanıp sönme; pencere başka yerdeyken de görünür. */
+function taskbar() {
+  if (!mainWindow) return
+  if (pendingAsks.size) mainWindow.setProgressBar(1, { mode: 'paused' })
+  else if (runs.size) mainWindow.setProgressBar(2, { mode: 'indeterminate' })
+  else mainWindow.setProgressBar(-1)
+  if (pendingAsks.size && !mainWindow.isFocused()) mainWindow.flashFrame(true)
 }
 
 /** @ ile eklenen dosyaları, geçmiş sohbetleri ve editör bağlamını mesaja gömer; eklenen dosyalar "okunmuş" sayılır (düzenlenebilsinler). */
@@ -780,8 +831,10 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
   const ask = (req: PermissionRequest, signal: AbortSignal = controller.signal) => new Promise<PermissionDecision>(resolve => {
     if (signal.aborted) return resolve({ allow: false })
     pendingAsks.set(req.id, resolve)
+    taskbar()
     signal.addEventListener('abort', () => {
       if (!pendingAsks.delete(req.id)) return
+      taskbar()
       emit({ type: 'ask_cancel', id: req.id })
       resolve({ allow: false })
     }, { once: true })
@@ -868,6 +921,7 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
 })
 
 ipcMain.on('agent-stop', (_e, chatId: string) => runs.get(chatId)?.controller.abort())
+ipcMain.on('agent-stop-call', (_e, callId: string) => runningCalls.get(callId)?.abort())
 
 /** Tasarım modu: tarayıcıda tıklanan öğe (Esc ya da iptal = null). */
 ipcMain.handle('browser-pick', () => pickElement(!!settings.vision))
@@ -905,6 +959,7 @@ ipcMain.handle('agent-task-stop', async (_e, chatId: string, root: string, id: s
 ipcMain.on('agent-permission', (_e, id: string, decision: PermissionDecision) => {
   pendingAsks.get(id)?.(decision)
   pendingAsks.delete(id)
+  taskbar()
 })
 
 ipcMain.handle('agent-rewind', async (_e, chatId: string, root: string, messageId: string) => {
@@ -1179,6 +1234,19 @@ ipcMain.handle('check-connection', async () => {
     return { connected: false }
   }
 })
+
+/** Alt çubuktaki "AI'ı başlat": Ollama'yı açar ve modeli belleğe yükler; ilk mesaj beklemesin. */
+ipcMain.handle('start-ai', async () => {
+  try { await resolveLlm(() => {}); return {} } catch (e) { return { error: describeError(e) } }
+})
+
+/** "AI'ı durdur": Ollama'yı (tepsi uygulaması ve model süreçleri dahil) kapatır, bellek/VRAM boşalır. */
+ipcMain.handle('stop-ai', () => new Promise<void>(done => {
+  const p = process.platform === 'win32'
+    ? spawn('taskkill', ['/F', '/T', '/IM', 'ollama app.exe', '/IM', 'ollama.exe'], { windowsHide: true })
+    : spawn('pkill', ['-i', '-x', 'ollama'])
+  p.on('close', () => done()).on('error', () => done())
+}))
 
 ipcMain.handle('get-settings', () => settings)
 

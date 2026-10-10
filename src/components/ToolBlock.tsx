@@ -105,6 +105,9 @@ export function toolLabel(call: ToolCall): [string, string] {
   }
 }
 
+/** Tek başına durdurulabilen (iptal sinyaline uyan) araçlar. */
+const STOPPABLE = new Set(['bash', 'bash_output']);
+
 const TODO_ICON = { completed: '☑', in_progress: '◐', pending: '☐' } as const;
 
 interface Props {
@@ -116,6 +119,20 @@ interface Props {
 
 /** Ayrıntılı görünüm: araç çıktıları açık başlar (kullanıcı tek tek kapatabilir). */
 export const ToolDetail = createContext(false);
+/** Çalışan çağrıların canlı çıktısı (çağrı kimliği → son kısım). */
+export const LiveOutput = createContext<Record<string, string>>({});
+
+/** Bileşen göründüğünden beri geçen saniye; active iken her saniye yeniden çizer. */
+export function useSeconds(active = true): number {
+  const [t0] = useState(Date.now);
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    const iv = setInterval(() => tick(n => n + 1), 1000);
+    return () => clearInterval(iv);
+  }, [active]);
+  return Math.floor((Date.now() - t0) / 1000);
+}
 
 export const ToolBlock: React.FC<Props> = ({ call, result, pending }) => {
   const [toggled, setOpen] = useState<boolean | null>(null);
@@ -124,16 +141,23 @@ export const ToolBlock: React.FC<Props> = ({ call, result, pending }) => {
   const [verb, arg] = toolLabel(call);
   const meta = result?.meta;
   const state = !result ? (pending ? 'running' : 'error') : meta?.isError ? 'error' : 'ok';
-  const summary = !result ? (pending ? 'Çalışıyor…' : 'Kesildi') : meta?.summary ?? '';
+  const running = state === 'running';
+  const secs = useSeconds(running);
+  const live = useContext(LiveOutput)[call.id];
+  const summary = !result ? (pending ? `Çalışıyor… ${secs} sn` : 'Kesildi') : meta?.summary ?? '';
 
   return (
     <div className="tool-block">
-      <div className="tool-head" onClick={() => result && setOpen(!open)} title={result ? 'Çıktıyı göster/gizle' : undefined}>
+      <div className="tool-head" onClick={() => (result || live) && setOpen(!open)} title={result || live ? 'Çıktıyı göster/gizle' : undefined}>
         <span className={`tool-dot tool-dot--${state}`}>●</span>
         <span className="tool-verb">{verb}</span>
         {arg && <span className="tool-arg">({arg})</span>}
       </div>
-      {summary && <div className="tool-sub">⎿ {summary}</div>}
+      {summary && (
+        <div className="tool-sub">⎿ {summary}
+          {running && STOPPABLE.has(call.name) && <button className="b xs tool-stop" onClick={() => window.sagentAPI.agentStopCall(call.id)} title="Yalnız bu komutu durdur; ajan sonucu görüp devam eder">Durdur</button>}
+        </div>
+      )}
       {meta?.diff && <DiffView lines={editDiffLines(meta.diff)} path={meta.diff.path} />}
       {meta?.todos && (
         <ul className="todo-list">
@@ -142,6 +166,7 @@ export const ToolBlock: React.FC<Props> = ({ call, result, pending }) => {
           ))}
         </ul>
       )}
+      {running && live?.trim() && <pre className="tool-output tool-output--live">{open ? live.trimEnd() : live.trimEnd().split('\n').slice(-5).join('\n')}</pre>}
       {open && result && <pre className="tool-output">{result.content}</pre>}
     </div>
   );

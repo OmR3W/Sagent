@@ -290,7 +290,11 @@ export type AgentEvent =
   | { type: 'reasoning'; delta: string }
   | { type: 'status'; text: string }
   | { type: 'permission'; request: PermissionRequest }
-  | { type: 'usage'; promptTokens?: number; cachedTokens?: number; contextTokens: number; ttftMs: number }
+  | { type: 'usage'; promptTokens?: number; cachedTokens?: number; contextTokens: number; ttftMs: number; outputTokens?: number; tps?: number }
+  /** Model isteği sürerken: prefill = istem işleniyor (tahmini istem token'ı), gen = üretilen token (tahmin) ve hız. */
+  | { type: 'progress'; phase: 'prefill' | 'gen'; tokens: number; tps?: number; /** prefill: işlenen yüzde; est = önceki isteklerin hızından tahmin. */ pct?: number; est?: boolean }
+  /** Çalışan bash çağrısının yeni çıktısı (arayüzde son satırlar canlı görünür). */
+  | { type: 'tool_output'; id: string; text: string }
   /** /btw yanıtının şu ana kadarki metni. */
   | { type: 'btw'; text: string }
   | { type: 'error'; message: string }

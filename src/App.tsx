@@ -433,6 +433,9 @@ function App() {
           running={chat.running}
           streaming={chat.streaming}
           status={chat.status}
+          gen={chat.gen}
+          beat={chat.beat}
+          live={chat.live}
           permission={chat.permission}
           notice={chat.notice}
           view={isIde ? 'normal' : view}
@@ -491,6 +494,8 @@ function App() {
           onTimeline={openTimeline}
           model={settings.chatAgent ? agents.find(a => a.id === settings.chatAgent)?.name ?? settings.chatAgent : isConnected ? modelName : null}
           onSettings={() => setShowSettings(true)}
+          onStartAi={settings.apiProvider === 'ollama' && !settings.chatAgent ? async () => (await window.sagentAPI.startAi()).error : undefined}
+          onStopAi={settings.apiProvider === 'ollama' && !settings.chatAgent ? () => window.sagentAPI.stopAi() : undefined}
         />
       </section>
 

@@ -2,7 +2,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { AgentEvent, Goal, Message, PermissionDecision, PermissionMode, PermissionRequest, ToolCall } from '../../src/types.ts';
-import { chat as llmChat, type LlmConfig, type ToolDef } from './llm.ts';
+import { chat as llmChat, type LlmConfig, type LlmResult, type ToolDef } from './llm.ts';
 import { loadAgents, loadSkills, skillList, type AgentDef, type OutputStyle } from './skills.ts';
 import { mcpInstructions, mcpPrompt } from './mcp.ts';
 import { hookToolInput, hookToolName, runHooks, type Hook, type HookEvent } from './hooks.ts';
@@ -128,6 +128,47 @@ export function alwaysRule(ask: PermAsk): string | undefined {
   return undefined;
 }
 
+// ---------- Tekrar koruması ----------
+
+const MUTATING = new Set(['edit_file', 'write_file', 'notebook_edit']);
+/** Ardışık boş tekrar LOOP_NOTE'a varınca model uyarılır; LOOP_ASK'inci tekrardan önce kullanıcıya sorulur. */
+export const LOOP_NOTE = 3, LOOP_ASK = 5;
+/** stallSec: akış başladıktan sonra bu kadar sn parça gelmezse istek takılmış sayılır (Ollama'da 5 katı). Ampirik; denetim kısaltır. */
+export const timing = { stallSec: 120 };
+/** Çalışan araç çağrıları (kimlik → iptal): kullanıcı tek bir komutu durdurabilir, ajan sonucu görüp devam eder. */
+export const runningCalls = new Map<string, AbortController>();
+/** Model başına ölçülen istem işleme hızı (token/sn): yeni sohbetin ilk isteğinde de yüzde tahmin edilsin. Uygulama açıkken tutulur. */
+export const prefillRates = new Map<string, number>();
+
+/** İlerleme-farkındalıklı tekrar sayacı: aynı çağrı aynı sonucu verdikçe (yoklamada çıktı değişirse sıfırlanır) ya da
+ *  aynı dosyanın örtüşen aralığı araya düzenleme girmeden yeniden okundukça artar. Başarılı düzenleme hepsini sıfırlar. */
+export function repeatGuard() {
+  const streak = new Map<string, { n: number; out: string }>();
+  const reads = new Map<string, [number, number][]>();
+  const keyOf = (c: ToolCall) => (c.name === 'read_file' && !c.args.pages ? `read_file\0${c.args.path}` : c.name + JSON.stringify(c.args));
+  return {
+    /** Çalıştırmadan önceki seri uzunluğu. */
+    count: (c: ToolCall) => streak.get(keyOf(c))?.n ?? 0,
+    /** Çalıştırdıktan sonra: güncel seri uzunluğu. */
+    record(c: ToolCall, out: string, ok: boolean): number {
+      if (ok && MUTATING.has(c.name)) { streak.clear(); reads.clear(); return 0; }
+      const k = keyOf(c), prev = streak.get(k);
+      let same = prev?.out === out;
+      if (k.startsWith('read_file\0')) {
+        const from = Number(c.args.offset) || 1, to = from + (Number(c.args.limit) || 2000) - 1;
+        const seen = reads.get(k) ?? [];
+        same = seen.some(([a, b]) => from <= b && a <= to);
+        reads.set(k, [...seen, [from, to]]);
+      }
+      const n = same ? (prev?.n ?? 0) + 1 : 1;
+      streak.set(k, { n, out });
+      return n;
+    },
+    /** Kullanıcı "devam" dedi: seri baştan sayılır. */
+    forgive: (c: ToolCall) => void streak.delete(keyOf(c)),
+  };
+}
+
 // ---------- Bağlam yönetimi ----------
 
 const TRIGGER = 0.8, TRIM_TARGET = 0.6, TAIL = 0.3;
@@ -227,11 +268,18 @@ async function summarize(llm: LlmConfig, messages: Message[], budgetChars: numbe
   return res.text.trim();
 }
 
-const summaryMessage = (text: string): Message => ({
+/** note: ekrandaki ayraçta görünür (ne zaman, ne kadar küçüldü, ne sürdü). */
+const summaryMessage = (text: string, note?: string): Message => ({
   role: 'user',
   summary: true,
+  meta: note ? { summary: note } : undefined,
   content: `This session continues from an earlier conversation that was summarized to save context:\n\n${text}`,
 });
+
+const kTokens = (chars: number, cpt: number) => `~${Math.max(1, Math.round(chars / cpt / 1000))}k`;
+/** Özet ayracı notu: "otomatik · ~48k → ~2k token · 14 sn". */
+const shrinkNote = (kind: string, before: Message[], text: string, cpt: number, t0: number) =>
+  `${kind} · ${kTokens(before.reduce((n, m) => n + charsOf(m), 0), cpt)} → ${kTokens(text.length, cpt)} token · ${Math.round((Date.now() - t0) / 1000)} sn`;
 
 type Model = { llm: LlmConfig; ctx: number };
 interface Budget extends Model { fixedChars: number; signal: AbortSignal; status: (t: string) => void; summary?: () => Promise<Model | undefined>; /** Özetten hemen önce (PreCompact hook'u). */ preCompact?: () => Promise<unknown> }
@@ -259,8 +307,9 @@ async function fitContext(transcript: Message[], chat: ChatState, b: Budget): Pr
     try {
       await b.preCompact?.();
       const s = (await b.summary?.()) ?? b;
-      const text = await summarize(s.llm, modelView(transcript.slice(0, k)), Math.min(budget, (s.ctx - s.llm.maxTokens) * chat.cpt) * 0.8, b.signal);
-      transcript.splice(k, 0, summaryMessage(text));
+      const t0 = Date.now(), old = modelView(transcript.slice(0, k));
+      const text = await summarize(s.llm, old, Math.min(budget, (s.ctx - s.llm.maxTokens) * chat.cpt) * 0.8, b.signal);
+      transcript.splice(k, 0, summaryMessage(text, shrinkNote('bağlam doldu, otomatik', old, text, chat.cpt, t0)));
       if (size() <= budget) return;
     } catch (e) {
       if (b.signal.aborted) throw e;
@@ -278,8 +327,9 @@ async function fitContext(transcript: Message[], chat: ChatState, b: Budget): Pr
 export async function compactNow(transcript: Message[], llm: LlmConfig, ctx: number, cpt: number, signal: AbortSignal, focus?: string): Promise<Message[]> {
   const view = modelView(transcript);
   if (!view.length) return transcript;
+  const t0 = Date.now();
   const text = await summarize(llm, view, (ctx - llm.maxTokens) * cpt * 0.8, signal, focus);
-  return [...transcript, summaryMessage(text)];
+  return [...transcript, summaryMessage(text, shrinkNote('/compact', view, text, cpt, t0))];
 }
 
 // ---------- Döngü ----------
@@ -620,7 +670,8 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
     return `[Goal check] The goal is not met yet: ${t.replace(/^\W*CONTINUE\W*/i, '') || 'no reason given'}\n\nKeep working toward the goal: ${g.text}`;
   };
 
-  const repeats = new Map<string, number>();
+  const repeats = repeatGuard();
+  let stalled = false;
   let emptyRetried = false;
   let stopHookActive = false;
   let goalChecks = 0;
@@ -659,28 +710,83 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
         nudge = undefined;
       }
 
-      const complete = async (messages: Message[], note?: string) => {
+      const complete = async (messages: Message[], note?: string, retried = false): Promise<LlmResult> => {
         emit({ type: 'turn_start' });
         if (note) emit({ type: 'status', text: note });
         streamed = { text: '', reasoning: '' };
-        let lastProgress = 0;
+        let lastProgress = 0, lastGen = 0;
+        // Üretilen token akış sırasında karakterden tahmin edilir (araç argümanları dahil); sunucu bildirirse sonda gerçeği gelir.
+        let outChars = 0, toolChars = 0, toolDone = 0;
+        const outTokens = () => Math.round((outChars + toolDone + toolChars) / chat.cpt);
+        const prompt = Math.round((fixedChars + messages.reduce((n, m) => n + charsOf(m), 0)) / chat.cpt);
+        // İşlenecek kısım: önceki istemin öneki sunucu önbelleğinde sayılır. Gerçek ilerleme yalnız llama.cpp'de akar; diğerlerinde
+        // yüzde önceki isteklerden ölçülen hızla tahmin edilir. ponytail: önek bozulunca (özet, kırpma) az tahmin eder, %99'da bekler.
+        const todo = chat.lastPrompt && chat.lastPrompt < prompt ? prompt - chat.lastPrompt : prompt;
+        const rateKey = `${llm.kind}:${llm.url}:${llm.model}`, rate = prefillRates.get(rateKey);
+        let real = false;
+        emit({ type: 'progress', phase: 'prefill', tokens: prompt });
         // İlk token süresi: prompt önbellekten gelirse (önek aynı) prefill atlanır ve bu süre düşer.
         const t0 = Date.now();
         let ttftMs: number | undefined;
-        const res = await llmChat(llm, {
-          system, messages, tools, signal,
-          onDelta: d => {
-            if (d.text || d.reasoning || d.toolProgress) ttftMs ??= Date.now() - t0;
-            if (d.text) { streamed.text += d.text; emit({ type: 'text', delta: d.text }); }
-            if (d.reasoning) { streamed.reasoning += d.reasoning; emit({ type: 'reasoning', delta: d.reasoning }); }
-            if (d.status) emit({ type: 'status', text: d.status });
-            if (d.toolProgress && Date.now() - lastProgress > 250) {
-              lastProgress = Date.now();
-              emit({ type: 'status', text: `${d.toolProgress.name || 'araç'} hazırlanıyor… (${d.toolProgress.chars} karakter)` });
-            }
-          },
+        // Takılma bekçisi: akış başladıktan sonra stallSec boyunca parça gelmezse istek kesilir ve bir kez yeniden denenir.
+        // İlk token beklenirken yok (prefill dakikalar sürebilir). Ollama araç argümanlarını tek parça gönderir: uzun sessizlik normal.
+        const ollama = llm.kind === 'ollama', limit = timing.stallSec * (ollama ? 5 : 1);
+        const stall = new AbortController();
+        let last = t0, shown = note ?? '';
+        const say = (text: string) => { if (text !== shown) emit({ type: 'status', text: shown = text }); };
+        const dog = setInterval(() => {
+          const idle = Math.floor((Date.now() - last) / 1000), started = ttftMs !== undefined;
+          if (!started && !real && rate && todo > 1000) emit({ type: 'progress', phase: 'prefill', tokens: prompt, pct: Math.min(99, Math.floor((Date.now() - t0) / 1000 * rate / todo * 100)), est: true });
+          if (started && idle >= limit) stall.abort();
+          else if (started && idle >= limit - 30) say(`Akış ${idle} sn'dir durgun; ${limit - idle} sn içinde ${retried ? 'kesilecek' : 'yeniden denenecek'}…`);
+          else if (ollama && idle >= 20) say(`${started ? 'Yanıt üretiliyor' : 'İstem işleniyor ya da araç çağrısı yazılıyor'}… (Ollama araç çağrısını parça parça değil, bitince tek seferde gönderir)`);
+        }, 1000);
+        let res: LlmResult;
+        try {
+          res = await llmChat(llm, {
+            system, messages, tools, signal: AbortSignal.any([signal, stall.signal]),
+            onDelta: d => {
+              last = Date.now();
+              if (d.prefill) { real = true; emit({ type: 'progress', phase: 'prefill', tokens: prompt, pct: Math.floor(d.prefill.done / d.prefill.total * 100) }); }
+              if (d.status) say(d.status);
+              else if (shown) say(''); // akış sürdü: bekçi / sunucu durumu kalkar
+              if (d.text || d.reasoning || d.toolProgress) ttftMs ??= Date.now() - t0;
+              if (d.text) { streamed.text += d.text; outChars += d.text.length; emit({ type: 'text', delta: d.text }); }
+              if (d.reasoning) { streamed.reasoning += d.reasoning; outChars += d.reasoning.length; emit({ type: 'reasoning', delta: d.reasoning }); }
+              if (d.toolProgress) {
+                if (d.toolProgress.chars < toolChars) toolDone += toolChars; // sonraki araç çağrısı
+                toolChars = d.toolProgress.chars;
+                if (Date.now() - lastProgress > 250) {
+                  lastProgress = Date.now();
+                  emit({ type: 'status', text: `${d.toolProgress.name || 'araç'} hazırlanıyor… (${d.toolProgress.chars} karakter)` });
+                }
+              }
+              if (ttftMs !== undefined && Date.now() - lastGen > 250) {
+                lastGen = Date.now();
+                const secs = (lastGen - t0 - ttftMs) / 1000;
+                emit({ type: 'progress', phase: 'gen', tokens: outTokens(), tps: secs > 0.5 ? outTokens() / secs : undefined });
+              }
+            },
+          });
+        } catch (e) {
+          if (!stall.signal.aborted || signal.aborted) throw e;
+          if (!retried) return complete(messages, `Akış ${limit} sn durdu, istek yeniden gönderiliyor…`, true);
+          stalled = true;
+          throw new Error(`Model ${limit} sn boyunca yeni çıktı üretmedi, iki denemede de takıldı; kısmi yanıt korundu. Sunucuyu kontrol edip "devam" yazabilirsin.`);
+        } finally {
+          clearInterval(dog);
+        }
+        // Prefill hızı: Ollama süreyi ölçer; yoksa ilk token süresi ve (sunucu bildirirse önbellek hariç) işlenen token.
+        const processed = res.prefillMs ? res.promptTokens : res.promptTokens && res.cachedTokens !== undefined ? res.promptTokens - res.cachedTokens : todo;
+        const prefillMs = res.prefillMs ?? ttftMs;
+        chat.lastPrompt = prompt;
+        if (processed && prefillMs && processed > 500) prefillRates.set(rateKey, processed / (prefillMs / 1000));
+        const outputTokens = res.outputTokens ?? outTokens();
+        const genMs = res.genMs ?? (ttftMs === undefined ? 0 : Date.now() - t0 - ttftMs);
+        emit({
+          type: 'usage', promptTokens: res.promptTokens, cachedTokens: res.cachedTokens, contextTokens: o.ctx, ttftMs: ttftMs ?? Date.now() - t0,
+          outputTokens, tps: genMs > 500 && outputTokens ? outputTokens / (genMs / 1000) : undefined,
         });
-        emit({ type: 'usage', promptTokens: res.promptTokens, cachedTokens: res.cachedTokens, contextTokens: o.ctx, ttftMs: ttftMs ?? Date.now() - t0 });
         return res;
       };
       let res = await complete(view);
@@ -764,20 +870,30 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
         if (call.args.__invalid !== undefined && res.finish === 'length') {
           return reply('Error: your output hit the max output token limit, so the arguments were cut off. Split the work into smaller steps (e.g. create the file with part of the content, then add the rest with edit_file).', { isError: true, summary: 'Çıktı sınırında kesildi' });
         }
-        const key = call.name + JSON.stringify(call.args);
-        const seen = (repeats.get(key) ?? 0) + 1;
-        repeats.set(key, seen);
-        if (seen >= 5) {
-          emit({ type: 'error', message: `Model aynı çağrıyı (${call.name}) tekrar edip duruyor; döngü durduruldu. Yönlendirip "devam" diyebilirsin.` });
-          stop = true;
-          return reply('Error: this exact call was repeated too many times.', { isError: true, summary: 'Tekrar döngüsü' });
+        const streak = repeats.count(call);
+        if (streak >= LOOP_ASK - 1) {
+          // Sert durdurma yerine karar kartı: meşru yoklama da olabilir, kullanıcı bilir.
+          const d = await o.ask({ id: crypto.randomUUID(), tool: 'loop', title: `Model bu çağrıyı ${streak} kez aynı sonuçla tekrarladı; ilerleme yok gibi görünüyor.`, command: `${call.name} ${clipMiddle(JSON.stringify(call.args), 400)}` }, signal);
+          repeats.forgive(call);
+          if (!d.allow && d.feedback) return reply(`The user paused this repeated call and said: ${d.feedback}\nFollow their direction instead of repeating the call.`, { isError: true, summary: 'Kullanıcı yönlendirdi' });
+          if (!d.allow) {
+            stop = true;
+            return reply('Error: the user stopped the run because this call kept repeating with the same result.', { isError: true, summary: 'Tekrar döngüsü durduruldu' });
+          }
         }
         const names = [hookToolName(call.name), call.name];
         const toolInput = { tool_name: names[0], tool_input: hookToolInput(call.name, call.args, chat.root), tool_use_id: call.id };
         const pre = await hook('PreToolUse', toolInput, names);
         if (pre.stop) stop = true;
         if (pre.block || pre.stop) return reply(`Error: blocked by a PreToolUse hook: ${pre.block ?? pre.stop}`, { isError: true, summary: 'Hook engelledi' });
-        const r = await runTool(call, pre.allow ? { ...toolCtx, permit: async () => ({ allow: true }) } : toolCtx, tools);
+        // Canlı çıktı arayüze en fazla 200 ms'de bir gider (hızlı akan derleme çıktısı IPC'yi boğmasın).
+        let pending = '', timer: ReturnType<typeof setTimeout> | undefined;
+        const flushOutput = () => { timer = undefined; if (pending) emit({ type: 'tool_output', id: call.id, text: pending }); pending = ''; };
+        const onOutput = (t: string) => { pending += t; timer ??= setTimeout(flushOutput, 200); };
+        const own = new AbortController();
+        runningCalls.set(call.id, own);
+        const r = await runTool(call, { ...toolCtx, signal: AbortSignal.any([signal, own.signal]), onOutput, ...(pre.allow ? { permit: async () => ({ allow: true }) } : {}) }, tools)
+          .finally(() => { runningCalls.delete(call.id); clearTimeout(timer); flushOutput(); });
         let content = r.content;
         if (!r.meta?.isError) {
           const post = await hook('PostToolUse', { ...toolInput, tool_response: { content: r.content, success: true } }, names);
@@ -789,7 +905,7 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
           if (fail.context.length) content += `\n\n[PostToolUseFailure hook context] ${fail.context.join('\n')}`;
           if (fail.stop) stop = true;
         }
-        if (seen === 3) content += '\n\n[Note: you have made this exact call 3 times. Its result will not change; try a different approach.]';
+        if (repeats.record(call, r.content, !r.meta?.isError) === LOOP_NOTE) content += `\n\n[Note: you have made this call ${LOOP_NOTE} times with the same result and nothing changed in between. Repeating it will not help; try a different approach.]`;
         if (r.rejected) stop = true;
         return { ...reply(content, r.meta), images: r.images, rules: r.meta?.isError ? undefined : await scopedRules(call) };
       };
@@ -808,7 +924,7 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
     if (!signal.aborted) emit({ type: 'error', message: o.describeError(e) });
   }
   // Durdurulan yanıtın yarım kısmı kaybolmasın.
-  if (signal.aborted && (streamed.text.trim() || streamed.reasoning.trim())) {
+  if ((signal.aborted || stalled) && (streamed.text.trim() || streamed.reasoning.trim())) {
     push({ role: 'assistant', content: streamed.text, reasoning: streamed.reasoning || undefined });
   }
   return transcript;

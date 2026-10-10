@@ -39,6 +39,8 @@ export interface ChatState {
   agents?: AgentDef[];
   /** Token başına karakter; sunucunun bildirdiği prompt token sayısıyla kalibre edilir. */
   cpt: number;
+  /** Son istemin tahmini token'ı: öneki sunucu önbelleğinde sayılır, sonraki istemde yalnız fark işlenir. */
+  lastPrompt?: number;
   /** Biten ama modele henüz bildirilmemiş arka plan görevleri (alt ajan kopyalarıyla ortak dizi). */
   finished: string[];
   /** Arka plan görevi bitince (main: ajan boştaysa sohbeti uyandırır). */
@@ -78,6 +80,8 @@ export interface ToolContext {
   browser?: BrowserAccess;
   /** Model görsel görebilir (ayar): read_file görselleri modele gönderir. */
   vision?: boolean;
+  /** Bu çağrının canlı çıktısı (bash): arayüz komut sürerken son satırları gösterir. */
+  onOutput?: (text: string) => void;
 }
 
 /** browser aracının eylemlerini çalıştıran taraf (electron/browser.ts). cap: sonuç metninin karakter sınırı. */
@@ -338,13 +342,13 @@ function applyCd(command: string, cwd: string): { cwd: string; rest: string } | 
 export interface CommandResult { output: string; code: number | null; timedOut: boolean; aborted: boolean; cwd: string }
 
 /** Komutu çalıştırıp bitmesini bekler. Hem ajan hem kullanıcının terminal paneli kullanır. */
-export async function runCommand(command: string, cwd: string, shell: Shell, timeoutSec: number, signal?: AbortSignal): Promise<CommandResult> {
+export async function runCommand(command: string, cwd: string, shell: Shell, timeoutSec: number, signal?: AbortSignal, onOutput?: (text: string) => void): Promise<CommandResult> {
   const prep = applyCd(command, cwd);
   if ('error' in prep) return { output: prep.error, code: 1, timedOut: false, aborted: false, cwd };
   if (!prep.rest) return { output: '', code: 0, timedOut: false, aborted: false, cwd: prep.cwd };
   const proc = spawnShell(prep.rest, prep.cwd, shell, 'ignore');
   let out = '', timedOut = false, aborted = false;
-  const onData = (d: string) => { out += d; if (out.length > 4_000_000) out = clipMiddle(out, 1_000_000); };
+  const onData = (d: string) => { out += d; if (out.length > 4_000_000) out = clipMiddle(out, 1_000_000); onOutput?.(stripAnsi(d)); };
   proc.stdout!.setEncoding('utf8').on('data', onData);
   proc.stderr!.setEncoding('utf8').on('data', onData);
   const timer = setTimeout(() => { timedOut = true; killTree(proc); }, timeoutSec * 1000);
@@ -862,14 +866,14 @@ const TOOLS: Record<string, Tool> = {
       }
 
       const timeout = Math.min(600, Math.max(1, Number(a.timeout) || ctx.timeoutSec));
-      const r = await runCommand(command, ctx.chat.cwd, ctx.shell, timeout, ctx.signal);
+      const r = await runCommand(command, ctx.chat.cwd, ctx.shell, timeout, ctx.signal, ctx.onOutput);
       ctx.chat.cwd = r.cwd;
       let content = clipMiddle(r.output.trimEnd(), ctx.resultCap) || '(no output)';
       if (r.timedOut) content += `\n[Timed out after ${timeout}s; the process was killed. Use run_in_background for long-running commands.]`;
       else if (r.aborted) content += '\n[Interrupted by the user.]';
       else if (r.code) content += `\n[Exit code: ${r.code}]`;
       const n = r.output.trim() ? r.output.trimEnd().split('\n').length : 0;
-      const summary = r.timedOut ? `${timeout} sn zaman aşımı` : r.code ? `çıkış kodu ${r.code}` : n ? `${n} satır çıktı` : 'çıktı yok';
+      const summary = r.timedOut ? `${timeout} sn zaman aşımı` : r.aborted ? 'Durduruldu' : r.code ? `çıkış kodu ${r.code}` : n ? `${n} satır çıktı` : 'çıktı yok';
       return { content, meta: { summary, isError: r.timedOut || !!r.code } };
     },
   },

@@ -9,6 +9,10 @@ interface ChatInputProps {
   input: string;
   onInputChange: (val: string) => void;
   onSend: () => void;
+  /** Verilirse model bağlı değilken alt çubukta "AI'ı başlat" çıkar (Ollama'yı açıp modeli yükler); hata metni döner. */
+  onStartAi?: () => Promise<string | undefined>;
+  /** Verilirse model bağlıyken "AI'ı durdur" çıkar (Ollama'yı kapatır). */
+  onStopAi?: () => Promise<void>;
   onStop: () => void;
   running: boolean;
   isConnected: boolean;
@@ -85,8 +89,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   input, onInputChange, onSend, onStop, running, isConnected,
   contextFiles, onToggleContextFile, attachedImage, onImageAttach, element, onDismissElement, onNote,
   root, ide, onDismissIde, mode, onModeChange, onCycleMode, agents, agent, onAgentChange, usage, queued, btw, onCloseBtw,
-  sessions, contextChats, onToggleContextChat, onTimeline, model, onSettings,
+  sessions, contextChats, onToggleContextChat, onTimeline, model, onSettings, onStartAi, onStopAi,
 }) => {
+  const [startAi, setStartAi] = useState<{ busy?: boolean; error?: string }>({});
+  // Başlat/durdur düğmesi bağlantı yoklaması değişikliği görene kadar meşgul kalır.
+  useEffect(() => setStartAi({}), [model]);
   const [projectFiles, setProjectFiles] = useState<string[]>([]);
   const [mcpResources, setMcpResources] = useState<McpResourceRef[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -236,6 +243,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     pct !== null && `Bağlam: ${usage!.promptTokens!.toLocaleString()} / ${usage!.contextTokens.toLocaleString()} token`,
     ttft && `İlk token: ${ttft}. Konuşmanın başı değişmedikçe sunucu önceki hesabı (KV önbelleği) kullanır ve bu süre kısa kalır.`,
     usage?.cachedTokens !== undefined && `Önbellekten: ${usage.cachedTokens.toLocaleString()} token`,
+    usage?.tps && `Son yanıt: ${usage.outputTokens?.toLocaleString()} token, ${usage.tps.toFixed(1)} token/sn (düşünme dahil, ilk tokenden sonra)`,
   ].filter(Boolean).join('\n');
 
   const item = (key: string, i: number, active: boolean, pick: () => void, body: React.ReactNode, el?: (el: HTMLButtonElement | null) => void) => (
@@ -367,10 +375,32 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       </div>
       <div className="status">
         <button className={`link ${model ? '' : 'r'}`} onClick={onSettings} title="Model ve sağlayıcı ayarları">{model ?? 'Model bağlı değil'}</button>
+        {!model && onStartAi && (
+          <button
+            className="link"
+            disabled={startAi.busy}
+            title="Ollama'yı arka planda açar ve modeli yükler"
+            onClick={async () => { setStartAi({ busy: true }); const error = await onStartAi(); setStartAi(error ? { error } : { busy: true }); }}
+          >
+            {startAi.busy ? 'Başlatılıyor…' : "▶ AI'ı başlat"}
+          </button>
+        )}
+        {model && onStopAi && (
+          <button
+            className="link"
+            disabled={startAi.busy || running}
+            title={running ? 'Önce ajanı durdur' : "Ollama'yı kapatır, bellek boşalır"}
+            onClick={async () => { setStartAi({ busy: true }); await onStopAi(); }}
+          >
+            {startAi.busy ? 'Durduruluyor…' : "■ AI'ı durdur"}
+          </button>
+        )}
+        {!model && startAi.error && <span className="r" title={startAi.error}>{startAi.error}</span>}
         {pct !== null && (
           <span className={pct >= 80 ? 'w' : ''} title={usageTitle}>Bağlam <span className="meter"><i style={{ width: `${Math.min(pct, 100)}%` }} /></span> %{pct}</span>
         )}
         {ttft && <span title={usageTitle}>İlk token {ttft}</span>}
+        {usage?.tps && <span title={usageTitle}>{usage.tps.toFixed(1)} tok/s</span>}
       </div>
     </div>
   );

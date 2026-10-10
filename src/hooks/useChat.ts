@@ -9,7 +9,8 @@ export const MODES: { value: PermissionMode; label: string; hint: string }[] = [
   { value: 'bypass', label: 'Tümüne izin ver', hint: 'Hiçbir şey için onay istemez. Dikkatli kullan' },
 ];
 
-export interface Usage { promptTokens?: number; cachedTokens?: number; contextTokens: number; ttftMs?: number }
+export interface Usage { promptTokens?: number; cachedTokens?: number; contextTokens: number; ttftMs?: number; outputTokens?: number; tps?: number }
+export type Gen = Omit<Extract<AgentEvent, { type: 'progress' }>, 'type'>;
 export interface Notice { kind: 'error' | 'info'; text: string }
 /** /btw: konuşmaya eklenmeyen, araçsız yan soru. */
 export interface Btw { id: string; question: string; text: string; done: boolean; error?: string }
@@ -52,6 +53,12 @@ interface View {
   running: boolean;
   streaming: typeof EMPTY;
   status: string;
+  /** Süren model isteği: istem işleniyor ya da token üretiliyor. */
+  gen: Gen | null;
+  /** Ajandan son olay (token, çıktı, durum) geldiği an: uzun sessizlik arayüzde uyarı olur. */
+  beat: number;
+  /** Çalışan araç çağrılarının canlı çıktısı (çağrı kimliği → son kısım). */
+  live: Record<string, string>;
   /** Bekleyen onaylar (paralel alt ajanlar aynı anda sorabilir); ilki gösterilir. */
   asks: PermissionRequest[];
   notice: Notice | null;
@@ -72,7 +79,7 @@ interface View {
 }
 type Wake = Extract<AgentEvent, { type: 'wake' }>;
 const blank = (messages: Message[] = [], worktree?: Worktree): View =>
-  ({ messages, running: false, streaming: EMPTY, status: '', asks: [], notice: null, usage: null, queued: [], worktree, btw: null });
+  ({ messages, running: false, streaming: EMPTY, status: '', gen: null, beat: 0, live: {}, asks: [], notice: null, usage: null, queued: [], worktree, btw: null });
 
 export function useChat({ currentPath, contextFiles, clearContextFiles, mode, onModeChange, saveSession, deleteSession, getIdeContext, openSettings, openFile, model, localModels, onModelChange }: Options) {
   const [input, setInput] = useState('');
@@ -122,17 +129,20 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
         return;
       }
       switch (ev.type) {
-        case 'messages': patch(id, v => ({ messages: ev.messages, streaming: EMPTY, queued: v.queued.filter(x => !ev.messages.some(m => m.id === x.id)) })); break;
-        case 'turn_start': patch(id, () => ({ streaming: EMPTY, status: '' })); break;
-        case 'text': patch(id, v => ({ streaming: { ...v.streaming, text: v.streaming.text + ev.delta } })); break;
-        case 'reasoning': patch(id, v => ({ streaming: { ...v.streaming, reasoning: v.streaming.reasoning + ev.delta } })); break;
-        case 'status': patch(id, () => ({ status: ev.text })); break;
+        // Yeni mesaj (araçlar başladı, sonuç geldi): önceki adımın durum metni bayatlar.
+        case 'messages': patch(id, v => ({ messages: ev.messages, streaming: EMPTY, status: '', gen: null, beat: Date.now(), queued: v.queued.filter(x => !ev.messages.some(m => m.id === x.id)) })); break;
+        case 'turn_start': patch(id, () => ({ streaming: EMPTY, status: '', gen: null, beat: Date.now() })); break;
+        case 'text': patch(id, v => ({ streaming: { ...v.streaming, text: v.streaming.text + ev.delta }, beat: Date.now() })); break;
+        case 'reasoning': patch(id, v => ({ streaming: { ...v.streaming, reasoning: v.streaming.reasoning + ev.delta }, beat: Date.now() })); break;
+        case 'status': patch(id, () => ({ status: ev.text, beat: Date.now() })); break;
+        case 'progress': patch(id, () => ({ gen: { phase: ev.phase, tokens: ev.tokens, tps: ev.tps, pct: ev.pct, est: ev.est }, ...(ev.phase === 'gen' || (ev.pct !== undefined && !ev.est) ? { beat: Date.now() } : {}) })); break;
+        case 'tool_output': patch(id, v => ({ live: { ...v.live, [ev.id]: ((v.live[ev.id] ?? '') + ev.text).slice(-4000) }, beat: Date.now() })); break;
         case 'permission':
           patch(id, v => ({ asks: [...v.asks, ev.request] }));
           notify(`Onay bekleniyor: ${ev.request.title}`, id !== chatIdRef.current);
           break;
         // Token sayısını bildirmeyen sunucuda son bilinen doluluk kalır; önbellek sayısı yalnız bu isteğe aittir.
-        case 'usage': patch(id, v => ({ usage: { contextTokens: ev.contextTokens, ttftMs: ev.ttftMs, cachedTokens: ev.cachedTokens, promptTokens: ev.promptTokens ?? v.usage?.promptTokens } })); break;
+        case 'usage': patch(id, v => ({ usage: { contextTokens: ev.contextTokens, ttftMs: ev.ttftMs, cachedTokens: ev.cachedTokens, promptTokens: ev.promptTokens ?? v.usage?.promptTokens, outputTokens: ev.outputTokens, tps: ev.tps } })); break;
         case 'btw': patch(id, v => (v.btw && !v.btw.done ? { btw: { ...v.btw, text: ev.text } } : {})); break;
         case 'error': patch(id, () => ({ notice: { kind: 'error', text: ev.message } })); break;
         case 'info': patch(id, () => ({ notice: { kind: 'info', text: ev.message } })); break;
@@ -146,7 +156,7 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
   }, []);
 
   // Arka plan alt ajanının soruları çalışma bitince de kalır (görev durunca ask_cancel ile kalkar).
-  const finish = (id: string) => patch(id, v => ({ running: false, streaming: EMPTY, status: '', asks: v.asks.filter(a => a.task), queued: [] }));
+  const finish = (id: string) => patch(id, v => ({ running: false, streaming: EMPTY, status: '', gen: null, live: {}, asks: v.asks.filter(a => a.task), queued: [] }));
   const setNotice = (notice: Notice | null) => patch(chatIdRef.current, () => ({ notice }));
 
   /** Başka bir sohbete geç (null = yeni sohbet). Çalışan ajan arka planda sürer. */
@@ -532,7 +542,7 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
   for (const [id, v] of views.current) if (v.running || v.asks.length) busy[id] = v.asks.length ? 'ask' : 'run';
   return {
     chatId, input, setInput, attachedImage, setAttachedImage, element, setElement, saveNote, setNotice, busy, contextChats, toggleContextChat,
-    messages: view.messages, running: view.running, streaming: view.streaming, status: view.status, permission: view.asks[0] ?? null,
+    messages: view.messages, running: view.running, streaming: view.streaming, status: view.status, gen: view.gen, beat: view.beat, live: view.live, permission: view.asks[0] ?? null,
     notice: view.notice, usage: view.usage, queued: view.queued, worktree: view.worktree, btw: view.btw, closeBtw,
     /** Proje klasöründe (worktree dışında) çalışan ajan var mı: editör dosya değişikliklerini izlesin. */
     projectRunning: [...views.current.values()].some(v => v.running && !v.worktree),

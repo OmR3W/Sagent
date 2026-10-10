@@ -51,6 +51,7 @@ export const PermissionCard: React.FC<Props> = props => (props.request.questions
 const Approval: React.FC<Props> = ({ request: r, onRespond }) => {
   const [feedback, setFeedback] = useState('');
   const isPlan = r.tool === 'exit_plan_mode';
+  const isLoop = r.tool === 'loop'; // tekrar döngüsü kararı
   const reject = () => onRespond({ allow: false, feedback: feedback.trim() || undefined });
 
   let body: React.ReactNode = null;
@@ -76,18 +77,18 @@ const Approval: React.FC<Props> = ({ request: r, onRespond }) => {
           </>
         ) : (
           <>
-            <button className="perm-btn perm-btn--primary" autoFocus onClick={() => onRespond({ allow: true })}>Evet</button>
+            <button className="perm-btn perm-btn--primary" autoFocus onClick={() => onRespond({ allow: true })}>{isLoop ? 'Devam et' : 'Evet'}</button>
             {r.alwaysLabel && <button className="perm-btn" onClick={() => onRespond({ allow: true, always: true })}>{r.alwaysLabel}</button>}
           </>
         )}
-        <button className="perm-btn perm-btn--danger" onClick={reject}>{isPlan ? 'Planlamaya devam' : 'Hayır'}</button>
+        <button className="perm-btn perm-btn--danger" onClick={reject}>{isPlan ? 'Planlamaya devam' : isLoop ? 'Durdur' : 'Hayır'}</button>
       </div>
       <input
         className="permission-feedback"
         value={feedback}
         onChange={e => setFeedback(e.target.value)}
         onKeyDown={e => { if (e.key === 'Enter' && feedback.trim()) reject(); }}
-        placeholder={isPlan ? 'Planda neyi değiştirmeli? (Enter)' : 'Hayır de ve ne yapması gerektiğini söyle… (Enter)'}
+        placeholder={isPlan ? 'Planda neyi değiştirmeli? (Enter)' : isLoop ? 'Yönlendir: bunun yerine ne yapmalı? (Enter)' : 'Hayır de ve ne yapması gerektiğini söyle… (Enter)'}
       />
     </div>
   );

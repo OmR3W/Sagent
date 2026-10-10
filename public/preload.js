@@ -5,6 +5,7 @@ let agentListener = null;
 contextBridge.exposeInMainWorld('sagentAPI', {
   agentRun: (payload) => ipcRenderer.invoke('agent-run', payload),
   agentStop: (chatId) => ipcRenderer.send('agent-stop', chatId),
+  agentStopCall: (callId) => ipcRenderer.send('agent-stop-call', callId),
   agentQueue: (chatId, root, msg) => ipcRenderer.invoke('agent-queue', chatId, root, msg),
   agentPermission: (id, decision) => ipcRenderer.send('agent-permission', id, decision),
   agentTasks: (chatId, root) => ipcRenderer.invoke('agent-tasks', chatId, root),
@@ -101,6 +102,8 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   getLocalModels: () => ipcRenderer.invoke('get-local-models'),
   getModelMaxContext: (modelKey) => ipcRenderer.invoke('get-model-max-context', modelKey),
   checkConnection: () => ipcRenderer.invoke('check-connection'),
+  startAi: () => ipcRenderer.invoke('start-ai'),
+  stopAi: () => ipcRenderer.invoke('stop-ai'),
   selectFolder: () => ipcRenderer.invoke('select-folder'),
   getSessions: () => ipcRenderer.invoke('get-sessions'),
   searchSessions: (query) => ipcRenderer.invoke('search-sessions', query),

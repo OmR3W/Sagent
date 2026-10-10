@@ -4,18 +4,106 @@ import path from 'node:path';
 import type { AgentEvent, Message } from '../../src/types.ts';
 import { actionSchema, extractTextToolCalls, parseAction, partialString, roleModel, splitThink, toAnthropic, toOllama, toOpenAI, type LlmConfig } from './llm.ts';
 import { cronMatches, dueJobs, intervalCron, nextRun, parseCron, type CronJob } from './cron.ts';
-import { addCron, applyEdit, bashKey, checkpointFiles, finishedNotes, htmlToText, killAllBackground, listProjectFiles, listTasks, loadCheckpoints, newChat, parseDuckDuckGo, rewind, runTool, saveCheckpoints, skillText, startAgentTask, stopTask, toolDefs, userQuestions } from './tools.ts';
+import { addCron, applyEdit, bashKey, checkpointFiles, finishedNotes, htmlToText, killAllBackground, listProjectFiles, listTasks, loadCheckpoints, newChat, parseDuckDuckGo, rewind, runCommand, runTool, saveCheckpoints, skillText, startAgentTask, stopTask, toolDefs, userQuestions } from './tools.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import http from 'node:http';
 import { decide, parseRules, toolDenied } from './rules.ts';
-import { alwaysRule, autoAllowed, chatMarkdown, contextReport, cutIndex, modelView, pastChatText, reviewText, runAgent, sideQuestion, type RunOptions } from './loop.ts';
+import { alwaysRule, autoAllowed, chatMarkdown, contextReport, cutIndex, modelView, pastChatText, repeatGuard, reviewText, runAgent, sideQuestion, timing, type RunOptions } from './loop.ts';
 import { createAgent, loadAgents, loadOutputStyles, loadSkills, parseFrontmatter, skillList, skillPrompt } from './skills.ts';
 import { cleanCompletion, cleanNextEdit, fimPrompt, stripFence } from './assist.ts';
 import { editPermission, editSettings, hookToolName, interpret, loadHooks, matches, runHooks, settingsPath, type HookOutcome } from './hooks.ts';
 import { closeLsp, lspAccess, lspServers, lspStatus } from './lsp.ts';
 import { definitions, repoMap } from './repomap.ts';
 import { appendNote, importedDocs, initText, instructionDocs, loadRules, memoryDir, memorySection, noteFile, patternList, scopedInstructions } from './memory.ts';
+
+// Gerçek ~/.claude'daki ajan/plugin'ler sonuçlara karışmasın (os.homedir() çağrı anında okunur).
+process.env.USERPROFILE = process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'sagent-home-'));
+
+// runCommand: çıktı komut sürerken parça parça gelir (arayüzde canlı son satırlar).
+{
+  const parts: string[] = [];
+  const r = await runCommand('echo bir && echo iki', os.tmpdir(), 'powershell', 20, undefined, t => parts.push(t));
+  assert.equal(parts.join(''), r.output);
+  assert.match(r.output, /bir[\s\S]*iki/);
+}
+
+// repeatGuard: aynı sonuçla tekrar sayılır, değişen çıktı (yoklama) ve düzenleme sıfırlar, örtüşen okuma yakın-tekrar
+{
+  const g = repeatGuard();
+  const c = (name: string, args: Record<string, unknown>) => ({ id: 'x', name, args });
+  const test = c('bash', { command: 'npm test' });
+  assert.deepEqual([1, 2, 3].map(() => g.record(test, 'FAIL', false)), [1, 2, 3], 'aynı sonuç sayılır');
+  assert.equal(g.record(test, 'FAIL 2', false), 1, 'değişen çıktı ilerlemedir');
+  g.record(test, 'FAIL 2', false);
+  assert.equal(g.record(c('edit_file', { path: 'a' }), 'ok', true), 0);
+  assert.equal(g.count(test), 0, 'düzenleme seriyi sıfırlar');
+  assert.equal(g.record(c('read_file', { path: 'a', offset: 1, limit: 100 }), 'x', true), 1);
+  assert.equal(g.record(c('read_file', { path: 'a', offset: 101, limit: 100 }), 'y', true), 1, 'sayfalama tekrar değil');
+  assert.equal(g.record(c('read_file', { path: 'a', offset: 50, limit: 100 }), 'z', true), 2, 'örtüşen aralık tekrar');
+  g.forgive(c('read_file', { path: 'a' }));
+  assert.equal(g.count(c('read_file', { path: 'a', offset: 1 })), 0, 'devam: seri sıfır');
+}
+
+// Takılma bekçisi: akış başlayıp durursa bir kez yeniden denenir, ikincide hata ve kısmi yanıt korunur.
+{
+  timing.stallSec = 2;
+  let n = 0;
+  const statuses: string[] = [], errors: string[] = [];
+  const srv = http.createServer((_req, res) => {
+    n++;
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'yarım ' } }] })}
+
+`); // sonra sessiz
+  }).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  const tr = await runAgent({
+    chat: newChat(os.tmpdir()), llm: { kind: 'openai', url: `http://127.0.0.1:${(srv.address() as any).port}/v1/chat/completions`, model: 'fake', maxTokens: 64 },
+    ctx: 32_000, shell: 'bash', maxTurns: 4, timeoutSec: 10, transcript: [], userMessage: { role: 'user', content: 'x' },
+    signal: new AbortController().signal, emit: e => { if (e.type === 'status') statuses.push(e.text); if (e.type === 'error') errors.push(e.message); },
+    ask: async () => ({ allow: true }), getMode: () => 'default', setMode: () => {}, describeError: e => String(e), hooks: [], sessionId: 's',
+  });
+  srv.closeAllConnections();
+  srv.close();
+  timing.stallSec = 120;
+  assert.equal(n, 2, 'bir kez yeniden denenir');
+  assert.ok(statuses.some(t => t.includes('yeniden gönderiliyor')) && statuses.some(t => t.includes('durgun')), statuses.join(' | '));
+  assert.ok(errors.length === 1 && errors[0].includes('takıldı'), errors.join());
+  assert.equal(tr.at(-1)?.content, 'yarım ', 'kısmi yanıt korunur');
+}
+
+// Prefill yüzdesi: llama.cpp prompt_progress gerçek yüzde verir; sonraki istekte ölçülen hızla tahmin (~) yapılır.
+{
+  const bodies: any[] = [], events: AgentEvent[] = [];
+  const srv = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', c => (body += c));
+    req.on('end', async () => {
+      bodies.push(JSON.parse(body));
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const send = (j: unknown) => res.write(`data: ${JSON.stringify(j)}\n\n`);
+      if (bodies.length === 1) send({ choices: [{ delta: { role: 'assistant', content: null } }], prompt_progress: { total: 3000, cache: 1000, processed: 2000, time_ms: 5 } });
+      else await new Promise(r => setTimeout(r, 1600)); // ikinci istekte prefill "sürüyor"
+      send({ choices: [{ delta: { content: 'tamam' }, finish_reason: 'stop' }] });
+      res.end('data: [DONE]\n\n');
+    });
+  }).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  const chat = newChat(os.tmpdir());
+  const opts = (content: string): RunOptions => ({
+    chat, llm: { kind: 'openai', url: `http://127.0.0.1:${(srv.address() as any).port}/v1/chat/completions`, model: 'fake', maxTokens: 64, promptProgress: true },
+    ctx: 64_000, shell: 'bash', maxTurns: 2, timeoutSec: 10, transcript: [], userMessage: { role: 'user', content },
+    signal: new AbortController().signal, emit: e => events.push(e), ask: async () => ({ allow: true }), getMode: () => 'default', setMode: () => {}, describeError: e => String(e), hooks: [], sessionId: 's',
+  });
+  await runAgent(opts('x'));
+  await runAgent(opts('y'.repeat(8000)));
+  srv.close();
+  const pcts = events.flatMap(e => (e.type === 'progress' && e.pct !== undefined ? [e] : []));
+  assert.equal(bodies[0].return_progress, true, 'llama.cpp\'ya return_progress gider');
+  assert.ok(pcts.some(e => e.pct === 50 && !e.est), 'gerçek yüzde: (2000-1000)/(3000-1000)');
+  assert.ok(pcts.some(e => e.est && e.pct! > 0), JSON.stringify(pcts));
+}
 
 // applyEdit
 const ok = (r: ReturnType<typeof applyEdit>) => { assert.ok(!('error' in r), JSON.stringify(r)); return r as Exclude<typeof r, { error: string }>; };
@@ -726,6 +814,11 @@ fs.rmSync(ap, { recursive: true });
   const us = events.filter((e): e is Extract<AgentEvent, { type: 'usage' }> => e.type === 'usage');
   assert.deepEqual(us.map(u => [u.promptTokens, u.cachedTokens]), [[100, 0], [100, 80], [100, 160]]);
   assert.ok(us.every(u => u.ttftMs >= 100 && u.ttftMs < 300), `ilk token süresi ilk parçaya kadar: ${us.map(u => u.ttftMs)}`);
+  // Her istekten önce istem tahmini (prefill), sonda üretilen token sayısı (sunucu bildirmezse karakterden tahmin).
+  const pr = events.filter((e): e is Extract<AgentEvent, { type: 'progress' }> => e.type === 'progress');
+  assert.equal(pr.filter(e => e.phase === 'prefill').length, 3);
+  assert.ok(pr.every(e => e.tokens > 0), 'tahminler boş değil');
+  assert.ok(us.every(u => u.outputTokens! > 0), `üretilen token: ${us.map(u => u.outputTokens)}`);
 
   // /btw: ajanın son isteğiyle aynı sistem + araçlar + mesaj öneki, sonuna soru; konuşma değişmez.
   const agentLast = lreqs.at(-1);

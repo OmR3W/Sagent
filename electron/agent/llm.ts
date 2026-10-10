@@ -1,5 +1,6 @@
 // Sağlayıcı adaptörleri: tek bir mesaj formatını (src/types.ts Message) OpenAI-uyumlu,
 // Ollama (/api/chat) ve Anthropic akışlarına çevirir. Electron'a bağımlı değildir.
+import { Agent } from 'undici';
 import type { Message, SagentSettings, ToolCall } from '../../src/types.ts';
 
 export interface ToolDef {
@@ -29,6 +30,8 @@ export interface LlmConfig {
   apiKey?: string;
   temperature?: number;
   maxTokens: number;
+  /** OpenAI-uyumlu llama.cpp sunucusu: return_progress ile istem işleme ilerlemesi akar. */
+  promptProgress?: boolean;
   /** OpenAI-uyumlu: usage için stream_options gönder (her sunucu tanımıyor). */
   streamUsage?: boolean;
   /** OpenAI'ın yeni modelleri max_tokens yerine bunu ister. */
@@ -50,6 +53,11 @@ export interface LlmResult {
   promptTokens?: number;
   /** Sunucunun önbellekten okuduğu prompt token'ı (yalnız bildiren sağlayıcılar: OpenAI, Anthropic). */
   cachedTokens?: number;
+  /** Sunucunun bildirdiği üretilen token (düşünme dahil) ve üretim süresi (Ollama ölçer). */
+  outputTokens?: number;
+  genMs?: number;
+  /** Sunucunun ölçtüğü istem işleme süresi (Ollama; promptTokens o sürede işlenen token). */
+  prefillMs?: number;
   finish?: string;
 }
 
@@ -58,6 +66,8 @@ export interface LlmDelta {
   reasoning?: string;
   /** Araç argümanları akarken ilerleme (büyük write_file'larda arayüz donmuş görünmesin). */
   toolProgress?: { name: string; chars: number };
+  /** İstem işleme ilerlemesi (önbellekten gelenler hariç): done / total token. */
+  prefill?: { done: number; total: number };
   status?: string;
 }
 
@@ -156,6 +166,10 @@ function parseArgs(json: string): Record<string, any> {
 
 // ---------- HTTP ----------
 
+/** Node fetch'in (undici) 300 sn başlık/gövde sınırı yavaş yerel prefill'i ve Ollama'nın tek parça araç çağrısını
+ *  "fetch failed" ile keser; süreyi biz yönetiyoruz (iptal + loop.ts'teki boşta bekçisi). */
+const noTimeout = new Agent({ headersTimeout: 0, bodyTimeout: 0 });
+
 async function post(url: string, headers: Record<string, string>, body: unknown, req: LlmRequest): Promise<Response> {
   for (let attempt = 0; ; attempt++) {
     const res = await fetch(url, {
@@ -163,19 +177,29 @@ async function post(url: string, headers: Record<string, string>, body: unknown,
       headers: { 'Content-Type': 'application/json', ...headers },
       body: JSON.stringify(body),
       signal: req.signal,
+      dispatcher: noTimeout as never, // undici ve Node'un undici-types'ı aynı arayüzün iki kopyası
     });
     if (res.ok && res.body) return res;
     const text = await res.text().catch(() => '');
+    // llama.cpp model yüklenirken 503 "Loading model" döner: yükleme bitene kadar (Esc'e dek) bekle, deneme sayılmaz.
+    if (res.status === 503 && /loading model/i.test(text)) {
+      req.onDelta({ status: 'Model sunucuda yükleniyor, hazır olunca istek gönderilecek…' });
+      attempt--;
+      await sleep(2, req.signal);
+      continue;
+    }
     const retryable = res.status === 429 || res.status === 529 || res.status >= 500;
     if (!retryable || attempt >= 3) throw new Error(`HTTP ${res.status}: ${text.slice(0, 800) || res.statusText}`);
     const wait = Math.min(60, Number(res.headers.get('retry-after')) || 2 ** (attempt + 1));
     req.onDelta({ status: `Sunucu meşgul (${res.status}), ${wait} sn sonra tekrar denenecek…` });
-    await new Promise((r, j) => {
-      const t = setTimeout(r, wait * 1000);
-      req.signal.addEventListener('abort', () => { clearTimeout(t); j(req.signal.reason); }, { once: true });
-    });
+    await sleep(wait, req.signal);
   }
 }
+
+const sleep = (sec: number, signal: AbortSignal) => new Promise((r, j) => {
+  const t = setTimeout(r, sec * 1000);
+  signal.addEventListener('abort', () => { clearTimeout(t); j(signal.reason); }, { once: true });
+});
 
 // ---------- OpenAI-uyumlu (LM Studio, OpenAI, Gemini, özel) ----------
 
@@ -225,12 +249,13 @@ async function openaiChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult> {
   if (cfg.temperature !== undefined) body.temperature = cfg.temperature;
   if (req.tools.length) body.tools = req.tools.map(t => ({ type: 'function', function: t }));
   if (cfg.streamUsage) body.stream_options = { include_usage: true };
+  if (cfg.promptProgress) body.return_progress = true;
   if (cfg.reasoningEffort) body.reasoning_effort = cfg.reasoningEffort;
   if (req.format) body.response_format = { type: 'json_schema', json_schema: { name: 'action', schema: req.format } };
 
   const res = await post(cfg.url, cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}, body, req);
   const think = thinkStream(req.onDelta);
-  let reasoning = '', promptTokens: number | undefined, cachedTokens: number | undefined, finish: string | undefined;
+  let reasoning = '', promptTokens: number | undefined, cachedTokens: number | undefined, outputTokens: number | undefined, finish: string | undefined;
   const acc: { id: string; name: string; json: string }[] = [];
 
   for await (const data of sseData(res.body!)) {
@@ -238,7 +263,9 @@ async function openaiChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult> {
     let j: any;
     try { j = JSON.parse(data); } catch { continue; }
     if (j.error) throw new Error(j.error.message || JSON.stringify(j.error));
-    if (j.usage?.prompt_tokens) { promptTokens = j.usage.prompt_tokens; cachedTokens = j.usage.prompt_tokens_details?.cached_tokens; }
+    const pp = j.prompt_progress; // llama.cpp: {total, cache, processed, time_ms}
+    if (pp?.total > pp?.cache) req.onDelta({ prefill: { done: pp.processed - pp.cache, total: pp.total - pp.cache } });
+    if (j.usage?.prompt_tokens) { promptTokens = j.usage.prompt_tokens; cachedTokens = j.usage.prompt_tokens_details?.cached_tokens; outputTokens = j.usage.completion_tokens; }
     const ch = j.choices?.[0];
     if (!ch) continue;
     const d = ch.delta ?? {};
@@ -264,6 +291,7 @@ async function openaiChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult> {
     toolCalls: acc.filter(Boolean).map(a => ({ id: a.id || newId(), name: a.name, args: parseArgs(a.json) })),
     promptTokens,
     cachedTokens,
+    outputTokens,
     finish,
   };
 }
@@ -309,7 +337,7 @@ async function ollamaChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult> {
 
   const res = await post(cfg.url, {}, body, req);
   const think = thinkStream(req.onDelta);
-  let reasoning = '', promptTokens: number | undefined, finish: string | undefined;
+  let reasoning = '', promptTokens: number | undefined, outputTokens: number | undefined, genMs: number | undefined, prefillMs: number | undefined, finish: string | undefined;
   const toolCalls: ToolCall[] = [];
 
   for await (const line of readLines(res.body!)) {
@@ -323,17 +351,17 @@ async function ollamaChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult> {
       const a = tc.function?.arguments;
       toolCalls.push({ id: tc.id || newId(), name: tc.function?.name ?? '', args: typeof a === 'string' ? parseArgs(a) : (a ?? {}) });
     }
-    if (j.done) { promptTokens = j.prompt_eval_count; finish = j.done_reason; }
+    if (j.done) { promptTokens = j.prompt_eval_count; outputTokens = j.eval_count; genMs = j.eval_duration && j.eval_duration / 1e6; prefillMs = j.prompt_eval_duration && j.prompt_eval_duration / 1e6; finish = j.done_reason; }
   }
 
   const split = think.result();
-  return { text: split.text, reasoning: reasoning + split.reasoning, toolCalls, promptTokens, finish };
+  return { text: split.text, reasoning: reasoning + split.reasoning, toolCalls, promptTokens, outputTokens, genMs, prefillMs, finish };
 }
 
 async function ollamaGet(base: string, p: string, body?: unknown): Promise<any> {
   const res = await fetch(base + p, body === undefined
     ? { signal: AbortSignal.timeout(5000) }
-    : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), dispatcher: noTimeout as never }); // büyük model yüklemesi 300 sn'yi aşabilir
   if (!res.ok) throw new Error(`Ollama ${p}: HTTP ${res.status} ${await res.text().catch(() => '')}`);
   return res.json();
 }
@@ -404,7 +432,7 @@ async function anthropicChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult
   if (req.tools.length) body.tools = req.tools.map(t => ({ name: t.name, description: t.description, input_schema: t.parameters }));
 
   const res = await post(cfg.url, { 'x-api-key': cfg.apiKey ?? '', 'anthropic-version': '2023-06-01' }, body, req);
-  let text = '', reasoning = '', promptTokens: number | undefined, cachedTokens: number | undefined, finish: string | undefined;
+  let text = '', reasoning = '', promptTokens: number | undefined, cachedTokens: number | undefined, outputTokens: number | undefined, finish: string | undefined;
   const blocks: Record<number, { id: string; name: string; json: string }> = {};
 
   for await (const data of sseData(res.body!)) {
@@ -425,8 +453,9 @@ async function anthropicChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult
         blocks[j.index].json += d.partial_json;
         req.onDelta({ toolProgress: { name: blocks[j.index].name, chars: blocks[j.index].json.length } });
       }
-    } else if (j.type === 'message_delta' && j.delta?.stop_reason) {
-      finish = j.delta.stop_reason === 'max_tokens' ? 'length' : j.delta.stop_reason;
+    } else if (j.type === 'message_delta') {
+      if (j.usage?.output_tokens) outputTokens = j.usage.output_tokens;
+      if (j.delta?.stop_reason) finish = j.delta.stop_reason === 'max_tokens' ? 'length' : j.delta.stop_reason;
     }
   }
 
@@ -436,6 +465,7 @@ async function anthropicChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult
     toolCalls: Object.values(blocks).map(b => ({ id: b.id, name: b.name, args: parseArgs(b.json) })),
     promptTokens,
     cachedTokens,
+    outputTokens,
     finish,
   };
 }

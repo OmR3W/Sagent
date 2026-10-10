@@ -12,7 +12,7 @@ export default defineConfig({
         vite: {
           build: {
             rolldownOptions: {
-              external: ['@lmstudio/sdk', 'ignore', 'node-pty', /^@modelcontextprotocol\/sdk/, /^pdfjs-dist/],
+              external: ['@lmstudio/sdk', 'ignore', 'node-pty', 'undici', /^@modelcontextprotocol\/sdk/, /^pdfjs-dist/],
             },
           },
         },

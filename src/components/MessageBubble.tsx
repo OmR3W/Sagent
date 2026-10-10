@@ -54,7 +54,7 @@ export const MessageBubble: React.FC<Props> = ({ msg, results, running, onRewind
   if (msg.summary) {
     return (
       <details className="summary-divider">
-        <summary>── Önceki konuşma özetlendi ──</summary>
+        <summary>── Önceki konuşma özetlendi{msg.meta?.summary ? ` (${msg.meta.summary})` : ''} ──</summary>
         <Markdown>{msg.content}</Markdown>
       </details>
     );

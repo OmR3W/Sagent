@@ -1,11 +1,12 @@
 import React, { useRef, useEffect, useState, useMemo } from 'react';
 import type { Message, PermissionDecision, PermissionRequest } from '../types';
-import type { Notice } from '../hooks/useChat';
+import type { Gen, Notice } from '../hooks/useChat';
 import { fold } from '../text';
 import { MessageBubble } from './MessageBubble';
 import { PermissionCard } from './PermissionCard';
-import { ToolDetail } from './ToolBlock';
+import { LiveOutput, ToolDetail, toolLabel, useSeconds } from './ToolBlock';
 import { agentEdits } from './ChangesPane';
+import { latestTodos } from './PlanPane';
 import { relPath } from '../paths';
 
 /** Özet: yalnız konuşma (adımlar gizli); Normal: adımlar kapalı; Ayrıntılı: araç çıktıları açık. */
@@ -16,6 +17,9 @@ interface Props {
   running: boolean;
   streaming: { text: string; reasoning: string };
   status: string;
+  gen: Gen | null;
+  beat: number;
+  live: Record<string, string>;
   permission: PermissionRequest | null;
   notice: Notice | null;
   onDismissNotice: () => void;
@@ -34,16 +38,21 @@ interface Props {
   focus?: { index: number; query: string; n: number } | null;
 }
 
-const StatusLine: React.FC<{ text: string }> = ({ text }) => {
-  const [t0] = useState(() => Date.now());
-  const [, tick] = useState(0);
-  useEffect(() => {
-    const iv = setInterval(() => tick(n => n + 1), 1000);
-    return () => clearInterval(iv);
-  }, []);
+const QUIET_SEC = 20;
+const kTok = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+
+/** Çalışırken: ne yapıldığı, toplam süre, üretilen token ve hız; uzun sessizlik ayrıca belirtilir (donma mı, iş mi ayırt edilsin). */
+const StatusLine: React.FC<{ text: string; gen: Gen | null; beat: number; step: string | null }> = ({ text, gen, beat, step }) => {
+  const secs = useSeconds();
+  const quiet = Math.floor((Date.now() - Math.max(beat, Date.now() - secs * 1000)) / 1000);
+  const tokens = gen?.phase === 'gen' && gen.tokens > 0 ? ` · ↓ ${kTok(gen.tokens)} token${gen.tps ? ` · ${gen.tps.toFixed(1)} tok/s` : ''}`
+    : gen?.phase === 'prefill' && gen.pct !== undefined ? ` · istem ${gen.est ? '~' : ''}%${gen.pct} işlendi` : '';
   return (
     <div className="status-line">
-      <span className="status-spinner">✻</span> {text} <span className="status-hint">({Math.floor((Date.now() - t0) / 1000)} sn · esc ile durdur)</span>
+      <span className="status-spinner">✻</span> {text}{' '}
+      <span className="status-hint" title={gen?.est ? 'Tahmin: önceki isteklerde ölçülen istem işleme hızından' : undefined}>({secs} sn{tokens} · esc ile durdur)</span>
+      {quiet >= QUIET_SEC && <span className="status-quiet" title="Ajandan bu süredir yeni token ya da çıktı gelmedi. Uzun istem işleme ve sessiz komutlarda normaldir; çok uzarsa Esc ile durdurabilirsin."> · {quiet} sn'dir yeni çıktı yok</span>}
+      {step && <div className="status-step">◐ {step}</div>}
     </div>
   );
 };
@@ -110,7 +119,17 @@ export const ChatArea: React.FC<Props> = (p) => {
 
   const { streaming, running } = p;
   const changed = !running && p.root ? agentEdits(p.messages, p.root, true) : [];
-  const statusText = p.status || (streaming.reasoning && !streaming.text ? 'Düşünüyor…' : streaming.text ? 'Yazıyor…' : 'Çalışıyor…');
+  // Sonucu henüz gelmemiş araç çağrısı (son asistan mesajında): durum satırı onu söyler.
+  const lastCalls = running ? p.messages.findLast(m => m.role === 'assistant')?.toolCalls : undefined;
+  const runningCall = lastCalls?.find(c => !p.messages.some(m => m.role === 'tool' && m.toolCallId === c.id));
+  const [verb, arg] = runningCall ? toolLabel(runningCall) : [];
+  const statusText = p.status
+    || (verb ? `${verb}${arg ? ` (${arg})` : ''} çalışıyor…`
+      : p.gen?.phase === 'prefill' && !streaming.reasoning && !streaming.text ? `İstem işleniyor (~${kTok(p.gen.tokens)} token)…`
+      : streaming.reasoning && !streaming.text ? 'Düşünüyor…' : streaming.text ? 'Yazıyor…' : 'Çalışıyor…');
+  const todos = running ? latestTodos(p.messages) : null;
+  const nowIdx = todos?.findIndex(t => t.status === 'in_progress') ?? -1;
+  const step = todos && nowIdx >= 0 ? `${nowIdx + 1}/${todos.length} ${todos[nowIdx].content}` : null;
 
   return (
     <div className={`chat-area chat-area--${p.view}`} ref={containerRef} onScroll={() => setShowScrollButton(!nearBottom())}>
@@ -122,7 +141,7 @@ export const ChatArea: React.FC<Props> = (p) => {
             <div className="chat-empty-hint">Shift+Tab ile izin modunu değiştir · Esc ile durdur · Esc Esc zaman çizelgesi</div>
           </div>
         )}
-        <ToolDetail value={p.view === 'detay'}>{list}</ToolDetail>
+        <LiveOutput value={p.live}><ToolDetail value={p.view === 'detay'}>{list}</ToolDetail></LiveOutput>
         {changed.length > 0 && (
           <div className="chg">
             <div className="chh">
@@ -151,7 +170,7 @@ export const ChatArea: React.FC<Props> = (p) => {
           </div>
         )}
         {p.permission && <PermissionCard key={p.permission.id} request={p.permission} onRespond={p.onRespond} />}
-        {running && !p.permission && <StatusLine text={statusText} />}
+        {running && !p.permission && <StatusLine text={statusText} gen={p.gen} beat={p.beat} step={step} />}
         {p.notice && (
           <div className={`chat-notice chat-notice--${p.notice.kind}`}>
             <span>{p.notice.text}</span>
