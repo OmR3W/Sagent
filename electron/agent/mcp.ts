@@ -49,6 +49,8 @@ interface Entry {
   /** Süren araç çağrıları ve kullanıcıya açık sorular (elicitation): soru açıkken aracın süresi işlemez. */
   calls: number;
   elicits: Set<AbortController>;
+  /** Art arda başarısız yeniden bağlanma denemesi; uzun süre ayakta kalan bağlantı kopunca sıfırlanır. */
+  retries?: number;
 }
 
 type Lists = Pick<Entry, 'tools' | 'resources' | 'templates' | 'prompts'>;
@@ -167,11 +169,16 @@ async function connect(e: Entry, config: McpServerConfig, root: string | null) {
     Object.assign(e, { tools, resources, templates, prompts, instructions: client.getInstructions()?.trim() || undefined });
     e.client = client;
     e.state = 'connected';
+    e.error = undefined;
+    const since = Date.now();
     client.onclose = () => {
-      if (e.client !== client) return;
+      if (e.client !== client) return; // closeMcp kapattı
       e.client = undefined;
       e.state = 'failed';
       e.error = `Bağlantı kapandı.${stderr.trim() ? '\n' + stderr.trim().slice(-600) : ''}`;
+      // Hemen çöken sunucu sonsuz döngüye girmesin: yalnız bir dakikadan uzun ayakta kaldıysa sayaç sıfırlanır.
+      if (Date.now() - since > 60_000) e.retries = 0;
+      reconnect(e, config, root);
     };
   } catch (err) {
     const needsAuth = err instanceof NeedsAuthError || err instanceof UnauthorizedError;
@@ -179,6 +186,21 @@ async function connect(e: Entry, config: McpServerConfig, root: string | null) {
     e.error = needsAuth ? new NeedsAuthError().message : `${(err as Error).message}${stderr.trim() ? '\n' + stderr.trim().slice(-600) : ''}`;
     await client.close().catch(() => {});
   }
+}
+
+const MAX_RETRIES = 5;
+/** Kopan bağlantıyı 1, 2, 4, 8, 16 sn arayla yeniden dener; yapılandırma değişir/kapanırsa vazgeçer. */
+function reconnect(e: Entry, config: McpServerConfig, root: string | null) {
+  const n = e.retries ?? 0;
+  if (n >= MAX_RETRIES) { e.error += `
+${MAX_RETRIES} yeniden bağlanma denemesi başarısız.`; return; }
+  e.retries = n + 1;
+  setTimeout(() => {
+    if (servers.get(e.name) !== e) return;
+    e.ready = connect(e, config, root).then(() => {
+      if (e.state === 'failed' && servers.get(e.name) === e) reconnect(e, config, root);
+    });
+  }, 1000 * 2 ** n).unref();
 }
 
 /** Sunucuyu kapatır (ad verilmezse hepsini). Bir sonraki syncMcp yeniden bağlar. */

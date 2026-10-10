@@ -53,6 +53,7 @@ s.registerTool('grow', { description: 'Grow', inputSchema: {} }, async () => {
 });
 s.registerTool('echo', { description: 'Echo', inputSchema: { text: z.string() }, annotations: { readOnlyHint: true } },
   async ({ text }) => ({ content: [{ type: 'text', text: process.env.GREETING + ' ' + text }] }));
+s.registerTool('die', { description: 'Die', inputSchema: {} }, async () => { setTimeout(() => process.exit(1), 50); return { content: [{ type: 'text', text: 'bye' }] }; });
 s.registerTool('write', { description: 'Write', inputSchema: {} }, async () => ({ content: [], isError: true }));
 const FORM = { type: 'object', required: ['ad'], properties: {
   ad: { type: 'string', title: 'Ad', minLength: 2 },
@@ -97,13 +98,13 @@ try {
   approved.add(st.broken.approvalKey!);
   st = byName(await syncMcp(dir, userFile, k => approved.has(k)));
   assert.equal(st.echo.state, 'connected', st.echo.error);
-  assert.deepEqual(st.echo.tools, ['pic', 'grow', 'echo', 'write', 'ask']);
+  assert.deepEqual(st.echo.tools, ['pic', 'grow', 'echo', 'die', 'write', 'ask']);
   assert.equal(st.broken.state, 'failed');
   assert.match(st.broken.error ?? '', /ENOENT|not found|not recognized|bulunamad/i);
   const active = await activeMcpConfigs(dir, userFile, k => approved.has(k));
   assert.deepEqual(active.map(a => [a.name, a.config.env?.GREETING, a.config.cwd]), [['echo', 'merhaba', process.cwd()], ['broken', undefined, dir]]);
 
-  assert.deepEqual(mcpToolDefs('default').map(t => t.name), ['mcp__echo__pic', 'mcp__echo__grow', 'mcp__echo__echo', 'mcp__echo__write', 'mcp__echo__ask', 'list_mcp_resources', 'read_mcp_resource']);
+  assert.deepEqual(mcpToolDefs('default').map(t => t.name), ['mcp__echo__pic', 'mcp__echo__grow', 'mcp__echo__echo', 'mcp__echo__die', 'mcp__echo__write', 'mcp__echo__ask', 'list_mcp_resources', 'read_mcp_resource']);
   assert.deepEqual(mcpToolDefs('plan').map(t => t.name), ['mcp__echo__echo', 'list_mcp_resources', 'read_mcp_resource'], 'plan modunda sadece salt-okunur');
   assert.equal((mcpToolDefs('default')[2].parameters as any).$schema, undefined);
   const r = await mcpTool('mcp__echo__echo')!.run({ text: 'hi' }, new AbortController().signal, 10);
@@ -196,6 +197,18 @@ try {
   for (let i = 0; i < 20 && !closed; i++) await new Promise(r => setTimeout(r, 50));
   assert.ok(closed, 'soru kapandı');
   setMcpElicitHandler(undefined);
+
+  // sunucu çökerse geri çekilerek yeniden bağlanır
+  await mcpTool('mcp__echo__die')!.run({}, sig, 10);
+  for (let i = 0; i < 40 && mcpTool('mcp__echo__echo'); i++) await new Promise(r => setTimeout(r, 50));
+  st = byName(await syncMcp(dir, userFile, k => approved.has(k)));
+  assert.equal(st.echo.state, 'failed');
+  assert.match(st.echo.error ?? '', /Bağlantı kapandı/);
+  for (let i = 0; i < 60 && !mcpTool('mcp__echo__echo'); i++) await new Promise(r => setTimeout(r, 100));
+  st = byName(await syncMcp(dir, userFile, k => approved.has(k)));
+  assert.equal(st.echo.state, 'connected', st.echo.error);
+  assert.equal(st.echo.error, undefined);
+  assert.equal((await mcpTool('mcp__echo__echo')!.run({ text: 'yine' }, sig, 10)).text, 'merhaba yine');
 
   project.mcpServers.echo.args.push('--');
   await fs.writeFile(path.join(dir, '.mcp.json'), JSON.stringify(project));
