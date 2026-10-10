@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import type { SessionHit, SessionSummary } from '../types';
 import { baseName, samePath } from '../paths';
 import { FileTree } from './FileTree';
+import type { Git } from '../hooks/useGit';
 
 export type SideTab = 'chats' | 'files' | 'search' | 'git';
 
@@ -23,6 +24,8 @@ interface SidebarProps {
   contextFiles: string[];
   /** Ajanın değiştirdiği, henüz commit edilmemiş dosyalar: küçük harfli tam yol → sohbet adı. */
   marks: Map<string, string>;
+  /** Dosya ağacındaki git durum renkleri. */
+  gitStatus: Git['status'];
   onSelectSession: (id: string) => void;
   onDeleteSession: (id: string) => void;
   /** Arama sonucu: sohbeti açar, index'teki mesaja gider (-1 = yalnız başlık eşleşti). */
@@ -46,7 +49,7 @@ const ago = (iso: string) => {
 };
 
 export const Sidebar: React.FC<SidebarProps> = ({
-  tab, onTab, search, git, gitCount, sessions, folders, currentSessionId, busy, root, activeFile, contextFiles, marks,
+  tab, onTab, search, git, gitCount, sessions, folders, currentSessionId, busy, root, activeFile, contextFiles, marks, gitStatus,
   onSelectSession, onDeleteSession, onOpenHit, onNewChat, onNewWorktreeChat, onAddFolder, onOpenFile, onToggleContext, onSettings, onShortcuts,
 }) => {
   const [query, setQuery] = useState('');
@@ -178,7 +181,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <button className="ib" onClick={onAddFolder} title="Başka klasör aç" aria-label="Başka klasör aç">⇄</button>
             </div>
             <nav className="list ftree" aria-label="Dosyalar">
-              <FileTree root={root} activeFile={activeFile} contextFiles={contextFiles} marks={marks} onOpen={onOpenFile} onToggleContext={onToggleContext} />
+              <FileTree root={root} activeFile={activeFile} contextFiles={contextFiles} marks={marks} gitStatus={gitStatus} onOpen={onOpenFile} onToggleContext={onToggleContext} />
             </nav>
           </>
         ) : <p className="lempty"><button className="b" onClick={onAddFolder}>Proje klasörü aç</button></p>}

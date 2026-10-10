@@ -382,6 +382,7 @@ function App() {
           activeFile={activeFile}
           contextFiles={project.contextFiles}
           marks={marks}
+          gitStatus={git.status}
           onSelectSession={openSession}
           onOpenHit={async (id, index, query) => {
             if (await openSession(id)) setFocusMsg({ index, query, n: Date.now() });

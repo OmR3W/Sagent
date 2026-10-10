@@ -823,3 +823,11 @@ kbd { font: 500 10.5px var(--code); padding: 0 4px; border: 1px solid currentCol
 .chat-goal-check { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); font-family: var(--font-mono); font-size: 11.5px; }
 .chat-goal button { background: none; border: none; color: var(--text-secondary); cursor: pointer; }
 .chat-goal button:disabled { opacity: 0.4; cursor: default; }
+
+/* Dosya ağacı: tür simgesi ve git durumu (U/A yeşil, M/R sarı, D/! kırmızı) */
+.ftree .fi { flex: none; width: 18px; font: 700 9px/1 var(--code); text-align: center; letter-spacing: -.5px; }
+.ftree .sitem > .ses { padding-left: 18px; gap: 6px; }
+.ftree .gs { margin-left: auto; font: 600 11px/1 var(--code); }
+.ftree .g0, .ftree .g1 { color: var(--add); }
+.ftree .g2, .ftree .g4 { color: var(--wait); }
+.ftree .g3, .ftree .g5 { color: var(--del); }
