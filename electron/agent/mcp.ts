@@ -8,8 +8,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
-import { ElicitRequestSchema, type ElicitResult, type Prompt, type Resource, type ResourceTemplate, type Tool } from '@modelcontextprotocol/sdk/types.js';
-import type { ElicitField, McpServerStatus, PermissionMode } from '../../src/types.ts';
+import { CreateMessageRequestSchema, type CreateMessageResult, ElicitRequestSchema, ErrorCode, McpError, type ElicitResult, type Prompt, type Resource, type ResourceTemplate, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { ElicitField, McpServerStatus, Message, PermissionMode } from '../../src/types.ts';
 import type { ToolDef } from './llm.ts';
 import { enabledPlugins, pluginMcpServers } from './plugins.ts';
 import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
@@ -46,7 +46,7 @@ interface Entry {
   prompts: Prompt[];
   instructions?: string;
   ready?: Promise<void>;
-  /** Süren araç çağrıları ve kullanıcıya açık sorular (elicitation): soru açıkken aracın süresi işlemez. */
+  /** Süren araç çağrıları ve onlara bağlı bekleyişler (kullanıcıya soru, model üretimi): bekleyiş sürerken aracın süresi işlemez. */
   calls: number;
   elicits: Set<AbortController>;
   /** Art arda başarısız yeniden bağlanma denemesi; uzun süre ayakta kalan bağlantı kopunca sıfırlanır. */
@@ -69,20 +69,47 @@ let elicitHandler: ((req: ElicitPrompt, signal: AbortSignal) => Promise<ElicitRe
 /** Ayarlanmazsa sorular reddedilir. */
 export function setMcpElicitHandler(fn: typeof elicitHandler) { elicitHandler = fn; }
 
-async function elicit(e: Entry, params: any, signal: AbortSignal): Promise<ElicitResult> {
-  // Adres sunucudan gelir: tarayıcı dışında bir şey (dosya, özel protokol) açtırılmasın.
-  if (!elicitHandler || (params.mode === 'url' && !/^https?:$/.test(URL.parse(params.url)?.protocol ?? ''))) return { action: 'decline' };
+/** Sunucunun isteği sürerken araç süresi işlemez; araç çağrısı biterse istek iptal edilir. */
+async function hold<T>(e: Entry, signal: AbortSignal, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const ac = new AbortController();
   const abort = () => ac.abort();
   signal.addEventListener('abort', abort, { once: true });
   e.elicits.add(ac);
   try {
-    const req = params.mode === 'url' ? { url: params.url as string } : { fields: elicitFields(params.requestedSchema) };
-    return await elicitHandler({ server: e.name, message: params.message, ...req }, ac.signal);
+    return await fn(ac.signal);
   } finally {
     e.elicits.delete(ac);
     signal.removeEventListener('abort', abort);
   }
+}
+
+async function elicit(e: Entry, params: any, signal: AbortSignal): Promise<ElicitResult> {
+  // Adres sunucudan gelir: tarayıcı dışında bir şey (dosya, özel protokol) açtırılmasın.
+  if (!elicitHandler || (params.mode === 'url' && !/^https?:$/.test(URL.parse(params.url)?.protocol ?? ''))) return { action: 'decline' };
+  const req = params.mode === 'url' ? { url: params.url as string } : { fields: elicitFields(params.requestedSchema) };
+  return hold(e, signal, s => elicitHandler!({ server: e.name, message: params.message, ...req }, s));
+}
+
+/** Sunucunun Sagent'ın modeliyle ürettirmesi (sampling/createMessage). */
+export type SampleRequest = { server: string; system?: string; messages: Message[]; maxTokens: number; temperature?: number };
+let samplingHandler: ((req: SampleRequest, signal: AbortSignal) => Promise<{ text: string; model: string; truncated: boolean }>) | undefined;
+/** Ayarlanmazsa sampling istekleri reddedilir. */
+export function setMcpSamplingHandler(fn: typeof samplingHandler) { samplingHandler = fn; }
+
+async function sample(e: Entry, params: any, signal: AbortSignal): Promise<CreateMessageResult> {
+  // Onay: kullanıcının izin verdiği bir araç çağrısı sürerken. Sunucu kendiliğinden (arka planda) modeli kullanamaz.
+  if (!samplingHandler || !e.calls) throw new McpError(ErrorCode.InvalidRequest, "Sampling is only allowed while one of this server's tools is running.");
+  // ponytail: ses, araç kullanımı ve stopSequences yok sayılır; yalnız metin + görsel
+  const messages = (params.messages as any[]).map((m): Message => {
+    const parts: any[] = Array.isArray(m.content) ? m.content : [m.content];
+    return {
+      role: m.role === 'assistant' ? 'assistant' : 'user',
+      content: parts.filter(c => c.type === 'text').map(c => c.text).join('\n'),
+      images: parts.filter(c => c.type === 'image').map(c => `data:${c.mimeType};base64,${c.data}`),
+    };
+  });
+  const r = await hold(e, signal, s => samplingHandler!({ server: e.name, system: params.systemPrompt, messages, maxTokens: params.maxTokens, temperature: params.temperature }, s));
+  return { role: 'assistant', content: { type: 'text', text: r.text }, model: r.model, stopReason: r.truncated ? 'maxTokens' : 'endTurn' };
 }
 
 /** ${VAR} ve ${VAR:-varsayılan}: anahtarları .mcp.json'a yazmadan kullanmak için. */
@@ -138,10 +165,11 @@ async function connect(e: Entry, config: McpServerConfig, root: string | null) {
   };
   const changed = (kinds: (keyof Lists)[]) => ({ autoRefresh: false, onChanged: () => void refresh(kinds) });
   const client = new Client({ name: 'sagent', version: '1.0.0' }, {
-    capabilities: { elicitation: { form: {}, url: {} } },
+    capabilities: { elicitation: { form: {}, url: {} }, sampling: {} },
     listChanged: { tools: changed(['tools']), prompts: changed(['prompts']), resources: changed(['resources', 'templates']) },
   });
   client.setRequestHandler(ElicitRequestSchema, (req, extra) => elicit(e, req.params, extra.signal));
+  client.setRequestHandler(CreateMessageRequestSchema, (req, extra) => sample(e, req.params, extra.signal));
   try {
     let transport;
     if (c.url) {

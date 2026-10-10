@@ -12,7 +12,7 @@ import { chat as llmChat, ollama, roleModel, type LlmConfig } from './agent/llm.
 import { cleanCompletion, COMMIT_SYSTEM, commitPrompt, COMPLETE_SYSTEM, cleanNextEdit, EDIT_SYSTEM, editPrompt, FIM_STOP, fimPrompt, NEXT_EDIT_SYSTEM, nextEditPrompt, stripFence, type InlineEditRequest, type NextEditRequest } from './agent/assist.ts'
 import { chatMarkdown, compactNow, contextReport, pastChatText, resultCapFor, reviewText, runAgent, runningCalls, sideQuestion } from './agent/loop.ts'
 import { fold, searchChat } from '../src/text.ts'
-import { activeMcpConfigs, closeMcp, type ElicitPrompt, loginMcp, logoutMcp, mcpMentions, mcpPrompts, mcpResources, setMcpElicitHandler, syncMcp } from './agent/mcp.ts'
+import { activeMcpConfigs, closeMcp, type ElicitPrompt, loginMcp, logoutMcp, mcpMentions, mcpPrompts, mcpResources, setMcpElicitHandler, setMcpSamplingHandler, syncMcp } from './agent/mcp.ts'
 import { elicitContent } from './agent/elicit.ts'
 import { authenticate as acpAuthenticate, authMethods as acpAuthMethods, closeAcp, connect as acpConnect, customAgents, REGISTRY_URL, registryAgents, runAcp, type AcpAgent } from './agent/acp.ts'
 import type { ElicitResult } from '@modelcontextprotocol/sdk/types.js'
@@ -1149,6 +1149,15 @@ setMcpElicitHandler((req, signal) => new Promise(resolve => {
   toRenderer('mcp-elicit', { id, ...req })
   if (Notification.isSupported() && !mainWindow.isFocused()) new Notification({ title: `${req.server} bir şey soruyor`, body: req.message.slice(0, 200) }).show()
 }))
+
+/** MCP sampling: sunucu, aracı çalışırken ana modelle üretir (yerel modelde ücretsiz). */
+setMcpSamplingHandler(async (req, signal) => {
+  const { llm } = await resolveLlm(() => {})
+  const r = await llmChat({ ...llm, temperature: req.temperature ?? llm.temperature }, {
+    system: req.system ?? '', messages: req.messages, tools: [], signal, onDelta: () => {}, maxTokens: Math.min(req.maxTokens, llm.maxTokens),
+  })
+  return { text: r.text, model: llm.model, truncated: r.finish === 'length' }
+})
 
 /** Renderer yeniden yüklenirse açık sorular kaybolmasın. */
 ipcMain.handle('mcp-elicit-pending', () => [...elicits].map(([id, q]) => ({ id, ...q.req })))

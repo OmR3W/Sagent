@@ -8,7 +8,7 @@ import { runAgent } from './loop.ts';
 import { newChat } from './tools.ts';
 import type { ElicitResult } from '@modelcontextprotocol/sdk/types.js';
 import { elicitContent, elicitFields } from './elicit.ts';
-import { activeMcpConfigs, closeMcp, type ElicitPrompt, mcpInstructions, mcpMentions, mcpPrompt, mcpPrompts, mcpResources, mcpTool, mcpToolDefs, setMcpElicitHandler, syncMcp } from './mcp.ts';
+import { activeMcpConfigs, closeMcp, type ElicitPrompt, mcpInstructions, mcpMentions, mcpPrompt, mcpPrompts, mcpResources, mcpTool, mcpToolDefs, type SampleRequest, setMcpElicitHandler, setMcpSamplingHandler, syncMcp } from './mcp.ts';
 
 // form doğrulaması (sunucusuz)
 {
@@ -72,6 +72,12 @@ s.registerTool('ask', { description: 'Ask', inputSchema: { mode: z.string() } },
     : await s.server.elicitInput({ message: 'Bilgi ver', requestedSchema: FORM });
   return { content: [{ type: 'text', text: JSON.stringify(r) }] };
 });
+const sample = () => s.server.createMessage({ messages: [{ role: 'user', content: { type: 'text', text: 'Özetle: uzun metin' } }], systemPrompt: 'Kısa yaz.', maxTokens: 50 })
+  .then(r => JSON.stringify(r), e => 'HATA: ' + e.message);
+let later = '';
+s.registerTool('sample', { description: 'Sample', inputSchema: {} }, async () => ({ content: [{ type: 'text', text: await sample() }] }));
+s.registerTool('later', { description: 'Later', inputSchema: {} }, async () => { setTimeout(async () => { later = await sample(); }, 100); return { content: [] }; });
+s.registerTool('later_result', { description: 'Later result', inputSchema: {} }, async () => ({ content: [{ type: 'text', text: later }] }));
 s.registerTool('big', { description: 'Uzun açıklama. '.repeat(800), inputSchema: {} }, async () => ({ content: [] }));
 await s.connect(new StdioServerTransport());
 `;
@@ -102,13 +108,13 @@ try {
   approved.add(st.broken.approvalKey!);
   st = byName(await syncMcp(dir, userFile, k => approved.has(k)));
   assert.equal(st.echo.state, 'connected', st.echo.error);
-  assert.deepEqual(st.echo.tools, ['pic', 'grow', 'echo', 'die', 'write', 'ask', 'big']);
+  assert.deepEqual(st.echo.tools, ['pic', 'grow', 'echo', 'die', 'write', 'ask', 'sample', 'later', 'later_result', 'big']);
   assert.equal(st.broken.state, 'failed');
   assert.match(st.broken.error ?? '', /ENOENT|not found|not recognized|bulunamad/i);
   const active = await activeMcpConfigs(dir, userFile, k => approved.has(k));
   assert.deepEqual(active.map(a => [a.name, a.config.env?.GREETING, a.config.cwd]), [['echo', 'merhaba', process.cwd()], ['broken', undefined, dir]]);
 
-  assert.deepEqual(mcpToolDefs('default').map(t => t.name), ['mcp__echo__pic', 'mcp__echo__grow', 'mcp__echo__echo', 'mcp__echo__die', 'mcp__echo__write', 'mcp__echo__ask', 'mcp__echo__big', 'list_mcp_resources', 'read_mcp_resource']);
+  assert.deepEqual(mcpToolDefs('default').map(t => t.name), ['mcp__echo__pic', 'mcp__echo__grow', 'mcp__echo__echo', 'mcp__echo__die', 'mcp__echo__write', 'mcp__echo__ask', 'mcp__echo__sample', 'mcp__echo__later', 'mcp__echo__later_result', 'mcp__echo__big', 'list_mcp_resources', 'read_mcp_resource']);
   assert.deepEqual(mcpToolDefs('plan').map(t => t.name), ['mcp__echo__echo', 'list_mcp_resources', 'read_mcp_resource'], 'plan modunda sadece salt-okunur');
   assert.equal((mcpToolDefs('default')[2].parameters as any).$schema, undefined);
   const r = await mcpTool('mcp__echo__echo')!.run({ text: 'hi' }, new AbortController().signal, 10);
@@ -201,6 +207,19 @@ try {
   for (let i = 0; i < 20 && !closed; i++) await new Promise(r => setTimeout(r, 50));
   assert.ok(closed, 'soru kapandı');
   setMcpElicitHandler(undefined);
+
+  // sampling: sunucu, aracı çalışırken Sagent'ın modeliyle üretir; süre üretim boyunca işlemez
+  const run = async (name: string, timeoutSec = 10) => (await mcpTool(`mcp__echo__${name}`)!.run({}, sig, timeoutSec)).text;
+  assert.match(await run('sample'), /^HATA: .*Sampling is only allowed/, 'işleyici yoksa reddedilir');
+  const samples: SampleRequest[] = [];
+  setMcpSamplingHandler(async req => { samples.push(req); await new Promise(r => setTimeout(r, 1500)); return { text: 'ÖZET', model: 'yerel', truncated: false }; });
+  assert.deepEqual(JSON.parse(await run('sample', 1)), { role: 'assistant', content: { type: 'text', text: 'ÖZET' }, model: 'yerel', stopReason: 'endTurn' });
+  assert.deepEqual(samples, [{ server: 'echo', system: 'Kısa yaz.', messages: [{ role: 'user', content: 'Özetle: uzun metin', images: [] }], maxTokens: 50, temperature: undefined }]);
+  await run('later');
+  await new Promise(r => setTimeout(r, 400));
+  assert.match(await run('later_result'), /^HATA: .*Sampling is only allowed/, 'araç çağrısı dışında model kullanılamaz');
+  assert.equal(samples.length, 1);
+  setMcpSamplingHandler(undefined);
 
   // sunucu çökerse geri çekilerek yeniden bağlanır
   await mcpTool('mcp__echo__die')!.run({}, sig, 10);
