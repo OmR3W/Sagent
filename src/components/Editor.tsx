@@ -6,6 +6,7 @@ import { parseConflicts, resolution, type Pick } from '../conflicts';
 import { diffLines, hunkText, minimalEdit, type LineHunk } from '../diff';
 import { disposePreviews, installLsp, isPreview } from '../lsp';
 import type { IdeContext } from '../types';
+import { Markdown } from './MessageBubble';
 
 export interface EditorHandle {
   /** at: açılınca seçilecek aralık (arama sonucu, sorun, tanım). */
@@ -65,6 +66,7 @@ const OPTIONS: monaco.editor.IStandaloneEditorConstructionOptions = {
 };
 /** Ajan durduktan sonra izleyiciden geç gelen değişiklikler de farka girsin. */
 const TRACK_GRACE_MS = 3000;
+const isMd = (p: string | null) => !!p && /\.(md|markdown|mdx)$/i.test(p);
 const modelOf = (p: string) => monaco.editor.getModel(monaco.Uri.file(p));
 /** Fark için satırlar; boş dosya satırsız sayılır (yeni dosyada "silinen boş satır" görünmesin). */
 const linesOf = (m: monaco.editor.ITextModel) => (m.getValueLength() ? m.getLinesContent() : []);
@@ -122,6 +124,9 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
   const [diffCount, setDiffCount] = useState(0);
   /** İncelenmeyi bekleyen diğer dosyalar, etkin dosyadan sonra gelen sırayla. */
   const [others, setOthers] = useState<string[]>([]);
+  /** Markdown dosyalarında yan önizleme; tick içerik değişince yeniden çizer. */
+  const [mdPreview, setMdPreview] = useState(false);
+  const [, setMdTick] = useState(0);
   const box = useRef<HTMLDivElement>(null);
   const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const activeRef = useRef<string | null>(null);
@@ -607,6 +612,7 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
       if (cb.current.formatOnSave) await ed.getAction('editor.action.formatDocument')?.run();
       save();
     });
+    ed.addAction({ id: 'sagent.mdPreview', label: 'Sagent: Markdown önizleme', keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyV], run: () => setMdPreview(v => !v) });
     ed.addAction({ id: 'sagent.inlineEdit', label: 'Sagent: Satır içi düzenle', keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK], run: inlineEdit });
     let redraw: ReturnType<typeof setTimeout> | undefined, regutter: ReturnType<typeof setTimeout> | undefined;
     const subs = [
@@ -620,7 +626,7 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
         h.at = now;
         if (bases.current.has(p)) { clearTimeout(redraw); redraw = setTimeout(renderDiff, 150); }
         clearTimeout(regutter);
-        regutter = setTimeout(() => { renderGutter(); renderConflicts(); }, 250);
+        regutter = setTimeout(() => { renderGutter(); renderConflicts(); if (isMd(p)) setMdTick(n => n + 1); }, 250);
         // Satır eklenip silinince kesme noktaları dekorasyonla birlikte kayar
         const lines = [...new Set(bpDecos.current!.getRanges().map(r => r.startLineNumber))].sort((a, b) => a - b);
         if (lines.join() !== (cb.current.breakpoints[p] ?? []).join()) cb.current.onBreakpoints(p, lines);
@@ -780,9 +786,18 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
               {relPath(root, active).split(/[\\/]/).map((s, i, all) => (i < all.length - 1
                 ? <span key={i}>{s}</span>
                 : <button key={i} className="crumb" onClick={() => { editor.current?.focus(); editor.current?.getAction('editor.action.quickOutline')?.run(); }} title="Dosyadaki semboller (Ctrl+Shift+O)">{s}</button>))}
+              {isMd(active) && (
+                <button className={`edact ${mdPreview ? 'on' : ''}`} aria-pressed={mdPreview} onClick={() => setMdPreview(v => !v)} title="Markdown önizleme (Ctrl+Shift+V)">Önizle</button>
+              )}
             </div>
           )}
-          <div className="editor-body" ref={box} style={{ display: active ? 'block' : 'none' }} />
+          <div className="edrow" style={{ display: active ? undefined : 'none' }}>
+            <div className="editor-body" ref={box} />
+            {/* ponytail: göreli resim yolları çözülmez, kaydırma eşlenmez; README'lerde gerekirse dosya köküne göre src çevir */}
+            {mdPreview && isMd(active) && (
+              <div className="md-preview assistant-text"><Markdown>{modelOf(active!)?.getValue() ?? ''}</Markdown></div>
+            )}
+          </div>
           {!active && (
             <div className="editor-empty">
               <div className="editor-empty-keys">

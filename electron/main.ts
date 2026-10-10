@@ -345,6 +345,10 @@ function createWindow() {
   } else {
     mainWindow.loadFile(path.join(__dirname, '../dist/index.html'))
   }
+  // Sohbet ve önizlemedeki bağlantılar uygulamadan çıkarmasın: http(s) sistem tarayıcısında açılır, gerisi engellenir.
+  const external = (url: string) => { if (/^https?:\/\//i.test(url)) void shell.openExternal(url) }
+  mainWindow.webContents.on('will-navigate', (e, url) => { if (url !== mainWindow?.webContents.getURL()) { e.preventDefault(); external(url) } })
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => { external(url); return { action: 'deny' } })
   mainWindow.webContents.on('did-start-loading', killTerminals) // yenilemede eski terminaller kalmasın
   mainWindow.webContents.on('did-finish-load', applyLook)
   nativeTheme.themeSource = settings.theme ?? 'dark'
