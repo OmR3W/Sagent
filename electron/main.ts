@@ -371,9 +371,64 @@ function createWindow() {
   mainWindow.on('closed', () => { mainWindow = null })
 }
 
-app.whenReady().then(() => {
+/** sagent -p "istem" [--permission-mode <mod>] [--cwd <klasör>]: pencere açılmaz, yanıt stdout'a, araçlar ve hatalar
+ *  stderr'e akar; onay gereken adım reddedilir. Borulanan girdi istemle birleşir (cat x | sagent -p "özetle"). Çıkış kodu: 0 tamam, 1 hata, 2 kullanım. */
+async function runHeadless(argv: string[]): Promise<number> {
+  const flag = (...names: string[]) => {
+    const i = argv.findIndex(a => names.includes(a)), v = argv[i + 1] ?? ''
+    return i < 0 ? undefined : v.startsWith('--') ? '' : v // "-p --cwd x": istem stdin'den
+  }
+  const err = (t: string) => process.stderr.write(`${t}\n`)
+  const modes: PermissionMode[] = ['default', 'acceptEdits', 'auto', 'plan', 'bypass']
+  let mode = (flag('--permission-mode') ?? settings.permissionMode ?? 'default') as PermissionMode
+  if (!modes.includes(mode)) { err(`Geçersiz izin modu: ${mode} (${modes.join(', ')})`); return 2 }
+  const root = path.resolve(flag('--cwd') || process.cwd())
+  // borulanan girdi: bin/sagent.mjs geçici dosyaya yazar (Windows'ta Electron stdin okuyamıyor); istemle birleşir
+  const stdinFile = flag('--stdin-file')
+  const piped = stdinFile ? (await fs.readFile(stdinFile, 'utf8')).trim() : ''
+  const prompt = [flag('-p', '--print')?.trim(), piped].filter(Boolean).join('\n\n')
+  if (!prompt) { err('Kullanım: sagent -p "istem" [--permission-mode default|acceptEdits|auto|plan|bypass] [--cwd klasör]'); return 2 }
+
+  const chatId = crypto.randomUUID()
+  const shown = new Set<string>()
+  let failed = false, endsWithNewline = true, wrote = false
+  const out = (t: string) => {
+    if (!wrote) t = t.trimStart() // yanıtın başındaki boş satırlar
+    if (!t) return
+    process.stdout.write(t)
+    wrote = true
+    endsWithNewline = t.endsWith('\n')
+  }
+  await agentRun({ chatId, root, messages: [], userMessage: { id: crypto.randomUUID(), role: 'user', content: prompt } }, ev => {
+    if (ev.type === 'text') out(ev.delta)
+    else if (ev.type === 'error') { failed = true; err(`Hata: ${ev.message}`) }
+    else if (ev.type === 'info') err(ev.message)
+    else if (ev.type === 'messages') {
+      for (const c of ev.messages.flatMap(m => m.toolCalls ?? [])) {
+        if (shown.has(c.id)) continue
+        shown.add(c.id)
+        if (!endsWithNewline) out('\n')
+        err(`● ${c.name}(${JSON.stringify(c.args).slice(0, 160)})`)
+      }
+    }
+  }, {
+    ask: async req => { err(`Onay gerekiyordu, reddedildi: ${req.title}${req.command ? ` — ${req.command}` : ''} (--permission-mode ile izin ver)`); return { allow: false } },
+    mode: { get: () => mode, set: m => { mode = m } },
+  })
+  if (!endsWithNewline) out('\n')
+  await endSession(chatId, 'other')
+  return failed ? 1 : 0
+}
+
+app.whenReady().then(async () => {
   loadSettings()
   setMcpAuthStore({ file: path.join(app.getPath('userData'), 'mcp-auth.json'), encrypt: encryptString, decrypt: decryptString })
+  if (process.argv.includes('-p') || process.argv.includes('--print')) {
+    const code = await runHeadless(process.argv).catch(e => { process.stderr.write(`Hata: ${describeError(e)}\n`); return 1 })
+    shutdown()
+    app.exit(code)
+    return
+  }
   createWindow()
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
@@ -393,13 +448,17 @@ app.on('before-quit', e => {
     Promise.all([...sessionHooks.keys()].map(id => endSession(id, 'prompt_input_exit'))).finally(() => app.quit())
     return
   }
+  shutdown()
+})
+
+function shutdown() {
   killAllBackground() // önce: sonraki iptallerin süreç öldürmesi de beklemeli olur
   for (const r of runs.values()) r.controller.abort()
   killTerminals()
   closeMcp()
   closeLsp()
   closeAcp()
-})
+}
 
 // ---------- Ajan ----------
 
@@ -858,15 +917,21 @@ ipcMain.handle('acp-authenticate', async (_e, id: string, methodId: string) => {
   } catch (err) { return { error: describeError(err) } }
 })
 
+type RunArgs = { chatId: string; root: string; project?: string; messages: Message[]; userMessage: Message; goal?: Goal }
+/** Arayüzsüz çalıştırma (sagent -p): onay soruları yanıtlayan, izin modu ayara yazılmayan, tarayıcısız. */
+type Headless = { ask: (req: PermissionRequest) => Promise<PermissionDecision>; mode: { get(): PermissionMode; set(m: PermissionMode): void } }
+
 /** root: sohbetin çalıştığı klasör (worktree olabilir); project: açık proje (MCP ve hook onayı onun adına). */
-ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, userMessage, goal }: { chatId: string; root: string; project?: string; messages: Message[]; userMessage: Message; goal?: Goal }) => {
+ipcMain.handle('agent-run', (e, args: RunArgs) => agentRun(args, ev => { if (!e.sender.isDestroyed()) e.sender.send('agent-event', args.chatId, ev) }))
+
+async function agentRun({ chatId, root, project = root, messages, userMessage, goal }: RunArgs, emit: (ev: AgentEvent) => void, headless?: Headless) {
   const run = startRun(chatId)
   const { controller } = run
   const queue: Message[] = run.queue = []
-  const sender = e.sender
-  const emit = (ev: AgentEvent) => { if (!sender.isDestroyed()) sender.send('agent-event', chatId, ev) }
+  const getMode = headless?.mode.get ?? (() => settings.permissionMode ?? 'default')
+  const changeMode = headless?.mode.set ?? setMode
   // signal: arka plan alt ajanında görevin sinyali (çalışma bitse de soru açık kalır).
-  const ask = (req: PermissionRequest, signal: AbortSignal = controller.signal) => new Promise<PermissionDecision>(resolve => {
+  const ask = headless?.ask ?? ((req: PermissionRequest, signal: AbortSignal = controller.signal) => new Promise<PermissionDecision>(resolve => {
     if (signal.aborted) return resolve({ allow: false })
     pendingAsks.set(req.id, resolve)
     taskbar()
@@ -877,7 +942,7 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
       resolve({ allow: false })
     }, { once: true })
     emit({ type: 'permission', request: req })
-  })
+  }))
   const chat = await getChat(chatId, root)
   wakers.set(chatId, message => emit({ type: 'wake', root, project, message }))
   try {
@@ -893,8 +958,8 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
         signal: controller.signal,
         emit,
         ask,
-        getMode: () => settings.permissionMode ?? 'default',
-        setMode,
+        getMode,
+        setMode: changeMode,
         drain: () => queue.splice(0),
         shell: resolveShell(settings.shell),
         mcpServers: await activeMcpConfigs(project || null, mcpFile(), mcpApproved),
@@ -930,8 +995,8 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
       signal: controller.signal,
       emit,
       ask,
-      getMode: () => settings.permissionMode ?? 'default',
-      setMode,
+      getMode,
+      setMode: changeMode,
       describeError,
       hooks,
       rules,
@@ -942,7 +1007,7 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
       compact: settings.promptProfile === 'compact',
       roleLlm: (role, model) => roleLlm(role, text => emit({ type: 'status', text }), model),
       goal: goal && { ...goal, maxChecks: settings.goalMaxChecks || 10 },
-      browser: browserAccess(!!settings.vision),
+      browser: headless ? undefined : browserAccess(!!settings.vision),
       memoryDir: settings.autoMemory === false ? undefined : await memoryDir(root),
       repoMapTokens: settings.repoMapTokens ?? 1024,
       style: await styleOf(project),
@@ -956,7 +1021,7 @@ ipcMain.handle('agent-run', async (e, { chatId, root, project = root, messages, 
     if (!controller.signal.aborted) chat.onTaskDone?.() // son turdan sonra biten görev; durdurulduysa bir sonraki mesajla gider
     await persistCheckpoints(chatId, chat)
   }
-})
+}
 
 ipcMain.on('agent-stop', (_e, chatId: string) => runs.get(chatId)?.controller.abort())
 ipcMain.on('agent-stop-call', (_e, callId: string) => runningCalls.get(callId)?.abort())

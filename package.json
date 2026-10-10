@@ -4,6 +4,7 @@
   "type": "module",
   "version": "0.0.0",
   "main": "dist-electron/main.js",
+  "bin": { "sagent": "bin/sagent.mjs" },
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
