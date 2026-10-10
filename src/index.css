@@ -107,6 +107,13 @@ button.chip:hover { color: var(--ink); }
 .nopane .center { margin-right: 8px; }
 .nopane .pane, .nopane .splitter--pane { visibility: hidden; }
 .nopane .pane { margin: 0; border: 0; }
+/* editör düzeni: editör (sağ panel bileşeni) ortada, sohbet sağda */
+.ide .pane { grid-column: 2; margin: 0 8px 0 0; background: var(--bg); }
+.ide .center { grid-column: 3; margin-right: 8px; }
+.ide .splitter--pane { grid-column: 2 / 3; left: auto; right: 0; } /* abspos: bitiş çizgisi verilmezse kapsayıcının kenarı sayılır */
+/* dosya sekmeleri önde, Değişiklikler/Plan/Tarayıcı arkada */
+.ide .fhost > .ftab { order: -2; }
+.ide .tsep { order: -1; }
 
 /* başlık çubuğu: pencere düğmelerini işletim sistemi çizer (titleBarOverlay), env() onlara yer bırakır */
 .titlebar { position: relative; grid-column: 1 / -1; display: flex; align-items: center; min-width: 0; padding: 0 calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)) 0 calc(env(titlebar-area-x, 0px) + 18px); -webkit-app-region: drag; user-select: none; }
@@ -128,7 +135,7 @@ button.chip:hover { color: var(--ink); }
 .splitter--x { position: absolute; top: 0; bottom: 0; width: 7px; cursor: col-resize; }
 .splitter--side { right: -4px; }
 /* orta ile sağ panel arasındaki boşlukta: ada taşanı kırptığından .app ızgarasına yerleşir */
-.splitter--pane { grid-column: 3; grid-row: 2; left: 0; bottom: 0; width: 8px; }
+.splitter--pane { grid-column: 3; grid-row: 2 / 3; left: 0; bottom: 0; width: 8px; }
 .splitter--x:hover, .splitter--x:active { background: linear-gradient(var(--run), var(--run)) center / 2px 100% no-repeat; }
 .splitter--y { height: 1px; background: var(--line); cursor: row-resize; }
 .splitter--y::after { content: ''; position: absolute; inset: -3px 0; }
@@ -349,6 +356,10 @@ dialog.keys::backdrop { top: 40px; background: rgba(0, 0, 0, .45); }
 .edgroup + .edgroup { border-left: 1px solid var(--line); }
 .edpath { flex: none; height: 28px; padding: 0 14px; font: 11.5px/28px var(--code); color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .edpath:has(.tx) { display: flex; align-items: center; padding-right: 2px; }
+.crumbs > :not(:first-child)::before { content: '›'; display: inline-block; margin: 0 6px; color: var(--faint); }
+.crumb { all: unset; color: var(--soft); cursor: pointer; }
+.crumb:hover { color: var(--ink); text-decoration: underline 1px var(--line2); text-underline-offset: 3px; }
+.crumb:focus-visible { outline: 2px solid var(--run); outline-offset: 1px; border-radius: 3px; }
 .edpath .tx { opacity: 1; }
 .edgroup.focus .edpath { color: var(--soft); box-shadow: inset 0 -1px var(--run); }
 /* DiffView: başlık satırı */

@@ -653,7 +653,13 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
       )}
       <div className="edgroups">
         <div className={`edgroup ${splitOn && group === 1 ? 'focus' : ''}`}>
-          {active && <div className="edpath" title={active}>{relPath(root, active)}</div>}
+          {active && (
+            <div className="edpath crumbs" title={active}>
+              {relPath(root, active).split(/[\\/]/).map((s, i, all) => (i < all.length - 1
+                ? <span key={i}>{s}</span>
+                : <button key={i} className="crumb" onClick={() => { editor.current?.focus(); editor.current?.getAction('editor.action.quickOutline')?.run(); }} title="Dosyadaki semboller (Ctrl+Shift+O)">{s}</button>))}
+            </div>
+          )}
           <div className="editor-body" ref={box} style={{ display: active ? 'block' : 'none' }} />
           {!active && (
             <div className="editor-empty">

@@ -87,7 +87,7 @@ function App() {
   const [mode, setMode] = useState<'chat' | 'ide'>(() => load('sagent.mode', 'chat'));
   const [view, setView] = useState<ChatView>(() => load('sagent.view', 'normal'));
   const [paneOpen, setPaneOpen] = useState(false);
-  const [paneTab, setPaneTab] = useState<PaneTab>('changes');
+  const [paneTab, setPaneTab] = useState<PaneTab>(() => (mode === 'ide' ? 'editor' : 'changes'));
   /** Alt panelde seçili görünüm; editör düzeninde açık mı. Sohbet düzeninde "Terminal" sekmesi bunu tam boy gösterir. */
   const [bottom, setBottom] = useState<Panel>('terminal');
   const [bottomOpen, setBottomOpen] = useState(false);
@@ -137,8 +137,8 @@ function App() {
 
   const switchMode = (m: 'chat' | 'ide') => {
     setMode(m);
-    // Editör düzeninde terminal aşağıda; sağda editör kalsın.
-    if (m === 'ide' && paneTab === 'panel') { setPaneTab('editor'); setBottomOpen(true); }
+    // Editör düzeninde ana alan editördür; terminal aşağıda.
+    if (m === 'ide') { setPaneTab('editor'); if (paneTab === 'panel') setBottomOpen(true); }
   };
 
   const showSide = (t: SideTab) => {
@@ -354,7 +354,7 @@ function App() {
   return (
     <div
       className={`app ${isIde ? 'ide' : ''} ${paneShown ? '' : 'nopane'}`}
-      style={{ gridTemplateColumns: isIde ? `${layout.side}px ${layout.center}px minmax(0, 1fr)` : `${layout.side}px minmax(0, 1fr) ${paneShown ? layout.pane : 0}px` }}
+      style={{ gridTemplateColumns: isIde ? `${layout.side}px minmax(0, 1fr) ${layout.center}px` : `${layout.side}px minmax(0, 1fr) ${paneShown ? layout.pane : 0}px` }}
     >
       <header className="titlebar">
         <span className="brand">Sagent</span>
@@ -533,7 +533,7 @@ function App() {
         />
       </section>
 
-      <Splitter axis="x" className="splitter--pane" onDrag={d => (isIde ? resize('center', d) : resize('pane', -d))} />
+      <Splitter axis="x" className="splitter--pane" onDrag={d => (isIde ? resize('center', -d) : resize('pane', -d))} />
       <aside className="pane">
         <div className="tabs" role="tablist">
           {tab('changes', 'Değişiklikler', unreviewed > 0 && <span className="n w">{unreviewed}</span>)}
