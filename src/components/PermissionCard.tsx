@@ -66,6 +66,7 @@ const Approval: React.FC<Props> = ({ request: r, onRespond }) => {
   return (
     <div className="permission-card">
       <div className="permission-title">{r.task && <span className="permission-task">⚙ {r.task} · </span>}{r.title}</div>
+      {r.why && <div className="permission-why">Otomatik mod durdu: {r.why}</div>}
       {body}
       <div className="permission-actions">
         {isPlan ? (

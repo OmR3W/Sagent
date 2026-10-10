@@ -5,6 +5,7 @@ import type { AgentEvent, ChatRef, Checkpoint, Goal, IdeContext, Message, Permis
 export const MODES: { value: PermissionMode; label: string; hint: string }[] = [
   { value: 'default', label: 'Onay iste', hint: 'Düzenleme ve komutlarda onay ister' },
   { value: 'acceptEdits', label: 'Düzenlemeleri kabul et', hint: 'Proje içindeki dosya düzenlemeleri onaysız; komutlar onaylı' },
+  { value: 'auto', label: 'Otomatik', hint: 'Güvenli görünen işler onaysız; silme, ağ, git push, paket kurma, proje dışı ve gizli dosyalar onaylı' },
   { value: 'plan', label: 'Plan', hint: 'Sadece araştırır ve plan sunar, hiçbir şeyi değiştirmez' },
   { value: 'bypass', label: 'Tümüne izin ver', hint: 'Hiçbir şey için onay istemez. Dikkatli kullan' },
 ];
@@ -434,7 +435,7 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
   };
 
   const cycleMode = () => {
-    const order: PermissionMode[] = ['default', 'acceptEdits', 'plan'];
+    const order: PermissionMode[] = ['default', 'acceptEdits', 'auto', 'plan'];
     onModeChange(order[(order.indexOf(mode) + 1) % order.length]);
   };
 

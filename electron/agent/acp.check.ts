@@ -190,7 +190,7 @@ const agent = (id: string, env: Record<string, string> = {}) => ({ id, name: `Sa
 // Koşu yardımcıları
 const proj = path.join(tmp, 'proj');
 await fs.mkdir(proj);
-let mode: 'default' | 'acceptEdits' | 'plan' | 'bypass' = 'default';
+let mode: 'default' | 'acceptEdits' | 'auto' | 'plan' | 'bypass' = 'default';
 async function run(chatId: string, text: string, o: { chat?: ReturnType<typeof newChat>; transcript?: Msg[]; images?: string[]; decide?: (r: any) => any; abortAfter?: number; drain?: Msg[][]; a?: ReturnType<typeof agent>; mcpServers?: any[] } = {}) {
   const events: Ev[] = [], asks: any[] = [];
   const ac = new AbortController();
@@ -238,6 +238,9 @@ const last = (ms: Msg[]) => ms.filter(m => m.role === 'assistant').at(-1)!.conte
   assert.equal(last(r.messages), 'mod=acceptEdits');
   assert.equal(mode, 'plan', 'ajanın mod değişikliği Sagent moduna yansır');
   assert.ok(r.events.some(e => e.type === 'mode' && e.mode === 'plan'));
+  mode = 'auto';
+  r = await run('c2', 'mod', { chat, transcript: r.messages });
+  assert.equal(last(r.messages), 'mod=acceptEdits', 'otomatik: ajanda auto yoksa acceptEdits');
   mode = 'default';
 }
 
@@ -279,6 +282,9 @@ const last = (ms: Msg[]) => ms.filter(m => m.role === 'assistant').at(-1)!.conte
   mode = 'acceptEdits';
   r = await run('c3', `yaz ${nf}`, { chat });
   assert.equal(r.asks.length, 0, 'acceptEdits: düzenleme sorulmaz');
+  mode = 'auto';
+  r = await run('c3', `yaz ${nf}`, { chat });
+  assert.equal(r.asks.length, 0, 'otomatik: düzenleme sorulmaz');
   mode = 'default';
   assert.deepEqual(await rewind(chat, r.user.id!), ['alt/yeni.txt']);
   assert.equal(await fs.readFile(nf, 'utf8'), 'yeni\n');

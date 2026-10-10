@@ -11,6 +11,7 @@ import type { BrowserAccess } from './tools.ts';
 import { decide, toolDenied, type Check, type Rule } from './rules.ts';
 import { repoMap } from './repomap.ts';
 import { instructionDocs, loadRules, memorySection, scopedInstructions, type InstructionRule } from './memory.ts';
+import { autoRisk } from './auto.ts';
 import { callProblem, clipMiddle, finishedNotes, isInside, resolvePath, runCommand, runTool, shellLabel, skillText, startAgentTask, toolDefs, toolSearchDef, type ChatState, type PermAsk, type Shell, type ToolContext, type ToolResult } from './tools.ts';
 
 const execFileAsync = promisify(execFile);
@@ -91,6 +92,7 @@ export function autoAllowed(mode: PermissionMode, ask: PermAsk, chat: ChatState)
   if (ask.kind === 'read' && ask.path && isInside(chat.root, ask.path)) return true;
   if ((ask.kind === 'read' || ask.kind === 'edit') && ask.path && chat.memoryDir && isInside(chat.memoryDir, ask.path)) return true;
   if (mode === 'bypass') return true;
+  if (mode === 'auto' && !autoRisk(ask, chat.root)) return true;
   if (ask.kind === 'edit' && mode === 'acceptEdits' && ask.path && isInside(chat.root, ask.path)) return true;
   if (ask.kind === 'bash' && ask.key && SAFE_COMMAND.test(ask.key) && !/--output/.test(ask.request.command ?? '')) return true;
   return !!ask.key && chat.allow.has(ask.key);
@@ -580,10 +582,12 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
     if (rule?.kind === 'deny') return { allow: false, feedback: `blocked by the permission rule ${rule.rule} in the settings. Do not try to get around it.` };
     if (rule?.kind === 'allow') return { allow: true };
     if (rule?.kind !== 'ask' && autoAllowed(o.getMode(), ask, chat)) return { allow: true };
-    const label = alwaysLabel(ask, chat);
+    const why = o.getMode() === 'auto' ? autoRisk(ask, chat.root) ?? undefined : undefined;
+    // Otomatik modda düzenleme için "hep izin ver" modu acceptEdits'e düşürürdü; o seçenek sunulmaz.
+    const label = why && ask.kind === 'edit' ? undefined : alwaysLabel(ask, chat);
     // Kullanıcıdan cevap bekleniyor: Notification hook'u (ses, masaüstü bildirimi…); kartı bekletmez.
     void hook('Notification', { message: ask.kind === 'question' ? 'Sagent has a question for you' : `Sagent needs your permission to use ${hookToolName(ask.request.tool)}`, notification_type: 'permission_prompt' }, ['permission_prompt']).catch(() => {});
-    const d = await o.ask({ ...ask.request, id: crypto.randomUUID(), alwaysLabel: label }, signal);
+    const d = await o.ask({ ...ask.request, id: crypto.randomUUID(), alwaysLabel: label, why }, signal);
     if (d.allow && d.always && label) {
       if (ask.kind === 'edit') o.setMode('acceptEdits');
       else chat.allow.add(ask.key!);

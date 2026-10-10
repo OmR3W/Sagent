@@ -120,7 +120,7 @@ const conns = new Map<string, Promise<Conn>>();
 const chatSessions = new Map<string, { agentId: string; root: string; session: Session; conn: Conn }>();
 
 /** Sagent modu ↔ ajanın oturum modu (Claude Code adları; diğer ajanlarda eşleşen varsa). */
-const MODE_ID: Record<PermissionMode, string[]> = { default: ['default'], acceptEdits: ['acceptEdits', 'auto_edit', 'autoEdit'], plan: ['plan'], bypass: ['bypassPermissions', 'yolo', 'full-access'] };
+const MODE_ID: Record<PermissionMode, string[]> = { default: ['default'], acceptEdits: ['acceptEdits', 'auto_edit', 'autoEdit'], auto: ['auto', 'acceptEdits', 'auto_edit', 'autoEdit'], plan: ['plan'], bypass: ['bypassPermissions', 'yolo', 'full-access'] };
 const sagentMode = (id: string) => (Object.keys(MODE_ID) as PermissionMode[]).find(m => MODE_ID[m].includes(id));
 
 function lineDiff(file: string, oldText: string, newText: string): EditDiff {
@@ -158,7 +158,7 @@ class SagentClient implements acp.Client {
     const known = t.call(p.toolCall.toolCallId);
     const kind = p.toolCall.kind ?? known?.args.kind;
     const mode = t.getMode();
-    if (mode === 'bypass' || (mode === 'acceptEdits' && kind === 'edit')) return pick('allow_once', 'allow_always');
+    if (mode === 'bypass' || ((mode === 'acceptEdits' || mode === 'auto') && kind === 'edit')) return pick('allow_once', 'allow_always');
     const raw: any = p.toolCall.rawInput ?? known?.args.input;
     const always = p.options.find(o => o.kind === 'allow_always');
     const plan = kind === 'switch_mode' ? p.toolCall.content?.map(c => (c.type === 'content' ? blockText(c.content) : '')).join('\n').trim() || raw?.plan : undefined;
@@ -496,7 +496,7 @@ export async function runAcp(o: AcpRunOptions): Promise<Message[]> {
       }
       case 'current_mode_update': {
         const m = sagentMode(u.currentModeId);
-        if (m && m !== o.getMode()) o.setMode(m);
+        if (m && !MODE_ID[o.getMode()].includes(u.currentModeId)) o.setMode(m); // otomatik → acceptEdits'e düşmüş ajan modu Sagent'ı değiştirmez
         break;
       }
       case 'usage_update':

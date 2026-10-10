@@ -418,7 +418,7 @@ function resourceList(server?: string) {
 type McpRun = (args: Record<string, unknown>, signal: AbortSignal, timeoutSec: number) => Promise<{ text: string; isError: boolean; images: string[] }>;
 
 /** ask: false → salt-okunur kaynak aracı, izin sorulmaz. */
-export function mcpTool(name: string): { server: string; tool: string; ask: boolean; destructive?: boolean; run: McpRun } | undefined {
+export function mcpTool(name: string): { server: string; tool: string; ask: boolean; destructive?: boolean; readOnly?: boolean; run: McpRun } | undefined {
   if (name === 'list_mcp_resources') return { server: '', tool: name, ask: false, run: async args => ({ ...resourceList(args.server ? String(args.server) : undefined), images: [] }) };
   if (name === 'read_mcp_resource') {
     return {
@@ -438,6 +438,7 @@ export function mcpTool(name: string): { server: string; tool: string; ask: bool
       tool: t.tool,
       ask: true,
       destructive: t.destructive,
+      readOnly: t.readOnly,
       async run(args, signal, timeoutSec) {
         // Süre kendi sayacımızla: ilerleme bildirimi sıfırlar, kullanıcıya soru açıkken (elicitation) dolmaz.
         const ac = new AbortController();

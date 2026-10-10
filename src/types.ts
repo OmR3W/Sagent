@@ -1,6 +1,6 @@
 import type { ChatHit } from './text.ts';
 
-export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'bypass';
+export type PermissionMode = 'default' | 'acceptEdits' | 'auto' | 'plan' | 'bypass';
 
 export interface SagentSettings {
   apiProvider: string;
@@ -272,6 +272,8 @@ export interface PermissionRequest {
   questions?: UserQuestion[];
   /** Arka plan alt ajanının isteği ("ad: açıklama"); ana çalışma bitse de kart kalır. */
   task?: string;
+  /** Otomatik mod bu isteği riskli buldu: nedeni. */
+  why?: string;
 }
 
 export interface UserQuestion {

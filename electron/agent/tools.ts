@@ -65,6 +65,8 @@ export interface PermAsk {
   /** edit/read: mutlak yol. */
   path?: string;
   request: Omit<PermissionRequest, 'id' | 'alwaysLabel'>;
+  /** mcp: sunucu salt okunur dedi (readOnlyHint). */
+  readOnly?: boolean;
 }
 
 export interface ToolContext {
@@ -1310,7 +1312,7 @@ async function runMcp(call: ToolCall, ctx: ToolContext): Promise<ToolResult> {
   if (t.ask) {
     const d = await ctx.permit({
       // Geri alınamaz diye işaretli araçta "oturum boyunca izin ver" sunulmaz.
-      kind: 'mcp', key: t.destructive ? undefined : call.name,
+      kind: 'mcp', key: t.destructive ? undefined : call.name, readOnly: t.readOnly,
       request: { tool: call.name, title: `MCP: ${t.server} → ${t.tool}${t.destructive ? ' (geri alınamaz)' : ''}`, command: JSON.stringify(call.args, null, 2) },
     });
     if (!d.allow) return denied(d);
