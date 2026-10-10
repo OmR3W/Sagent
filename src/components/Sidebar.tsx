@@ -9,6 +9,8 @@ export type SideTab = 'chats' | 'files' | 'search' | 'git';
 interface SidebarProps {
   tab: SideTab;
   onTab: (tab: SideTab) => void;
+  /** Sekme ipucundaki kısayollar (kullanıcı değiştirebilir). */
+  keys: Partial<Record<SideTab, string>>;
   /** Ara ve Git panelleri: gizliyken de bağlı kalır (sonuçlar, commit mesajı kaybolmasın). */
   search: React.ReactNode;
   git: React.ReactNode;
@@ -49,7 +51,7 @@ const ago = (iso: string) => {
 };
 
 export const Sidebar: React.FC<SidebarProps> = ({
-  tab, onTab, search, git, gitCount, sessions, folders, currentSessionId, busy, root, activeFile, contextFiles, marks, gitStatus,
+  tab, onTab, keys, search, git, gitCount, sessions, folders, currentSessionId, busy, root, activeFile, contextFiles, marks, gitStatus,
   onSelectSession, onDeleteSession, onOpenHit, onNewChat, onNewWorktreeChat, onAddFolder, onOpenFile, onToggleContext, onSettings, onShortcuts,
 }) => {
   const [query, setQuery] = useState('');
@@ -113,7 +115,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   });
 
-  const tabs: [SideTab, string, string][] = [['chats', 'Sohbetler', ''], ['files', 'Dosyalar', 'Ctrl+Shift+E'], ['search', 'Ara', 'Ctrl+Shift+F'], ['git', 'Git', 'Ctrl+Shift+G']];
+  const tabs: [SideTab, string, string][] = [['chats', 'Sohbetler', ''], ['files', 'Dosyalar', keys.files ?? ''], ['search', 'Ara', keys.search ?? ''], ['git', 'Git', keys.git ?? '']];
 
   return (
     <>

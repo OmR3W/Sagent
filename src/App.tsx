@@ -64,13 +64,34 @@ const Splitter: React.FC<{ axis: 'x' | 'y'; className?: string; onDrag: (delta: 
   />
 );
 
-const SHORTCUTS: [string, string][] = [
-  ['Yeni sohbet', 'Ctrl N'], ['Önceki ya da sonraki sohbet', 'Alt ↑ ↓'], ['Sohbet ya da editör düzeni', 'Ctrl E'],
-  ['Paneli aç ya da kapat · editörde böl', 'Ctrl \\'], ['Görünümü değiştir', 'Ctrl O'], ['Dosya aç', 'Ctrl P'], ['Komut paleti', 'Ctrl Shift P'],
-  ['Terminal', 'Ctrl `'], ['Dosyayı kaydet', 'Ctrl S'], ['Satır içi düzenle', 'Ctrl K'], ['Projede ara', 'Ctrl Shift F'],
-  ['Git', 'Ctrl Shift G'], ['Dosyalar', 'Ctrl Shift E'], ['Sorunlar', 'Ctrl Shift M'], ['Hata ayıklama', 'F5 · F9'],
-  ['Yakınlaştır · uzaklaştır · sıfırla', 'Ctrl = · Ctrl - · Ctrl 0'], ['İzin modu', 'Shift Tab'], ['Ajanı durdur · zaman çizelgesi', 'Esc · Esc Esc'], ['Bu liste', 'Ctrl /'],
+// Değiştirilebilen uygulama kısayolları; tuş KeyboardEvent.code ile tutulur (klavye düzeninden bağımsız).
+// term: terminal odaktayken de çalışır (diğerleri kabuğun Ctrl tuşlarına kalır).
+const BINDABLE = [
+  { id: 'newChat', label: 'Yeni sohbet', def: ['Ctrl+KeyN'] },
+  { id: 'mode', label: 'Sohbet ya da editör düzeni', def: ['Ctrl+KeyE'] },
+  { id: 'pane', label: 'Paneli aç ya da kapat · editörde böl', def: ['Ctrl+Backslash'] },
+  { id: 'view', label: 'Görünümü değiştir', def: ['Ctrl+KeyO'] },
+  { id: 'quickOpen', label: 'Dosya aç', def: ['Ctrl+KeyP'], term: true },
+  { id: 'palette', label: 'Komut paleti', def: ['Ctrl+Shift+KeyP'], term: true },
+  { id: 'terminal', label: 'Terminal', def: ['Ctrl+Backquote', 'Ctrl+KeyJ'], term: true },
+  { id: 'search', label: 'Projede ara', def: ['Ctrl+Shift+KeyF'], term: true },
+  { id: 'git', label: 'Git', def: ['Ctrl+Shift+KeyG'], term: true },
+  { id: 'files', label: 'Dosyalar', def: ['Ctrl+Shift+KeyE'], term: true },
+  { id: 'problems', label: 'Sorunlar', def: ['Ctrl+Shift+KeyM'], term: true },
+  { id: 'debug', label: 'Hata ayıklama paneli', def: ['Ctrl+Shift+KeyD'], term: true },
+  { id: 'keys', label: 'Bu liste', def: ['Ctrl+Slash'] },
+] as const;
+type BindId = (typeof BINDABLE)[number]['id'];
+const CODE_LABEL: Record<string, string> = { Backslash: '\\', Backquote: '`', Slash: '/', Minus: '-', Equal: '=', Comma: ',', Period: '.', Semicolon: ';', Quote: "'", BracketLeft: '[', BracketRight: ']' };
+const comboOf = (e: KeyboardEvent) => `${e.ctrlKey ? 'Ctrl+' : ''}${e.shiftKey ? 'Shift+' : ''}${e.code}`;
+/** "Ctrl+Shift+KeyG" → "Ctrl Shift G" */
+const showCombo = (c: string) => c.split('+').map(p => CODE_LABEL[p] ?? p.replace(/^(Key|Digit)/, '')).join(' ');
+
+const FIXED: [string, string][] = [
+  ['Önceki ya da sonraki sohbet', 'Alt ↑ ↓'], ['Dosyayı kaydet', 'Ctrl S'], ['Satır içi düzenle', 'Ctrl K'], ['Markdown önizleme', 'Ctrl Shift V'],
+  ['Hata ayıklama', 'F5 · F9'], ['Yakınlaştır · uzaklaştır · sıfırla', 'Ctrl = · Ctrl - · Ctrl 0'], ['İzin modu', 'Shift Tab'], ['Ajanı durdur · zaman çizelgesi', 'Esc · Esc Esc'],
 ];
+const kbds = (keys: string) => keys.split(' ').map((k, i) => (k === '·' ? <span key={i}> · </span> : <kbd key={i}>{k}</kbd>));
 
 function App() {
   const { settings, isConnected, modelName, showSettings, setShowSettings, updateSetting } = useSettings();
@@ -230,6 +251,25 @@ function App() {
     return () => { live = false; };
   }, [sideTab, root, sessions, git.status]);
 
+  // Kullanıcının atadığı tuş varsayılanın yerine geçer; boş dize kısayolu kaldırır.
+  const binds = (id: BindId) => {
+    const own = settings.keybindings?.[id];
+    return own === undefined ? [...BINDABLE.find(b => b.id === id)!.def] : own ? [own] : [];
+  };
+  const bound = (combo: string) => BINDABLE.find(b => binds(b.id).includes(combo));
+  const [recording, setRecording] = useState<BindId | null>(null);
+  const record = (e: React.KeyboardEvent) => {
+    if (!recording) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === 'Escape') return setRecording(null);
+    if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key) || !e.ctrlKey || e.altKey || e.metaKey) return; // Ctrl'li bir tuş beklenir
+    const combo = comboOf(e.nativeEvent), next = { ...settings.keybindings, [recording]: combo };
+    for (const b of BINDABLE) if (b.id !== recording && binds(b.id).includes(combo)) next[b.id] = ''; // aynı tuş tek eylemde kalır
+    updateSetting('keybindings', next);
+    setRecording(null);
+  };
+
   // Uygulama kısayolları editör ve terminalden önce yakalanır.
   const keyRef = useRef<(e: KeyboardEvent) => void>(() => {});
   keyRef.current = (e: KeyboardEvent) => {
@@ -255,30 +295,31 @@ function App() {
     if (e.altKey && !e.ctrlKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && !inTerm && !inCode) {
       const i = sessions.findIndex(s => s.id === chat.chatId), next = sessions[e.key === 'ArrowUp' ? i - 1 : i + 1];
       if (next) void openSession(next.id);
-    } else if (!e.ctrlKey || e.altKey || e.metaKey) return;
-    else if (e.key in ZOOM_KEYS || e.code === 'NumpadAdd' || e.code === 'NumpadSubtract' || e.code === 'Numpad0') {
+    } else if (!e.ctrlKey || e.altKey || e.metaKey || recording) return; // kayıtta tuş pencereye gider
+    else if (bound(comboOf(e))) {
+      const b = bound(comboOf(e))!;
+      if (inTerm && !('term' in b)) return; // kabuğun Ctrl+E/N/O tuşları terminalde kalsın
+      if (b.id === 'keys' && inCode) return;
+      ({
+        newChat: () => newChat(),
+        mode: () => switchMode(isIde ? 'chat' : 'ide'),
+        pane: () => (isIde || (paneOpen && paneTab === 'editor') ? editorRef.current?.toggleSplit() : setPaneOpen(o => !o)),
+        view: () => setView(v => (v === 'ozet' ? 'normal' : v === 'normal' ? 'detay' : 'ozet')),
+        quickOpen: () => setQuickOpen(root ? '' : '>'),
+        palette: () => setQuickOpen('>'),
+        terminal: () => togglePanel('terminal'),
+        search: () => showSide('search'),
+        git: () => showSide('git'),
+        files: () => showSide('files'),
+        problems: () => togglePanel('problems'),
+        debug: () => togglePanel('debug'),
+        keys: () => keysRef.current?.showModal(),
+      } satisfies Record<BindId, () => void>)[b.id]();
+    } else if (e.key in ZOOM_KEYS || e.code === 'NumpadAdd' || e.code === 'NumpadSubtract' || e.code === 'Numpad0') {
       // Türkçe klavyede "=" Shift+0'dır; Shift'e bakılmaz
       const step = e.code === 'NumpadAdd' ? 1 : e.code === 'NumpadSubtract' ? -1 : e.code === 'Numpad0' ? 0 : ZOOM_KEYS[e.key];
       updateSetting('zoom', step ? zoomStep(settings.zoom ?? 0, step) : 0);
-    } else if (e.shiftKey) {
-      if (e.code === 'KeyF') showSide('search');
-      else if (e.code === 'KeyG') showSide('git');
-      else if (e.code === 'KeyE') showSide('files');
-      else if (e.code === 'KeyM') togglePanel('problems');
-      else if (e.code === 'KeyD') togglePanel('debug');
-      else if (e.code === 'KeyP') setQuickOpen('>');
-      else return;
-    } else if (e.code === 'KeyP') setQuickOpen(root ? '' : '>');
-    else if (e.code === 'Backquote' || e.code === 'KeyJ') togglePanel('terminal');
-    else if (inTerm) return; // kabuğun Ctrl+E/N/O tuşları terminalde kalsın
-    else if (e.code === 'KeyE') switchMode(isIde ? 'chat' : 'ide');
-    else if (e.code === 'KeyN') newChat();
-    else if (e.code === 'KeyO') setView(v => (v === 'ozet' ? 'normal' : v === 'normal' ? 'detay' : 'ozet'));
-    else if (e.code === 'Backslash') {
-      if (isIde || (paneOpen && paneTab === 'editor')) editorRef.current?.toggleSplit();
-      else setPaneOpen(o => !o);
-    } else if (e.code === 'Slash' && !inCode) keysRef.current?.showModal();
-    else return;
+    } else return;
     e.preventDefault();
     e.stopPropagation();
   };
@@ -331,26 +372,27 @@ function App() {
 
   const settingsAt = (section?: string) => { setSettingsSection(section); setShowSettings(true); };
   /** Komut paleti (Ctrl+Shift+P). Sohbet komutları giriş kutusuna yazılır; yazılı metin argüman olarak kalır (/ menüsü gibi). */
+  const keyLabel = (id: BindId) => binds(id).map(c => showCombo(c).replaceAll(' ', '+'))[0];
   const commands: PaletteCommand[] = [
-    { label: 'Yeni sohbet', keys: 'Ctrl+N', run: () => newChat() },
+    { label: 'Yeni sohbet', keys: keyLabel('newChat'), run: () => newChat() },
     { label: "Worktree'de yeni sohbet", run: chat.newWorktreeChat },
-    { label: isIde ? 'Sohbet düzenine geç' : 'Editör düzenine geç', keys: 'Ctrl+E', run: () => switchMode(isIde ? 'chat' : 'ide') },
-    ...(!isIde ? [{ label: 'Paneli aç ya da kapat', keys: 'Ctrl+\\', run: () => setPaneOpen(o => !o) }] : []),
+    { label: isIde ? 'Sohbet düzenine geç' : 'Editör düzenine geç', keys: keyLabel('mode'), run: () => switchMode(isIde ? 'chat' : 'ide') },
+    ...(!isIde ? [{ label: 'Paneli aç ya da kapat', keys: keyLabel('pane'), run: () => setPaneOpen(o => !o) }] : []),
     { label: 'Editörü böl', run: () => { showPane('editor'); editorRef.current?.toggleSplit(); } },
     ...(Object.keys(VIEW_LABEL) as ChatView[]).map(v => ({ label: `Görünüm: ${VIEW_LABEL[v]}`, run: () => setView(v) })),
-    { label: 'Terminal', keys: 'Ctrl+`', run: () => togglePanel('terminal') },
-    { label: 'Sorunlar', keys: 'Ctrl+Shift+M', run: () => togglePanel('problems') },
-    { label: 'Hata ayıklama', keys: 'Ctrl+Shift+D', run: () => togglePanel('debug') },
+    { label: 'Terminal', keys: keyLabel('terminal'), run: () => togglePanel('terminal') },
+    { label: 'Sorunlar', keys: keyLabel('problems'), run: () => togglePanel('problems') },
+    { label: 'Hata ayıklama', keys: keyLabel('debug'), run: () => togglePanel('debug') },
     { label: 'Sohbetler', run: () => showSide('chats') },
-    { label: 'Dosyalar', keys: 'Ctrl+Shift+E', run: () => showSide('files') },
-    { label: 'Projede ara', keys: 'Ctrl+Shift+F', run: () => showSide('search') },
-    { label: 'Git', keys: 'Ctrl+Shift+G', run: () => showSide('git') },
+    { label: 'Dosyalar', keys: keyLabel('files'), run: () => showSide('files') },
+    { label: 'Projede ara', keys: keyLabel('search'), run: () => showSide('search') },
+    { label: 'Git', keys: keyLabel('git'), run: () => showSide('git') },
     { label: 'Değişiklikler', run: () => showPane('changes') },
     { label: 'Plan', run: () => showPane('plan') },
     { label: 'Tarayıcı', run: () => showPane('browser') },
     { label: 'Zaman çizelgesi', keys: 'Esc Esc', run: openTimeline },
     { label: 'Klasör ekle ve aç', run: addFolder },
-    { label: 'Klavye kısayolları', keys: 'Ctrl+/', run: () => keysRef.current?.showModal() },
+    { label: 'Klavye kısayolları', keys: keyLabel('keys'), run: () => keysRef.current?.showModal() },
     ...MODES.map(m => ({ label: `İzin modu: ${m.label}`, keys: m.value === permMode ? 'şu an' : undefined, run: () => updateSetting('permissionMode', m.value) })),
     { label: 'Ayarlar', run: () => settingsAt() },
     ...SETTINGS_TABS.map(([id, label]) => ({ label: `Ayarlar: ${label}`, run: () => settingsAt(id) })),
@@ -375,6 +417,7 @@ function App() {
         <Sidebar
           tab={sideTab}
           onTab={showSide}
+          keys={{ files: keyLabel('files'), search: keyLabel('search'), git: keyLabel('git') }}
           gitCount={git.status ? new Set(git.status.files.map(f => f.path)).size : 0}
           search={root && (
             <SearchPanel
@@ -631,13 +674,29 @@ ${text}` : text); focusComposer(); }}
 
       {quickOpen !== null && <QuickOpen root={root} initial={quickOpen} commands={commands} onOpen={openFile} onClose={() => setQuickOpen(null)} />}
 
-      <dialog ref={keysRef} className="keys" aria-labelledby="keys-title" onClick={e => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>
-        <div className="dh"><b id="keys-title">Klavye kısayolları</b><button className="b ghost" onClick={() => keysRef.current?.close()}>Kapat</button></div>
+      <dialog
+        ref={keysRef} className="keys" aria-labelledby="keys-title"
+        onClick={e => { if (e.target === e.currentTarget) e.currentTarget.close(); }}
+        onKeyDown={record} onCancel={e => { if (recording) e.preventDefault(); }} onClose={() => setRecording(null)}
+      >
+        <div className="dh">
+          <b id="keys-title">Klavye kısayolları</b>
+          {Object.keys(settings.keybindings ?? {}).length > 0 && <button className="b ghost" onClick={() => updateSetting('keybindings', {})}>Varsayılanlar</button>}
+          <button className="b ghost" onClick={() => keysRef.current?.close()}>Kapat</button>
+        </div>
         <table>
           <tbody>
-            {SHORTCUTS.map(([label, keys]) => (
-              <tr key={label}><td>{label}</td><td>{keys.split(' ').map((k, i) => (k === '·' ? <span key={i}> · </span> : <kbd key={i}>{k}</kbd>))}</td></tr>
+            {BINDABLE.map(b => (
+              <tr key={b.id}>
+                <td>{b.label}</td>
+                <td>
+                  <button className={`rebind ${recording === b.id ? 'on' : ''}`} title="Değiştirmek için tıkla, sonra Ctrl'li yeni tuşa bas (Esc vazgeçer)" onClick={() => setRecording(recording === b.id ? null : b.id)}>
+                    {recording === b.id ? 'Tuşa bas…' : binds(b.id).length ? kbds(binds(b.id).map(showCombo).join(' · ')) : '—'}
+                  </button>
+                </td>
+              </tr>
             ))}
+            {FIXED.map(([label, keys]) => <tr key={label}><td>{label}</td><td>{kbds(keys)}</td></tr>)}
           </tbody>
         </table>
       </dialog>

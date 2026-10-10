@@ -53,6 +53,8 @@ export interface SagentSettings {
   formatOnSave?: boolean;
   /** Editörde Vim tuşları (monaco-vim); :w kaydeder. */
   vim?: boolean;
+  /** Kısayol eylemi → tuş ("Ctrl+Shift+KeyG"); boş dize kısayolu kaldırır, yoksa varsayılan. */
+  keybindings?: Record<string, string>;
   /** Model görselleri anlar: tarayıcı ekran görüntüsü ve seçilen öğenin görüntüsü modele gider. */
   vision?: boolean;
   /** Ajan öğrendiklerini ~/.claude/projects/<proje>/memory altına yazar; MEMORY.md her sohbette prompt'a girer. */
@@ -165,6 +167,8 @@ export const DEFAULT_SETTINGS: SagentSettings = {
   vision: false,
   autoMemory: true,
   formatOnSave: false,
+  vim: false,
+  keybindings: {},
   lsp: true,
   lspServers: '',
   lspWaitSec: 10,
