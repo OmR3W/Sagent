@@ -18,6 +18,8 @@ export interface EditorHandle {
   closeAll(): boolean;
   /** İkinci editör grubunu açar / kapatır. */
   toggleSplit(): void;
+  /** Ajanın değiştirdiği dosyaları tur öncesi hâline (text; null = yeni dosya) karşı satır içi farkla açar; farklı dosya sayısı. */
+  review(files: { path: string; text: string | null }[]): Promise<number>;
 }
 
 interface Tab { path: string; dirty: boolean; conflict: boolean }
@@ -63,6 +65,8 @@ const OPTIONS: monaco.editor.IStandaloneEditorConstructionOptions = {
 /** Ajan durduktan sonra izleyiciden geç gelen değişiklikler de farka girsin. */
 const TRACK_GRACE_MS = 3000;
 const modelOf = (p: string) => monaco.editor.getModel(monaco.Uri.file(p));
+/** Fark için satırlar; boş dosya satırsız sayılır (yeni dosyada "silinen boş satır" görünmesin). */
+const linesOf = (m: monaco.editor.ITextModel) => (m.getValueLength() ? m.getLinesContent() : []);
 const lineRange = (m: monaco.editor.ITextModel, start: number, end: number) => new monaco.Range(start, 1, end, m.getLineMaxColumn(end));
 const TRACK = { description: 'sagent-inline-edit', stickiness: monaco.editor.TrackedRangeStickiness.AlwaysGrowsWhenTypingAtEdges };
 
@@ -115,6 +119,8 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const [diffCount, setDiffCount] = useState(0);
+  /** İncelenmeyi bekleyen diğer dosyalar, etkin dosyadan sonra gelen sırayla. */
+  const [others, setOthers] = useState<string[]>([]);
   const box = useRef<HTMLDivElement>(null);
   const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const activeRef = useRef<string | null>(null);
@@ -182,7 +188,7 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
     const m = p ? modelOf(p) : null;
     const base = p ? bases.current.get(p) : undefined;
     if (!ed) return;
-    const hunks = m && base ? diffLines(base, m.getLinesContent()) : [];
+    const hunks = m && base ? diffLines(base, linesOf(m)) : [];
     if (p && base && !hunks.length) bases.current.delete(p);
     decos.current?.set(hunks.filter(h => h.b1 > h.b0).map(h => ({
       range: new monaco.Range(h.b0 + 1, 1, h.b1, 1),
@@ -198,6 +204,26 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
       }));
     });
     setDiffCount(hunks.length);
+    const keys = [...bases.current.keys()], i = p ? keys.indexOf(p) : -1;
+    setOthers([...keys.slice(i + 1), ...keys.slice(0, Math.max(0, i))].filter(q => {
+      const qm = modelOf(q);
+      return qm && diffLines(bases.current.get(q)!, linesOf(qm)).length;
+    }));
+  };
+
+  /** Önceki / sonraki farka git; from verilirse o satırdan aranır (0 = ilk fark). */
+  const jump = (dir: 1 | -1, from?: number) => {
+    const ed = editor.current, p = activeRef.current, m = p ? modelOf(p) : null, base = p ? bases.current.get(p) : undefined;
+    if (!ed || !m || !base) return;
+    const line = from ?? ed.getPosition()?.lineNumber ?? 0;
+    const at = diffLines(base, linesOf(m)).map(h => Math.max(1, h.b1 > h.b0 ? h.b0 + 1 : h.b0));
+    const t = dir > 0 ? at.find(l => l > line) : at.findLast(l => l < line);
+    if (t) { ed.setPosition({ lineNumber: t, column: 1 }); ed.revealLineInCenter(t); }
+  };
+  const nextFile = () => {
+    if (!others[0]) return;
+    activate(others[0]);
+    jump(1, 0);
   };
 
   const renderGutter = async () => {
@@ -241,7 +267,7 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
     const m = p ? modelOf(p) : null;
     const base = p ? bases.current.get(p) : undefined;
     if (!p || !m || !base) return;
-    const cur = m.getLinesContent();
+    const cur = linesOf(m);
     const hs = diffLines(base, cur).filter(pick).reverse(); // sondan başa: önceki indeksler kaymaz
     if (accept) {
       bases.current.set(p, hs.reduce((b, h) => [...b.slice(0, h.a0), ...cur.slice(h.b0, h.b1), ...b.slice(h.a1)], base));
@@ -327,7 +353,7 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
       if (closePrompt.current !== close) return; // bu arada kapatıldı
       if (res.error) { hint.textContent = res.error; return; }
       if (typeof res.text !== 'string') return;
-      if (!bases.current.has(p)) bases.current.set(p, m.getLinesContent());
+      if (!bases.current.has(p)) bases.current.set(p, linesOf(m));
       original = m.getValueInRange(track.getRange(0)!);
       replace(res.text);
       input.value = '';
@@ -364,11 +390,12 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
     requestAnimationFrame(() => ed.focus());
   };
 
-  const open = async (path: string, at?: monaco.IRange) => {
+  /** Dosyayı sekme olarak yükler (etkinleştirmeden); açılamazsa null. */
+  const load = async (path: string) => {
     const p = tabsRef.current.find(t => samePath(t.path, path))?.path ?? path;
     if (!modelOf(p) || isPreview(p)) {
       const res = await window.sagentAPI.readFile(p);
-      if (res.error) { cb.current.onError(`${baseName(p)} açılamadı: ${res.error}`); return; }
+      if (res.error) { cb.current.onError(`${baseName(p)} açılamadı: ${res.error}`); return null; }
       if (!modelOf(p) || isPreview(p)) { // okurken ikinci kez açılmış olabilir
         modelOf(p)?.dispose(); // gözat penceresinin önizlemesi yerine gerçek sekme
         const m = monaco.editor.createModel(res.content, undefined, monaco.Uri.file(p));
@@ -376,6 +403,12 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
         setTabs(ts => [...ts, { path: p, dirty: false, conflict: false }]);
       }
     }
+    return p;
+  };
+
+  const open = async (path: string, at?: monaco.IRange) => {
+    const p = await load(path);
+    if (!p) return;
     if (groupRef.current === 2 && editor2.current) { showRight(p, at); return; }
     activate(p);
     if (at) {
@@ -469,13 +502,27 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
       const m = ed?.getModel();
       const p = activeRef.current;
       if (!ed || !m || !p) return false;
-      if (!bases.current.has(p)) bases.current.set(p, m.getLinesContent());
+      if (!bases.current.has(p)) bases.current.set(p, linesOf(m));
       ed.pushUndoStop();
       ed.executeEdits('sagent', [{ range: m.getFullModelRange(), text: code }]);
       ed.pushUndoStop();
       renderDiff();
       ed.focus();
       return true;
+    },
+    async review(files) {
+      const ready: string[] = [];
+      for (const f of files) {
+        const p = await load(f.path);
+        if (!p) continue;
+        // Açıkken izlenen dosyanın tabanı zaten tur öncesinden; üzerine yazılmaz.
+        // ponytail: yeni dosyada taban boş; geri al dosyayı silmez, boşaltır (silmek için Değişiklikler paneli).
+        if (!bases.current.has(p)) bases.current.set(p, f.text ? f.text.split(/\r?\n/) : []);
+        if (diffLines(bases.current.get(p)!, linesOf(modelOf(p)!)).length) ready.push(p);
+        else bases.current.delete(p);
+      }
+      if (ready[0]) { activate(ready[0]); jump(1, 0); }
+      return ready.length;
     },
   }));
 
@@ -615,7 +662,7 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
         patchTab(p, { conflict: true });
       } else {
         const tracking = cb.current.trackChanges || Date.now() - trackEnded.current < TRACK_GRACE_MS;
-        if (tracking && !bases.current.has(p)) bases.current.set(p, m.getLinesContent());
+        if (tracking && !bases.current.has(p)) bases.current.set(p, linesOf(m));
         applyDiskText(m, res.content);
         disk.current.set(p, { text: res.content, version: m.getAlternativeVersionId() });
         patchTab(p, { dirty: false, conflict: false });
@@ -644,11 +691,18 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
   return (
     <div className="editor">
       {tabsHost && createPortal(fileTabs, tabsHost)}
-      {active && diffCount > 0 && (
+      {active && (diffCount > 0 || others.length > 0) && (
         <div className="edbar">
-          <span className="sp">Ajan bu dosyada {diffCount} yeri değiştirdi</span>
-          <button className="b xs ghost" onClick={() => settle(() => true, false)}>Tümünü geri al</button>
-          <button className="b xs" onClick={() => settle(() => true, true)}>Tümünü kabul et</button>
+          <span className="sp">{diffCount ? `Ajan bu dosyada ${diffCount} yeri değiştirdi` : 'Bu dosyada incelenecek değişiklik kalmadı'}</span>
+          {diffCount > 0 && <>
+            <button className="b xs ghost" onClick={() => jump(-1)} title="Önceki değişiklik" aria-label="Önceki değişiklik">‹</button>
+            <button className="b xs ghost" onClick={() => jump(1)} title="Sonraki değişiklik" aria-label="Sonraki değişiklik">›</button>
+            <button className="b xs ghost" onClick={() => settle(() => true, false)}>Tümünü geri al</button>
+            <button className="b xs" onClick={() => settle(() => true, true)}>Tümünü kabul et</button>
+          </>}
+          {others.length > 0 && (
+            <button className="b xs ghost" onClick={nextFile} title={others.map(q => relPath(root, q)).join('\n')}>Sonraki dosya ({others.length})</button>
+          )}
         </div>
       )}
       <div className="edgroups">

@@ -25,7 +25,7 @@ import { closeLsp, closeLspDocs, lspAccess, lspRequest, lspServers, lspStatus, l
 import { createAgent, loadAgents, loadOutputStyles, loadSkills } from './agent/skills.ts'
 import { addMarketplace, enabledPlugins, installedPlugins, installPlugin, listMarketplaces, pluginLspServers, pluginSummary, removeMarketplace, setPluginEnabled, uninstallPlugin, updateMarketplace } from './agent/plugins.ts'
 import { dueJobs, intervalCron } from './agent/cron.ts'
-import { addCron, checkpointFiles, decode, encode, finishedNotes, isBinary, isInside, killAllBackground, listTasks, loadCheckpoints, newChat, resolveShell, rewind, saveCheckpoints, stopTask, toPosix, type ChatState } from './agent/tools.ts'
+import { addCron, checkpointFiles, decode, encode, finishedNotes, isBinary, isInside, killAllBackground, listTasks, loadCheckpoints, newChat, resolveShell, rewind, saveCheckpoints, stopTask, toPosix, turnBase, type ChatState } from './agent/tools.ts'
 import { git, reviewDiff } from './git.ts'
 import { killTerminals, registerIde } from './ide.ts'
 
@@ -985,6 +985,7 @@ ipcMain.handle('agent-rewind', async (_e, chatId: string, root: string, messageI
 
 /** Zaman çizelgesi: kullanıcı mesajı başına ajanın değiştirdiği dosyalar. */
 ipcMain.handle('agent-checkpoints', async (_e, chatId: string, root: string) => checkpointFiles(await getChat(chatId, root)))
+ipcMain.handle('agent-turn-base', async (_e, chatId: string, root: string, paths: string[]) => turnBase(await getChat(chatId, root), paths))
 
 ipcMain.handle('agent-compact', async (_e, chatId: string, root: string, messages: Message[], focus?: string) => {
   const run = startRun(chatId)

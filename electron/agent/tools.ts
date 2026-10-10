@@ -1366,6 +1366,17 @@ export async function loadCheckpoints(chat: ChatState, file: string): Promise<vo
 export const checkpointFiles = (chat: ChatState): { messageId: string; files: string[] }[] => chat.checkpoints
   .map(c => ({ messageId: c.messageId, files: [...c.files.keys()].map(abs => (isInside(chat.root, abs) ? toPosix(path.relative(chat.root, abs)) : abs)) }));
 
+/** Satır içi inceleme tabanı: dosyayı değiştiren son mesajdan önceki hâli (null = ajan oluşturdu); ikili ve bilinmeyen dosyalar atlanır. */
+export function turnBase(chat: ChatState, paths: string[]): { path: string; text: string | null }[] {
+  const norm = (p: string) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+  return paths.flatMap(p => {
+    const k = norm(p);
+    for (const cp of chat.checkpoints.toReversed())
+      for (const [abs, b] of cp.files) if (norm(abs) === k) return b && isBinary(b) ? [] : [{ path: p, text: b && decode(b).text }];
+    return [];
+  });
+}
+
 /** Seçilen kullanıcı mesajından itibaren yapılan dosya değişikliklerini geri alır. */
 export async function rewind(chat: ChatState, messageId: string): Promise<string[]> {
   const i = chat.checkpoints.findIndex(c => c.messageId === messageId);

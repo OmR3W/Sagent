@@ -31,6 +31,8 @@ interface Props {
   onOpenFile: (path: string) => void;
   /** Son turda değişen dosyalar kartındaki "İncele": Değişiklikler panelini açar. */
   onReview: () => void;
+  /** "Editörde incele": bu turda değişen dosyaları editörde satır içi farkla gezer. */
+  onReviewInline: (paths: string[]) => void;
   view: ChatView;
   /** Ajanın çalıştığı klasör (göreli yol göstermek için). */
   root: string | null;
@@ -148,7 +150,8 @@ export const ChatArea: React.FC<Props> = (p) => {
             <div className="chh">
               <b>Bu turda {changed.length} dosya değişti</b>
               <span className="sp" />
-              <button className="b xs" onClick={p.onReview}>İncele</button>
+              <button className="b xs ghost" onClick={p.onReview} title="Git farkı: Değişiklikler paneli">Değişiklikler</button>
+              <button className="b xs" onClick={() => p.onReviewInline(changed)} title="Her dosyayı editörde parça parça kabul et ya da geri al">Editörde incele</button>
             </div>
             {changed.slice(0, 8).map(f => (
               <button key={f} className="cf" onClick={() => p.onOpenFile(f)} title={f}>

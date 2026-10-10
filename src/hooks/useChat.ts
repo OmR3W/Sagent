@@ -475,6 +475,12 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     return root ? window.sagentAPI.agentCheckpoints(id, root) : [];
   };
 
+  /** Satır içi inceleme: dosyaların ajan değiştirmeden önceki hâlleri (null = yeni dosya). */
+  const turnBase = async (paths: string[]): Promise<{ path: string; text: string | null }[]> => {
+    const id = chatIdRef.current, root = get(id).worktree?.path ?? currentPath;
+    return root ? window.sagentAPI.agentTurnBase(id, root, paths) : [];
+  };
+
   const setAttempt = (gid: string, aid: string, p: Partial<Attempt> | null) => setBestOf(gs => gs.map(g => (g.id !== gid ? g
     : { ...g, attempts: p ? g.attempts.map(a => (a.id === aid ? { ...a, ...p } : a)) : g.attempts.filter(a => a.id !== aid) })));
 
@@ -549,6 +555,6 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     projectRunning: [...views.current.values()].some(v => v.running && !v.worktree),
     goal: view.goal, clearGoal,
     bestOf: bestOf.filter(g => g.origin === chatId || g.attempts.some(a => a.id === chatId)), pickBest, cancelBestOf,
-    send, stop, respond, rewind, fork, checkpoints, cycleMode, loadChat, discard, newWorktreeChat, mergeWorktree, removeWorktree,
+    send, stop, respond, rewind, fork, checkpoints, turnBase, cycleMode, loadChat, discard, newWorktreeChat, mergeWorktree, removeWorktree,
   };
 }

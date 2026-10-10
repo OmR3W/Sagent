@@ -293,6 +293,12 @@ function App() {
     editorRef.current?.open(p, at);
   };
 
+  const reviewInline = async (paths: string[]) => {
+    showPane('editor');
+    const n = await editorRef.current?.review(await chat.turnBase(paths));
+    if (!n) chat.setNotice({ kind: 'info', text: 'Editörde incelenecek fark kalmadı (değişiklikler kabul edilmiş ya da dosyalar ikili).' });
+  };
+
   const handleApplyCode = (code: string) => {
     if (editorRef.current?.applyCode(code)) showPane('editor');
     else chat.setNotice({ kind: 'info', text: 'Önce editörde bir dosya aç; kod onun yerine yazılır (Ctrl+Z ile geri alınır).' });
@@ -482,6 +488,7 @@ function App() {
           onRunCommand={runInTerminal}
           onOpenFile={openFile}
           onReview={() => showPane('changes')}
+          onReviewInline={reviewInline}
           focus={focusMsg}
         />
         {chat.bestOf.map(g => (

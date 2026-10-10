@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   cronLoop: (chatId, root, spec, prompt) => ipcRenderer.invoke('cron-loop', chatId, root, spec, prompt),
   agentRewind: (chatId, root, messageId) => ipcRenderer.invoke('agent-rewind', chatId, root, messageId),
   agentCheckpoints: (chatId, root) => ipcRenderer.invoke('agent-checkpoints', chatId, root),
+  agentTurnBase: (chatId, root, paths) => ipcRenderer.invoke('agent-turn-base', chatId, root, paths),
   agentCompact: (chatId, root, messages, focus) => ipcRenderer.invoke('agent-compact', chatId, root, messages, focus),
   agentBtw: (payload) => ipcRenderer.invoke('agent-btw', payload),
   agentBtwStop: (chatId) => ipcRenderer.send('agent-btw-stop', chatId),
