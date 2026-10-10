@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
+import { runAgent } from './loop.ts';
+import { newChat } from './tools.ts';
 import type { ElicitResult } from '@modelcontextprotocol/sdk/types.js';
 import { elicitContent, elicitFields } from './elicit.ts';
 import { activeMcpConfigs, closeMcp, type ElicitPrompt, mcpInstructions, mcpMentions, mcpPrompt, mcpPrompts, mcpResources, mcpTool, mcpToolDefs, setMcpElicitHandler, syncMcp } from './mcp.ts';
@@ -69,6 +72,7 @@ s.registerTool('ask', { description: 'Ask', inputSchema: { mode: z.string() } },
     : await s.server.elicitInput({ message: 'Bilgi ver', requestedSchema: FORM });
   return { content: [{ type: 'text', text: JSON.stringify(r) }] };
 });
+s.registerTool('big', { description: 'Uzun açıklama. '.repeat(800), inputSchema: {} }, async () => ({ content: [] }));
 await s.connect(new StdioServerTransport());
 `;
 
@@ -98,13 +102,13 @@ try {
   approved.add(st.broken.approvalKey!);
   st = byName(await syncMcp(dir, userFile, k => approved.has(k)));
   assert.equal(st.echo.state, 'connected', st.echo.error);
-  assert.deepEqual(st.echo.tools, ['pic', 'grow', 'echo', 'die', 'write', 'ask']);
+  assert.deepEqual(st.echo.tools, ['pic', 'grow', 'echo', 'die', 'write', 'ask', 'big']);
   assert.equal(st.broken.state, 'failed');
   assert.match(st.broken.error ?? '', /ENOENT|not found|not recognized|bulunamad/i);
   const active = await activeMcpConfigs(dir, userFile, k => approved.has(k));
   assert.deepEqual(active.map(a => [a.name, a.config.env?.GREETING, a.config.cwd]), [['echo', 'merhaba', process.cwd()], ['broken', undefined, dir]]);
 
-  assert.deepEqual(mcpToolDefs('default').map(t => t.name), ['mcp__echo__pic', 'mcp__echo__grow', 'mcp__echo__echo', 'mcp__echo__die', 'mcp__echo__write', 'mcp__echo__ask', 'list_mcp_resources', 'read_mcp_resource']);
+  assert.deepEqual(mcpToolDefs('default').map(t => t.name), ['mcp__echo__pic', 'mcp__echo__grow', 'mcp__echo__echo', 'mcp__echo__die', 'mcp__echo__write', 'mcp__echo__ask', 'mcp__echo__big', 'list_mcp_resources', 'read_mcp_resource']);
   assert.deepEqual(mcpToolDefs('plan').map(t => t.name), ['mcp__echo__echo', 'list_mcp_resources', 'read_mcp_resource'], 'plan modunda sadece salt-okunur');
   assert.equal((mcpToolDefs('default')[2].parameters as any).$schema, undefined);
   const r = await mcpTool('mcp__echo__echo')!.run({ text: 'hi' }, new AbortController().signal, 10);
@@ -209,6 +213,43 @@ try {
   assert.equal(st.echo.state, 'connected', st.echo.error);
   assert.equal(st.echo.error, undefined);
   assert.equal((await mcpTool('mcp__echo__echo')!.run({ text: 'yine' }, sig, 10)).text, 'merhaba yine');
+
+  // MCP tanımları bağlama sığmazsa ertelenir: yalnız adlar + tool_search; aranan ya da doğrudan çağrılan araç yüklenir
+  {
+    const reqs: any[] = [];
+    const replies = [
+      { tool_calls: [{ index: 0, id: 't1', function: { name: 'tool_search', arguments: JSON.stringify({ query: 'echo' }) } }] },
+      { tool_calls: [{ index: 0, id: 't2', function: { name: 'mcp__echo__pic', arguments: '{}' } }] },
+      { content: 'bitti' },
+    ];
+    const srv = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', c => (body += c));
+      req.on('end', () => {
+        reqs.push(JSON.parse(body));
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: replies[reqs.length - 1] ?? { content: '-' } }] })}\n\n`);
+        res.end(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
+      });
+    }).listen(0);
+    await new Promise(r => srv.once('listening', r));
+    // eşik = ctx × cpt × %10 ≈ 11 200 karakter; 'big' aracının açıklaması (12 800) aşar
+    await runAgent({
+      chat: newChat(dir), llm: { kind: 'openai', url: `http://127.0.0.1:${(srv.address() as any).port}/v1/chat/completions`, model: 'fake', maxTokens: 512 },
+      ctx: 32_000, shell: 'bash', maxTurns: 5, timeoutSec: 10, transcript: [], userMessage: { role: 'user', content: 'x' },
+      signal: sig, emit: () => {}, ask: async () => ({ allow: true }), getMode: () => 'default', setMode: () => {}, describeError: e => String(e), hooks: [], sessionId: 's',
+    });
+    srv.close();
+    const names = (i: number) => reqs[i].tools.map((t: any) => t.function.name).filter((n: string) => n.startsWith('mcp__') || n === 'tool_search');
+    assert.deepEqual(names(0), ['tool_search']);
+    assert.match(reqs[0].tools.find((t: any) => t.function.name === 'tool_search').function.description, /^mcp__echo__ask$/m, 'ertelenen adlar açıklamada');
+    const result = (i: number) => String(reqs[i].messages.at(-1).content);
+    assert.match(result(1), /^Loaded 1 tool\(s\)[\s\S]*"name":"mcp__echo__echo"[\s\S]*"required":\["text"\]/, result(1));
+    assert.deepEqual(names(1), ['tool_search', 'mcp__echo__echo'], 'yüklenen araç sona eklenir');
+    assert.match(result(2), /^resim:/, 'ertelenmiş araç adıyla doğrudan çalışır');
+    assert.deepEqual(names(2), ['tool_search', 'mcp__echo__pic', 'mcp__echo__echo']);
+    assert.equal(reqs.length, 3);
+  }
 
   project.mcpServers.echo.args.push('--');
   await fs.writeFile(path.join(dir, '.mcp.json'), JSON.stringify(project));

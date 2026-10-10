@@ -998,9 +998,9 @@ ipcMain.handle('agent-btw', async (e, { chatId, root, project = root, messages, 
   btws.set(chatId, controller)
   const sender = e.sender
   try {
-    const { llm } = await resolveLlm(() => {})
+    const { llm, ctx } = await resolveLlm(() => {})
     const text = await sideQuestion({
-      chat: await getChat(chatId, root), llm,
+      chat: await getChat(chatId, root), llm, ctx,
       shell: resolveShell(settings.shell),
       timeoutSec: settings.commandTimeoutSec || 120,
       lsp: settings.lsp !== false,

@@ -47,6 +47,10 @@ export interface ChatState {
   onTaskDone?: () => void;
   /** Zamanlanmış istemler (/loop, cron_create); main her dakika denetler, uygulama kapanınca biter. */
   crons: CronJob[];
+  /** Tanımları bağlama sığmadığı için yalnız adı gönderilen MCP araçları (her tur turnSetup belirler). */
+  mcpDeferred?: ToolDef[];
+  /** tool_search ile ya da doğrudan çağrılarak yüklenmiş ertelenmiş araçlar: sonraki turlarda tam tanımıyla gider. */
+  mcpLoaded?: Set<string>;
 }
 
 export function newChat(root: string): ChatState {
@@ -1255,6 +1259,45 @@ function browserDef(def: ToolDef, vision: boolean): ToolDef {
   return { ...def, parameters: p, description: def.description.replace('{screenshot}', vision ? '- screenshot: image of the visible page (layout, colors, visual bugs)\n' : '') };
 }
 
+/** Ertelenmiş MCP araçlarını arar ve yükler (Claude Code: ToolSearch). Açıklamadaki liste turnSetup'ta doldurulur. */
+const TOOL_SEARCH: Tool = {
+  def: {
+    name: 'tool_search',
+    description: `Load deferred MCP tools. The tools below are available but only their names are shown; their descriptions and parameters arrive when you load them. Search by keywords (e.g. "github issue"), or load exact tools with "select:name1,name2". You can also call a listed tool directly by name.
+Deferred tools:
+{tools}`,
+    parameters: obj({ query: str('Keywords, or "select:<tool name>,<tool name>"'), max_results: int('Maximum tools to load for a keyword search (default 5)') }, ['query']),
+  },
+  async run(a, ctx) {
+    const all = ctx.chat.mcpDeferred ?? [];
+    const q = String(a.query).trim();
+    let hits: ToolDef[];
+    if (/^select:/i.test(q)) {
+      const names = q.slice(7).split(',').map(n => n.trim());
+      hits = all.filter(t => names.includes(t.name));
+    } else {
+      const words = q.toLowerCase().split(/[\s_]+/).filter(Boolean);
+      // Araç adı > açıklama > sunucu adı; sunucu adı her aracında geçtiği için en iyinin yarısına ulaşmayanlar atılır.
+      const score = (t: ToolDef) => {
+        const [, server = '', tool = t.name] = t.name.toLowerCase().split('__');
+        return words.reduce((n, w) => n + (tool.includes(w) ? 3 : t.description.toLowerCase().includes(w) ? 2 : server.includes(w) ? 1 : 0), 0);
+      };
+      const ranked = all.map(t => [t, score(t)] as const).filter(([, n]) => n > 0).sort((x, y) => y[1] - x[1]);
+      hits = ranked.filter(([, n]) => n * 2 >= ranked[0][1]).slice(0, Math.min(Number(a.max_results) || 5, 20)).map(([t]) => t);
+    }
+    if (!hits.length) return { content: `No deferred tool matched "${q}".`, meta: { summary: 'Eşleşme yok' } };
+    const loaded = ctx.chat.mcpLoaded ??= new Set();
+    for (const t of hits) loaded.add(t.name);
+    return {
+      content: `Loaded ${hits.length} tool(s); call them directly from now on:\n${hits.map(t => JSON.stringify(t)).join('\n')}`,
+      meta: { summary: hits.map(t => t.name).join(', ') },
+    };
+  },
+};
+
+export const toolSearchDef = (deferred: ToolDef[]): ToolDef =>
+  ({ ...TOOL_SEARCH.def, description: TOOL_SEARCH.def.description.replace('{tools}', deferred.map(t => t.name).join('\n')) });
+
 /** MCP aracı: her çağrı onaylanır ("oturum boyunca" izni araç bazında); kaynak okuma araçları sormaz. */
 async function runMcp(call: ToolCall, ctx: ToolContext): Promise<ToolResult> {
   const t = mcpTool(call.name);
@@ -1274,8 +1317,9 @@ async function runMcp(call: ToolCall, ctx: ToolContext): Promise<ToolResult> {
 }
 
 /** Çağrı çalıştırılamıyorsa sebebi: bilinmeyen araç, bozuk JSON ya da eksik zorunlu parametre. */
-export function callProblem(call: ToolCall, available: ToolDef[]): string | null {
-  const def = available.find(t => t.name === call.name);
+export function callProblem(call: ToolCall, available: ToolDef[], deferred?: ToolDef[]): string | null {
+  // Ertelenmiş araç adıyla doğrudan çağrılabilir; zorunlu parametreleri yine denetlenir.
+  const def = available.find(t => t.name === call.name) ?? deferred?.find(t => t.name === call.name);
   if (!def) return `Tool "${call.name}" is not available${TOOLS[call.name] ? ' in the current mode' : ''}. Available tools: ${available.map(t => t.name).join(', ')}`;
   if (call.args.__invalid !== undefined) return `The arguments were not valid JSON: ${String(call.args.__invalid).slice(0, 300)}`;
   const missing = ((def.parameters as { required?: string[] }).required ?? []).filter(k => call.args[k] === undefined || call.args[k] === null);
@@ -1283,9 +1327,10 @@ export function callProblem(call: ToolCall, available: ToolDef[]): string | null
 }
 
 export async function runTool(call: ToolCall, ctx: ToolContext, available: ToolDef[]): Promise<ToolResult> {
-  const tool = TOOLS[call.name];
-  const problem = callProblem(call, available);
+  const tool = TOOLS[call.name] ?? (call.name === 'tool_search' ? TOOL_SEARCH : undefined);
+  const problem = callProblem(call, available, ctx.chat.mcpDeferred);
   if (problem) return err(problem);
+  if (!available.some(t => t.name === call.name)) (ctx.chat.mcpLoaded ??= new Set()).add(call.name);
   try {
     return tool ? await tool.run(call.args, ctx) : await runMcp(call, ctx);
   } catch (e) {

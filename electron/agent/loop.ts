@@ -11,7 +11,7 @@ import type { BrowserAccess } from './tools.ts';
 import { decide, toolDenied, type Check, type Rule } from './rules.ts';
 import { repoMap } from './repomap.ts';
 import { instructionDocs, loadRules, memorySection, scopedInstructions, type InstructionRule } from './memory.ts';
-import { callProblem, clipMiddle, finishedNotes, isInside, resolvePath, runCommand, runTool, shellLabel, skillText, startAgentTask, toolDefs, type ChatState, type PermAsk, type Shell, type ToolContext, type ToolResult } from './tools.ts';
+import { callProblem, clipMiddle, finishedNotes, isInside, resolvePath, runCommand, runTool, shellLabel, skillText, startAgentTask, toolDefs, toolSearchDef, type ChatState, type PermAsk, type Shell, type ToolContext, type ToolResult } from './tools.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -379,7 +379,7 @@ export interface RunOptions {
   style?: OutputStyle;
 }
 
-type Setup = Pick<RunOptions, 'chat' | 'shell' | 'timeoutSec' | 'compact' | 'rules' | 'agent' | 'style'> & { lsp: boolean; browser?: false | 'text' | 'vision'; mode: PermissionMode; env: string };
+type Setup = Pick<RunOptions, 'chat' | 'shell' | 'timeoutSec' | 'compact' | 'rules' | 'agent' | 'style'> & { /** Bağlam boyu: MCP araçları ertelenir mi. */ ctx?: number; lsp: boolean; browser?: false | 'text' | 'vision'; mode: PermissionMode; env: string };
 const browserFlag = (b?: BrowserAccess) => (b ? (b.vision ? 'vision' : 'text') : false) as Setup['browser'];
 
 /** Turun sistem talimatı ve araçları. /btw de bunu kullanır: önek ana ajanınkiyle aynı kalır, sunucu önbelleği paylaşılır. */
@@ -389,6 +389,14 @@ function turnSetup(o: Setup): { system: string; tools: ToolDef[] } {
   if (o.compact) tools = tools.filter(t => COMPACT_TOOLS.has(t.name) || t.name.startsWith('mcp__'));
   if (a) tools = tools.filter(t => t.name !== 'exit_plan_mode' && t.name !== 'ask_user' && !t.name.startsWith('cron_') && (!a.tools || a.tools.some(n => n === t.name || n === hookToolName(t.name))));
   if (o.rules?.length) tools = tools.filter(t => !toolDenied(o.rules!, [t.name, hookToolName(t.name), ...(t.name === 'write_file' ? ['Edit'] : [])]));
+  // MCP tanımları bağlamın %10'unu aşarsa yalnız adları gider; model tool_search ile yükler (Claude Code: tool search).
+  // Yüklenenler sona eklenir: öneki (sunucu önbelleği) bozmaz.
+  const mcp = tools.filter(t => t.name.startsWith('mcp__'));
+  chat.mcpDeferred = undefined;
+  if (o.ctx && JSON.stringify(mcp).length > o.ctx * chat.cpt * 0.1) {
+    chat.mcpDeferred = mcp;
+    tools = [...tools.filter(t => !t.name.startsWith('mcp__')), toolSearchDef(mcp), ...mcp.filter(t => chat.mcpLoaded?.has(t.name))];
+  }
   const base = o.compact ? COMPACT_PROMPT : BASE_PROMPT;
   const system = a
     ? `${base}\n\n${SUBAGENT_PROMPT}${a.prompt ? `\n\n${a.prompt}` : ''}\n\n${o.env}`
@@ -440,7 +448,9 @@ export async function contextReport(o: Omit<SideOptions, 'llm' | 'question' | 's
   // Henüz çalışmamış sohbet: SessionStart hook'u ve repo haritası ilk turda eklenir, burada yok.
   const skills = chat.skills ?? await loadSkills(chat.root);
   const env = chat.env ?? [await environment(chat.root, o.shell, o.memoryDir), skillList(skills), mcpInstructions()].filter(Boolean).join('\n\n');
-  const { system, tools } = turnSetup({ ...o, chat: { ...chat, skills, agents: chat.agents ?? await loadAgents(chat.root) }, env });
+  const view = { ...chat, skills, agents: chat.agents ?? await loadAgents(chat.root) };
+  const { system, tools } = turnSetup({ ...o, chat: view, env });
+  const deferred = view.mcpDeferred ? view.mcpDeferred.length - tools.filter(t => t.name.startsWith('mcp__')).length : 0;
   const tok = (chars: number) => Math.round(chars / chat.cpt);
   const files = (await instructionDocs(chat.root)).map(d => ({ label: d.slice(3, d.indexOf('\n')).replace(/ \(the user's .*\)$/, ''), chars: d.length }));
   for (const r of chat.rules ?? await loadRules(chat.root)) if (!r.paths) files.push({ label: r.label, chars: r.label.length + r.text.length + 4 });
@@ -468,6 +478,7 @@ export async function contextReport(o: Omit<SideOptions, 'llm' | 'question' | 's
     row('Boş', free),
     ...(files.length ? ['Hafıza ve talimat dosyaları:', ...files.map(f => row(`  ${f.label}`, tok(f.chars)))] : []),
     ...(mcp.length ? [`MCP araçları: ${mcp.length} (${[...new Set(mcp.map(t => t.name.split('__')[1]))].join(', ')})`] : []),
+    ...(deferred ? [`Ertelenmiş MCP araçları: ${deferred} (tanımları bağlama sığmıyor; model tool_search ile yükler)`] : []),
   ].join('\n');
 }
 
@@ -799,7 +810,7 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
       // Düzeltme: bozuk JSON / eksik parametre / olmayan araç çalıştırılmaz ve tur sayılmaz; model hatayı görüp
       // çağrıyı yeniden yazar. Hatalı deneme konuşmaya girmez (küçük modeller kendi bozuk çıktısını taklit etmesin).
       for (let fix = 0; fix < 2 && res.finish !== 'length' && !signal.aborted; fix++) {
-        const problems = res.toolCalls.map(c => callProblem(c, tools));
+        const problems = res.toolCalls.map(c => callProblem(c, tools, chat.mcpDeferred));
         if (!problems.some(Boolean)) break;
         res = await complete([
           ...view,
