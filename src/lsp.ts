@@ -1,5 +1,5 @@
 // Editör ↔ dil sunucusu köprüsü. Monaco sağlayıcıları (hover, tanıma git, başvurular, yeniden adlandırma, hızlı düzeltme,
-// biçimlendirme, tamamlama, anahat) isteği ana sürece iletir; tanılar işaret olarak gelir. Bir dilde ilk LSP tanısı
+// biçimlendirme, tamamlama, anahat, imza yardımı, satır içi ipuçları, kod merceği) isteği ana sürece iletir; tanılar işaret olarak gelir. Bir dilde ilk LSP tanısı
 // gelince o dilin sağlayıcıları kaydolur (TS/JS'de Monaco'nun proje görmeyen kendi özellikleri aynı anda kapanır).
 import { monaco } from './monaco';
 import { applyTextEdits, type LspRange, type LspTextEdit } from './text';
@@ -132,6 +132,23 @@ function completion(i: Json, file: string, word: monaco.IRange, defaults: Json):
   return item;
 }
 
+/** Çözülmemiş merceğin kaynağı (dosya, LSP CodeLens): codeLens/resolve başlığı ve komutu getirir. */
+const lensOf = new WeakMap<monaco.languages.CodeLens, [string, Json]>();
+
+/** VS Code'un istemci komutu showReferences (typescript-language-server): Monaco'nun gözatma penceresi; diğerleri sunucuda çalışır. */
+async function lens(file: string, l: Json): Promise<monaco.languages.CodeLens> {
+  const c = l.command;
+  const out: monaco.languages.CodeLens = {
+    range: fromRange(l.range),
+    command: !c ? undefined
+      : c.command === 'editor.action.showReferences'
+        ? { id: c.command, title: c.title, arguments: [monaco.Uri.file(fsPath(c.arguments[0])), { lineNumber: c.arguments[1].line + 1, column: c.arguments[1].character + 1 }, await locations(c.arguments[2])] }
+      : { id: c.command ? 'sagent.lspCommand' : '', title: c.title, arguments: [file, c] },
+  };
+  if (!c) lensOf.set(out, [file, l]);
+  return out;
+}
+
 function register(lang: string): monaco.IDisposable[] {
   const L = monaco.languages;
   // exclusive: bu dilde aynı özelliğin diğer sağlayıcıları (Monaco'nun yerleşik TS'i) susar, sonuçlar çift gelmez.
@@ -192,6 +209,47 @@ function register(lang: string): monaco.IDisposable[] {
         return { ...item, detail: r.detail ?? item.detail, documentation: docs(r.documentation) ?? item.documentation, additionalTextEdits: edits(r.additionalTextEdits) ?? item.additionalTextEdits };
       },
     }),
+    L.registerSignatureHelpProvider(sel, {
+      signatureHelpTriggerCharacters: ['(', ',', '<'],
+      signatureHelpRetriggerCharacters: [')'],
+      async provideSignatureHelp(m, pos, _t, ctx) {
+        const r = await req(m, 'textDocument/signatureHelp', { ...doc(pos), context: { triggerKind: ctx.triggerKind, triggerCharacter: ctx.triggerCharacter, isRetrigger: ctx.isRetrigger } });
+        if (!r?.signatures?.length) return null;
+        const signatures = r.signatures.map((s: Json) => ({
+          label: s.label, documentation: docs(s.documentation), activeParameter: s.activeParameter,
+          parameters: (s.parameters ?? []).map((p: Json) => ({ label: p.label, documentation: docs(p.documentation) })),
+        }));
+        return { value: { signatures, activeSignature: r.activeSignature ?? 0, activeParameter: r.activeParameter ?? 0 }, dispose() {} };
+      },
+    }),
+    L.registerInlayHintsProvider(sel, {
+      async provideInlayHints(m, range) {
+        const r: Json[] | null = await req(m, 'textDocument/inlayHint', { ...doc(), range: toRange(range) });
+        return {
+          hints: (r ?? []).map(h => ({
+            label: typeof h.label === 'string' ? h.label : h.label.map((p: Json) => ({
+              label: p.value, tooltip: docs(p.tooltip), // location: Ctrl+tık tanıma gider
+              location: p.location && { uri: monaco.Uri.file(fsPath(p.location.uri)), range: fromRange(p.location.range) },
+            })),
+            position: { lineNumber: h.position.line + 1, column: h.position.character + 1 },
+            kind: h.kind, tooltip: docs(h.tooltip), paddingLeft: h.paddingLeft, paddingRight: h.paddingRight,
+          })),
+          dispose() {},
+        };
+      },
+    }),
+    L.registerCodeLensProvider(sel, {
+      async provideCodeLenses(m) {
+        const r: Json[] | null = await req(m, 'textDocument/codeLens', doc());
+        const file = fsPath(m.uri);
+        return { lenses: await Promise.all((r ?? []).map(l => lens(file, l))), dispose() {} };
+      },
+      async resolveCodeLens(_m, l) {
+        const o = lensOf.get(l);
+        const r = o && await call(o[0], 'codeLens/resolve', o[1]);
+        return r ? lens(o[0], r) : l;
+      },
+    }),
     L.registerDocumentSymbolProvider(sel, {
       async provideDocumentSymbols(m) {
         const sym = (s: Json): monaco.languages.DocumentSymbol => {
@@ -234,6 +292,8 @@ export function installLsp(o: { root: () => string | null; open: typeof open; on
       if (a.edit) await applyWorkspaceEdit(a.edit);
       if (a.command) await call(file, 'workspace/executeCommand', { command: a.command.command, arguments: a.command.arguments });
     }),
+    monaco.editor.registerCommand('sagent.lspCommand', (_acc, file: string, c: Json) =>
+      call(file, 'workspace/executeCommand', { command: c.command, arguments: c.arguments })),
   ];
   const offs = [
     window.sagentAPI.on('lsp-apply-edit', (edit: Json) => { applyWorkspaceEdit(edit); }),

@@ -20,9 +20,13 @@ export interface LspServerConfig {
   settings?: Record<string, unknown>;
 }
 
+/** Satır içi ipuçları yalnız sabit argümanlarda parametre adı (VS Code'da hepsi kapalı, hepsi açık gürültülü); referans sayısı merceği. */
+const TS_SETTINGS = { inlayHints: { includeInlayParameterNameHints: 'literals' }, referencesCodeLens: { enabled: true } };
+
 export const DEFAULT_SERVERS: Record<string, LspServerConfig> = {
   typescript: {
     command: 'typescript-language-server', args: ['--stdio'],
+    settings: { typescript: TS_SETTINGS, javascript: TS_SETTINGS },
     extensionToLanguage: { '.ts': 'typescript', '.mts': 'typescript', '.cts': 'typescript', '.tsx': 'typescriptreact', '.js': 'javascript', '.mjs': 'javascript', '.cjs': 'javascript', '.jsx': 'javascriptreact' },
   },
   // TypeScript 7 kendi sunucusunu getiriyor; typescript-language-server projede TS <= 6 ister. Hangisi çalışırsa.
@@ -157,6 +161,9 @@ class Client {
           documentSymbol: { hierarchicalDocumentSymbolSupport: true },
           rename: {},
           formatting: {},
+          signatureHelp: { contextSupport: true, signatureInformation: { documentationFormat: ['markdown', 'plaintext'], parameterInformation: { labelOffsetSupport: true }, activeParameterSupport: true } },
+          inlayHint: {},
+          codeLens: {},
           completion: { contextSupport: true, completionItem: { snippetSupport: true, documentationFormat: ['markdown', 'plaintext'], labelDetailsSupport: true } },
           codeAction: {
             dataSupport: true, resolveSupport: { properties: ['edit'] },
@@ -168,6 +175,7 @@ class Client {
     }, 60_000).then(r => {
       this.pulls = !!r?.capabilities?.diagnosticProvider;
       this.notify('initialized', {});
+      if (cfg.settings) this.notify('workspace/didChangeConfiguration', { settings: cfg.settings }); // ayarları istemeyen sunucular (typescript-language-server) için
     });
     this.ready.catch(e => { fail((e as Error).message); this.kill(); }); // başlatılamayan sunucu: sıradaki denenir
   }
