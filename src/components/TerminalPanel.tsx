@@ -2,6 +2,7 @@ import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
+import { isLight, onThemeChange } from '../theme';
 
 export interface TerminalHandle {
   /** Komutu etkin terminale yapıştırır (Enter'a kullanıcı basar); terminal yoksa açar. */
@@ -20,10 +21,16 @@ interface Props {
 interface Tab { key: number; exited: boolean; initial?: string }
 interface View { paste(text: string): void; focus(): void }
 
-const THEME = {
+const DARK = {
   background: '#131416', foreground: '#e8e9ec', cursor: '#7ea6ff', selectionBackground: '#7ea6ff44',
   black: '#1f2125', red: '#f08a80', green: '#5fca8c', yellow: '#e9a23b', blue: '#7ea6ff', magenta: '#c99bf0', cyan: '#6fcfd6', white: '#e8e9ec',
 };
+const LIGHT = {
+  background: '#ffffff', foreground: '#1c1e22', cursor: '#2c5fd4', selectionBackground: '#2c5fd433',
+  black: '#1c1e22', red: '#c5372b', green: '#1d8549', yellow: '#b06a00', blue: '#2c5fd4', magenta: '#8a3fc4', cyan: '#127f8a', white: '#858a94',
+  brightBlack: '#555a63', brightWhite: '#555a63',
+};
+const theme = () => (isLight() ? LIGHT : DARK);
 
 let nextKey = 1;
 
@@ -38,7 +45,7 @@ const XTerm: React.FC<{ root: string | null; active: boolean; initial?: string; 
     const api = window.sagentAPI;
     const term = new Terminal({
       fontFamily: "'Cascadia Mono', Consolas, monospace",
-      fontSize: 13, cursorBlink: true, scrollback: 5000, theme: THEME,
+      fontSize: 13, cursorBlink: true, scrollback: 5000, theme: theme(),
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -46,7 +53,7 @@ const XTerm: React.FC<{ root: string | null; active: boolean; initial?: string; 
     termRef.current = term;
     let id: number | null = null;
     let disposed = false;
-    const offs: (() => void)[] = [];
+    const offs: (() => void)[] = [onThemeChange(() => { term.options.theme = theme(); })];
     fitRef.current = () => {
       if (!box.current?.offsetWidth) return; // gizliyken ölçülemez
       fit.fit();

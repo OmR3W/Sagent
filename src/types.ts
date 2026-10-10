@@ -65,6 +65,10 @@ export interface SagentSettings {
   chatAgent?: string;
   /** Kullanıcının eklediği ACP ajanları, JSON: { "Ad": { "command": "...", "args": [], "env": {} } }. */
   acpAgents?: string;
+  /** Görünüm: 'system' işletim sisteminin açık/koyu seçimini izler. */
+  theme?: 'dark' | 'light' | 'system';
+  /** Chromium yakınlaştırma düzeyi: ölçek 1.2^zoom (0 = %100); Ctrl+= / Ctrl+- / Ctrl+0. */
+  zoom?: number;
 }
 
 export interface McpServerStatus {
@@ -164,6 +168,8 @@ export const DEFAULT_SETTINGS: SagentSettings = {
   lspWaitSec: 10,
   chatAgent: '',
   acpAgents: '',
+  theme: 'dark',
+  zoom: 0,
 };
 
 export interface ToolCall {

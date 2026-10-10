@@ -1,7 +1,8 @@
 import React, { useMemo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
-import { vscDarkPlus } from 'react-syntax-highlighter/dist/esm/styles/prism';
+import { vs, vscDarkPlus } from 'react-syntax-highlighter/dist/esm/styles/prism';
+import { useLight } from '../theme';
 import type { Message } from '../types';
 import { ToolBlock } from './ToolBlock';
 import { baseName, ideLabel } from '../paths';
@@ -13,6 +14,7 @@ interface MarkdownProps {
 }
 
 export const Markdown: React.FC<MarkdownProps> = ({ children, onApplyCode, onRunCommand }) => {
+  const light = useLight();
   const components = useMemo(() => ({
     code({ node: _node, inline, className, children, ...props }: any) {
       const match = /language-(\w+)/.exec(className || '');
@@ -29,13 +31,13 @@ export const Markdown: React.FC<MarkdownProps> = ({ children, onApplyCode, onRun
               {!isShell && onApplyCode && <button className="code-action-btn" onClick={() => onApplyCode(code)}>Açık Dosyaya Uygula</button>}
             </div>
           </div>
-          <SyntaxHighlighter style={vscDarkPlus} language={match[1]} PreTag="div" customStyle={{ margin: 0, padding: '14px', fontSize: '13px' }} {...props}>
+          <SyntaxHighlighter style={light ? vs : vscDarkPlus} language={match[1]} PreTag="div" customStyle={{ margin: 0, padding: '14px', fontSize: '13px' }} {...props}>
             {code}
           </SyntaxHighlighter>
         </div>
       );
     },
-  }), [onApplyCode, onRunCommand]);
+  }), [onApplyCode, onRunCommand, light]);
   return <ReactMarkdown components={components}>{children}</ReactMarkdown>;
 };
 

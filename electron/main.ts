@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, Notification, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, nativeTheme, Notification, safeStorage, shell } from 'electron'
 import path from 'node:path'
 import fs from 'node:fs/promises'
 import fsSync from 'node:fs'
@@ -310,6 +310,16 @@ function saveSettings() {
 
 // ---------- Pencere ----------
 
+/** Tema ve yakınlaştırma; sayfa temayı prefers-color-scheme ile görür, başlık çubuğu düğmeleri burada boyanır. */
+function applyLook() {
+  if (!mainWindow) return
+  const frame = nativeTheme.shouldUseDarkColors ? '#0f1012' : '#e8e9ed'
+  mainWindow.setBackgroundColor(frame)
+  mainWindow.setTitleBarOverlay({ color: frame, symbolColor: nativeTheme.shouldUseDarkColors ? '#a2a5ad' : '#555a63' })
+  mainWindow.webContents.setZoomLevel(settings.zoom ?? 0)
+}
+nativeTheme.on('updated', applyLook) // 'system' seçiliyken işletim sistemi değişti
+
 function createWindow() {
   const isDev = !!process.env.VITE_DEV_SERVER_URL
   mainWindow = new BrowserWindow({
@@ -336,6 +346,9 @@ function createWindow() {
     mainWindow.loadFile(path.join(__dirname, '../dist/index.html'))
   }
   mainWindow.webContents.on('did-start-loading', killTerminals) // yenilemede eski terminaller kalmasın
+  mainWindow.webContents.on('did-finish-load', applyLook)
+  nativeTheme.themeSource = settings.theme ?? 'dark'
+  applyLook()
   mainWindow.on('closed', () => { mainWindow = null })
 }
 
@@ -1269,6 +1282,8 @@ ipcMain.handle('set-setting', (_e, key: string, value: unknown) => {
     if (k === 'acpAgents' && settings[k] !== value) for (const a of customAgents(settings.acpAgents).agents) closeAcp(a.id) // tanımı değişen özel ajan yeniden başlasın
     ;(settings as unknown as Record<string, unknown>)[k] = value
     saveSettings()
+    if (k === 'theme') nativeTheme.themeSource = settings.theme ?? 'dark'
+    if (k === 'theme' || k === 'zoom') applyLook()
   }
   return { success: true }
 })

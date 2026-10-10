@@ -5,6 +5,7 @@ import JsonWorker from 'monaco-editor/language/json/json.worker?worker';
 import CssWorker from 'monaco-editor/language/css/css.worker?worker';
 import HtmlWorker from 'monaco-editor/language/html/html.worker?worker';
 import TsWorker from 'monaco-editor/language/typescript/ts.worker?worker';
+import { isLight, onThemeChange } from './theme';
 
 self.MonacoEnvironment = {
   getWorker(_id, label) {
@@ -45,6 +46,26 @@ monaco.editor.defineTheme('sagent', {
     'editorWidget.border': '#3a3c43',
   },
 });
+monaco.editor.defineTheme('sagent-light', {
+  base: 'vs',
+  inherit: true,
+  rules: [],
+  colors: {
+    'editor.background': '#ffffff',
+    'editorGutter.background': '#ffffff',
+    'editor.lineHighlightBackground': '#f3f4f6',
+    'editorLineNumber.foreground': '#858a94',
+    'editorLineNumber.activeForeground': '#555a63',
+    'editorCursor.foreground': '#2c5fd4',
+    'editor.selectionBackground': '#2c5fd430',
+    'editorWidget.background': '#f7f8fa',
+    'editorWidget.border': '#cfd2d8',
+  },
+});
+// Tema Monaco'da geneldir: editörler kendi temasını vermez, hepsi buradan izler.
+const applyTheme = () => monaco.editor.setTheme(isLight() ? 'sagent-light' : 'sagent');
+applyTheme();
+onThemeChange(applyTheme);
 
 /** Dosya adından Monaco dil kimliği (tanınmazsa plaintext). */
 export function languageOf(path: string): string {

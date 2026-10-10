@@ -6,6 +6,7 @@ import { AgentSettings } from './AgentSettings';
 import { PluginSettings } from './PluginSettings';
 import { PermissionSettings } from './PermissionSettings';
 import { SubagentSettings } from './SubagentSettings';
+import { zoomPercent, zoomStep } from '../theme';
 
 interface SettingsModalProps {
   settings: SagentSettings;
@@ -81,6 +82,7 @@ export const SETTINGS_TABS = [
   ['roles', 'Görev modelleri'],
   ['agent', 'Ajan'],
   ['editor', 'Editör'],
+  ['look', 'Görünüm'],
   ['lsp', 'Dil sunucuları'],
   ['settings-permissions', 'İzin kuralları'],
   ['settings-subagents', 'Alt ajanlar'],
@@ -89,7 +91,7 @@ export const SETTINGS_TABS = [
   ['settings-plugins', "Plugin'ler"],
 ] as const;
 /** Bu sıradan sonrası uzantılar; menüde çizgiyle ayrılır. */
-const EXTENSIONS = 5;
+const EXTENSIONS = 6;
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate, onClose, root, section, onRunInTerminal, onOpenFile }) => {
   const [localModels, setLocalModels] = useState<{ id: string }[]>([]);
@@ -425,6 +427,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
                     <option value="bash">Bash (Git Bash)</option>
                     <option value="powershell">PowerShell</option>
                   </select>
+                </div>
+              </div>
+            </>}
+            {tab === 'look' && <>
+              <div className="settings-rows">
+                <div className="settings-group">
+                  <label>Tema</label>
+                  <div className="seg" role="group" aria-label="Tema">
+                    {([['dark', 'Koyu'], ['light', 'Açık'], ['system', 'Sistem']] as const).map(([v, l]) => (
+                      <button key={v} aria-pressed={(settings.theme ?? 'dark') === v} onClick={() => onUpdate('theme', v)}>{l}</button>
+                    ))}
+                  </div>
+                  <span className="settings-hint">Sistem: Windows'un açık/koyu seçimini izler.</span>
+                </div>
+                <div className="settings-group">
+                  <label>Arayüz boyutu</label>
+                  <div className="settings-zoom">
+                    <button className="b" aria-label="Küçült" onClick={() => onUpdate('zoom', zoomStep(settings.zoom ?? 0, -1))}>−</button>
+                    <output>%{zoomPercent(settings.zoom ?? 0)}</output>
+                    <button className="b" aria-label="Büyüt" onClick={() => onUpdate('zoom', zoomStep(settings.zoom ?? 0, 1))}>+</button>
+                    <button className="b ghost" disabled={!settings.zoom} onClick={() => onUpdate('zoom', 0)}>Sıfırla</button>
+                  </div>
+                  <span className="settings-hint">Yazılar, editör ve terminal birlikte büyür. Kısayol: Ctrl = · Ctrl - · Ctrl 0.</span>
                 </div>
               </div>
             </>}

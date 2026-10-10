@@ -12,7 +12,6 @@ export const DiffView: React.FC<{ spec: DiffSpec; onOpen: () => void; onClose: (
 
   useEffect(() => {
     const ed = monaco.editor.createDiffEditor(box.current!, {
-      theme: 'sagent',
       automaticLayout: true,
       readOnly: true,
       originalEditable: false,

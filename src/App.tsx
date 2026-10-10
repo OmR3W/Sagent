@@ -29,6 +29,7 @@ import { useProject } from './hooks/useProject';
 import { MODES, useChat } from './hooks/useChat';
 import type { AcpAgentInfo, Checkpoint, IdeContext } from './types';
 import { baseName, isAbs, joinPath, pathKey, samePath } from './paths';
+import { ZOOM_KEYS, zoomStep } from './theme';
 
 type Panel = 'terminal' | 'problems' | 'debug';
 type PaneTab = 'changes' | 'plan' | 'panel' | 'browser' | 'diff' | 'editor';
@@ -68,7 +69,7 @@ const SHORTCUTS: [string, string][] = [
   ['Paneli aç ya da kapat · editörde böl', 'Ctrl \\'], ['Görünümü değiştir', 'Ctrl O'], ['Dosya aç', 'Ctrl P'], ['Komut paleti', 'Ctrl Shift P'],
   ['Terminal', 'Ctrl `'], ['Dosyayı kaydet', 'Ctrl S'], ['Satır içi düzenle', 'Ctrl K'], ['Projede ara', 'Ctrl Shift F'],
   ['Git', 'Ctrl Shift G'], ['Dosyalar', 'Ctrl Shift E'], ['Sorunlar', 'Ctrl Shift M'], ['Hata ayıklama', 'F5 · F9'],
-  ['İzin modu', 'Shift Tab'], ['Ajanı durdur · zaman çizelgesi', 'Esc · Esc Esc'], ['Bu liste', 'Ctrl /'],
+  ['Yakınlaştır · uzaklaştır · sıfırla', 'Ctrl = · Ctrl - · Ctrl 0'], ['İzin modu', 'Shift Tab'], ['Ajanı durdur · zaman çizelgesi', 'Esc · Esc Esc'], ['Bu liste', 'Ctrl /'],
 ];
 
 function App() {
@@ -255,7 +256,11 @@ function App() {
       const i = sessions.findIndex(s => s.id === chat.chatId), next = sessions[e.key === 'ArrowUp' ? i - 1 : i + 1];
       if (next) void openSession(next.id);
     } else if (!e.ctrlKey || e.altKey || e.metaKey) return;
-    else if (e.shiftKey) {
+    else if (e.key in ZOOM_KEYS || e.code === 'NumpadAdd' || e.code === 'NumpadSubtract' || e.code === 'Numpad0') {
+      // Türkçe klavyede "=" Shift+0'dır; Shift'e bakılmaz
+      const step = e.code === 'NumpadAdd' ? 1 : e.code === 'NumpadSubtract' ? -1 : e.code === 'Numpad0' ? 0 : ZOOM_KEYS[e.key];
+      updateSetting('zoom', step ? zoomStep(settings.zoom ?? 0, step) : 0);
+    } else if (e.shiftKey) {
       if (e.code === 'KeyF') showSide('search');
       else if (e.code === 'KeyG') showSide('git');
       else if (e.code === 'KeyE') showSide('files');

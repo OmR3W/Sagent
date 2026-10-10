@@ -49,7 +49,6 @@ interface Props {
 const MAX_SELECTION = 20_000;
 const OPTIONS: monaco.editor.IStandaloneEditorConstructionOptions = {
   model: null,
-  theme: 'sagent',
   automaticLayout: true,
   fontFamily: "'Cascadia Mono', Consolas, monospace",
   fontSize: 13,
