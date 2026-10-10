@@ -32,6 +32,8 @@ interface Props {
   /** Dosya sekmesine tıklanınca editörü göster. */
   onShow: () => void;
   onContextChange: (ctx: IdeContext | null) => void;
+  /** Etkin dosyada imleç (durum çubuğu için); null = açık dosya yok. */
+  onCursor?: (c: { line: number; col: number; lang: string } | null) => void;
   onError: (message: string) => void;
   /** Ajan çalışıyor: açık dosyalardaki dış değişiklikler satır içi fark olarak gösterilir. */
   trackChanges: boolean;
@@ -110,7 +112,7 @@ function hunkNode(removed: string[], font: monaco.editor.FontInfo, accept: () =>
   return node;
 }
 
-export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, onContextChange, onError, trackChanges, autocomplete, nextEdit, formatOnSave, breakpoints, pausedAt, onBreakpoints }) => {
+export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, onContextChange, onCursor, onError, trackChanges, autocomplete, nextEdit, formatOnSave, breakpoints, pausedAt, onBreakpoints }) => {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const [diffCount, setDiffCount] = useState(0);
@@ -122,8 +124,8 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
   /** Diskteki son bilinen içerik ve kaydedildiği andaki sürüm: kirli mi, dışarıdan mı değişti? */
   const disk = useRef(new Map<string, { text: string; version: number }>());
   const views = useRef(new Map<string, monaco.editor.ICodeEditorViewState | null>());
-  const cb = useRef({ onContextChange, onError, root, trackChanges, autocomplete, nextEdit, formatOnSave, breakpoints, pausedAt, onBreakpoints });
-  cb.current = { onContextChange, onError, root, trackChanges, autocomplete, nextEdit, formatOnSave, breakpoints, pausedAt, onBreakpoints };
+  const cb = useRef({ onContextChange, onCursor, onError, root, trackChanges, autocomplete, nextEdit, formatOnSave, breakpoints, pausedAt, onBreakpoints });
+  cb.current = { onContextChange, onCursor, onError, root, trackChanges, autocomplete, nextEdit, formatOnSave, breakpoints, pausedAt, onBreakpoints };
   const lastReport = useRef('');
   /** Gözden geçirilmemiş değişikliklerin tabanı (satırlar); fark = taban → şimdiki içerik. */
   const bases = useRef(new Map<string, string[]>());
@@ -166,6 +168,8 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
     return { path: p, startLine: sel.startLineNumber, endLine: sel.endLineNumber, text: m.getValueInRange(sel).slice(0, MAX_SELECTION) };
   };
   const report = () => {
+    const pos = editor.current?.getPosition(), m = activeRef.current && modelOf(activeRef.current);
+    cb.current.onCursor?.(pos && m ? { line: pos.lineNumber, col: pos.column, lang: m.getLanguageId() } : null);
     const c = context();
     const key = c ? `${c.path}:${c.startLine ?? ''}-${c.endLine ?? ''}` : '';
     if (key === lastReport.current) return;

@@ -82,18 +82,27 @@ button.chip:hover { color: var(--ink); }
 .ic.done { border: 1.5px solid var(--faint); }
 
 /* --- Düzen: kenar çubuğu | orta | sağ panel (sütunlar App.tsx'te) --- */
-.app { position: relative; display: grid; grid-template-rows: 40px minmax(0, 1fr); height: 100vh; overflow: hidden; background: var(--frame); }
+.app { position: relative; display: grid; grid-template-rows: 40px minmax(0, 1fr) 26px; height: 100vh; overflow: hidden; background: var(--frame); }
 .side, .center, .pane { position: relative; grid-row: 2; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 /* kenar çubuğu çerçevenin üstünde; orta ve sağ panel yuvarlak adalar */
-.center, .pane { margin-bottom: 8px; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; }
+.center, .pane { margin-bottom: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; }
 .center { background: var(--bg); }
-.pane { margin: 0 8px 8px; background: var(--side); }
+.pane { margin: 0 8px; background: var(--side); }
 .nopane .center { margin-right: 8px; }
 .nopane .pane, .nopane .splitter--pane { visibility: hidden; }
 .nopane .pane { margin: 0; border: 0; }
 
 /* başlık çubuğu: pencere düğmelerini işletim sistemi çizer (titleBarOverlay), env() onlara yer bırakır */
 .titlebar { position: relative; grid-column: 1 / -1; display: flex; align-items: center; min-width: 0; padding: 0 calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)) 0 calc(env(titlebar-area-x, 0px) + 18px); -webkit-app-region: drag; user-select: none; }
+/* durum çubuğu: sorunlar, hata ayıklama, imleç, dil */
+.statusbar { grid-row: 3; grid-column: 1 / -1; display: flex; align-items: center; gap: 2px; min-width: 0; padding: 0 10px; font-size: 11.5px; color: var(--faint); white-space: nowrap; }
+.statusbar > * { display: inline-flex; gap: 10px; align-items: center; padding: 2px 8px; border-radius: 6px; }
+.statusbar button { all: unset; display: inline-flex; gap: 10px; align-items: center; padding: 2px 8px; border-radius: 6px; cursor: pointer; }
+.statusbar button:hover { background: var(--fill); color: var(--soft); }
+.statusbar .sp { flex: 1; padding: 0; }
+.statusbar .r { color: var(--del); }
+.statusbar .w { color: var(--wait); }
+.statusbar .run { color: var(--run); }
 .brand { font-size: 14px; font-weight: 800; letter-spacing: -.01em; }
 .cmdk { position: absolute; top: 6px; left: 50%; display: flex; align-items: center; gap: 8px; width: min(440px, 36vw); height: 28px; padding: 0 8px 0 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--fill); color: var(--faint); font-size: 12.5px; cursor: pointer; transform: translateX(-50%); -webkit-app-region: no-drag; }
 .cmdk:hover { border-color: var(--line2); color: var(--soft); }
@@ -103,7 +112,7 @@ button.chip:hover { color: var(--ink); }
 .splitter--x { position: absolute; top: 0; bottom: 0; width: 7px; cursor: col-resize; }
 .splitter--side { right: -4px; }
 /* orta ile sağ panel arasındaki boşlukta: ada taşanı kırptığından .app ızgarasına yerleşir */
-.splitter--pane { grid-column: 3; grid-row: 2; left: 0; bottom: 8px; width: 8px; }
+.splitter--pane { grid-column: 3; grid-row: 2; left: 0; bottom: 0; width: 8px; }
 .splitter--x:hover, .splitter--x:active { background: linear-gradient(var(--run), var(--run)) center / 2px 100% no-repeat; }
 .splitter--y { height: 1px; background: var(--line); cursor: row-resize; }
 .splitter--y::after { content: ''; position: absolute; inset: -3px 0; }

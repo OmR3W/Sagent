@@ -76,7 +76,7 @@ const ROLE_MODELS = [
 ] as const;
 
 /** Sol menü. settings- ile başlayanlar /permissions, /mcp, /agents, /plugin komutlarıyla doğrudan açılır. */
-const TABS = [
+export const SETTINGS_TABS = [
   ['model', 'Model'],
   ['roles', 'Görev modelleri'],
   ['agent', 'Ajan'],
@@ -126,7 +126,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
       <div className="settings-modal settings-window">
         <nav className="settings-nav">
           <h3>Ayarlar</h3>
-          {TABS.map(([id, label], i) => (
+          {SETTINGS_TABS.map(([id, label], i) => (
             <React.Fragment key={id}>
               {i === EXTENSIONS && <hr />}
               <button aria-current={tab === id ? 'page' : undefined} onClick={() => setTab(id)}>{label}</button>
@@ -135,7 +135,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
         </nav>
         <div className="settings-main">
           <div className="settings-header">
-            <h3>{TABS.find(([id]) => id === tab)?.[1]}</h3>
+            <h3>{SETTINGS_TABS.find(([id]) => id === tab)?.[1]}</h3>
             <button onClick={onClose} className="settings-close-btn" aria-label="Kapat">✕</button>
           </div>
           <div className="settings-body">

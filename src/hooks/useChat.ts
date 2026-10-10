@@ -3,7 +3,7 @@ import { cutTitle } from './useSession';
 import type { AgentEvent, ChatRef, Checkpoint, Goal, IdeContext, Message, PermissionDecision, PermissionMode, PermissionRequest, PickedElement, Worktree } from '../types';
 
 export const MODES: { value: PermissionMode; label: string; hint: string }[] = [
-  { value: 'default', label: 'Varsayılan', hint: 'Düzenleme ve komutlarda onay ister' },
+  { value: 'default', label: 'Onay iste', hint: 'Düzenleme ve komutlarda onay ister' },
   { value: 'acceptEdits', label: 'Düzenlemeleri kabul et', hint: 'Proje içindeki dosya düzenlemeleri onaysız; komutlar onaylı' },
   { value: 'plan', label: 'Plan', hint: 'Sadece araştırır ve plan sunar, hiçbir şeyi değiştirmez' },
   { value: 'bypass', label: 'Tümüne izin ver', hint: 'Hiçbir şey için onay istemez. Dikkatli kullan' },

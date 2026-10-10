@@ -2,15 +2,15 @@ import React, { useEffect, useRef, useState } from 'react';
 import '@fontsource-variable/geologica';
 import { Sidebar, type SideTab } from './components/Sidebar';
 import { ChatArea, type ChatView } from './components/ChatArea';
-import { ChatInput } from './components/ChatInput';
+import { ChatInput, BUILTIN } from './components/ChatInput';
 import { Timeline } from './components/Timeline';
 import { BestOfPanel } from './components/BestOfPanel';
-import { SettingsModal } from './components/SettingsModal';
+import { SettingsModal, SETTINGS_TABS } from './components/SettingsModal';
 import { ElicitDialog } from './components/ElicitDialog';
 import { BrowserPanel } from './components/BrowserPanel';
 import { Editor, type EditorHandle } from './components/Editor';
 import { TerminalPanel, type TerminalHandle } from './components/TerminalPanel';
-import { QuickOpen } from './components/QuickOpen';
+import { QuickOpen, type PaletteCommand } from './components/QuickOpen';
 import { ProblemsPanel } from './components/ProblemsPanel';
 import { DebugPanel } from './components/DebugPanel';
 import { ChangesPane } from './components/ChangesPane';
@@ -26,12 +26,13 @@ import type { monaco } from './monaco';
 import { useSettings } from './hooks/useSettings';
 import { useSession } from './hooks/useSession';
 import { useProject } from './hooks/useProject';
-import { useChat } from './hooks/useChat';
+import { MODES, useChat } from './hooks/useChat';
 import type { AcpAgentInfo, Checkpoint, IdeContext } from './types';
 import { baseName, isAbs, joinPath, pathKey, samePath } from './paths';
 
 type Panel = 'terminal' | 'problems' | 'debug';
 type PaneTab = 'changes' | 'plan' | 'panel' | 'browser' | 'diff' | 'editor';
+const VIEW_LABEL: Record<ChatView, string> = { ozet: 'Özet', normal: 'Normal', detay: 'Ayrıntılı' };
 const lineAt = (line: number) => ({ startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 });
 
 /** Genişlikler (px): kenar çubuğu, sohbet düzeninde sağ panel, editör düzeninde sohbet sütunu, alt panel yüksekliği. */
@@ -64,7 +65,7 @@ const Splitter: React.FC<{ axis: 'x' | 'y'; className?: string; onDrag: (delta: 
 
 const SHORTCUTS: [string, string][] = [
   ['Yeni sohbet', 'Ctrl N'], ['Önceki ya da sonraki sohbet', 'Alt ↑ ↓'], ['Sohbet ya da editör düzeni', 'Ctrl E'],
-  ['Paneli aç ya da kapat · editörde böl', 'Ctrl \\'], ['Görünümü değiştir', 'Ctrl O'], ['Dosya aç', 'Ctrl P'],
+  ['Paneli aç ya da kapat · editörde böl', 'Ctrl \\'], ['Görünümü değiştir', 'Ctrl O'], ['Dosya aç', 'Ctrl P'], ['Komut paleti', 'Ctrl Shift P'],
   ['Terminal', 'Ctrl `'], ['Dosyayı kaydet', 'Ctrl S'], ['Satır içi düzenle', 'Ctrl K'], ['Projede ara', 'Ctrl Shift F'],
   ['Git', 'Ctrl Shift G'], ['Dosyalar', 'Ctrl Shift E'], ['Sorunlar', 'Ctrl Shift M'], ['Hata ayıklama', 'F5 · F9'],
   ['İzin modu', 'Shift Tab'], ['Ajanı durdur · zaman çizelgesi', 'Esc · Esc Esc'], ['Bu liste', 'Ctrl /'],
@@ -89,7 +90,9 @@ function App() {
   /** Alt panelde seçili görünüm; editör düzeninde açık mı. Sohbet düzeninde "Terminal" sekmesi bunu tam boy gösterir. */
   const [bottom, setBottom] = useState<Panel>('terminal');
   const [bottomOpen, setBottomOpen] = useState(false);
-  const [quickOpen, setQuickOpen] = useState(false);
+  /** Hızlı açma kutusunun ilk sorgusu; null = kapalı, ">" ile başlarsa komut paleti. */
+  const [quickOpen, setQuickOpen] = useState<string | null>(null);
+  const [cursor, setCursor] = useState<{ line: number; col: number; lang: string } | null>(null);
   const [sideTab, setSideTab] = useState<SideTab>('chats');
   const [searchFocus, setSearchFocus] = useState(0);
   const [diff, setDiff] = useState<DiffSpec | null>(null);
@@ -258,8 +261,9 @@ function App() {
       else if (e.code === 'KeyE') showSide('files');
       else if (e.code === 'KeyM') togglePanel('problems');
       else if (e.code === 'KeyD') togglePanel('debug');
+      else if (e.code === 'KeyP') setQuickOpen('>');
       else return;
-    } else if (e.code === 'KeyP' && root) setQuickOpen(true);
+    } else if (e.code === 'KeyP') setQuickOpen(root ? '' : '>');
     else if (e.code === 'Backquote' || e.code === 'KeyJ') togglePanel('terminal');
     else if (inTerm) return; // kabuğun Ctrl+E/N/O tuşları terminalde kalsın
     else if (e.code === 'KeyE') switchMode(isIde ? 'chat' : 'ide');
@@ -314,6 +318,34 @@ function App() {
   );
   const hidePanel = () => (isIde ? setBottomOpen(false) : setPaneOpen(false));
 
+  const settingsAt = (section?: string) => { setSettingsSection(section); setShowSettings(true); };
+  /** Komut paleti (Ctrl+Shift+P). Sohbet komutları giriş kutusuna yazılır; yazılı metin argüman olarak kalır (/ menüsü gibi). */
+  const commands: PaletteCommand[] = [
+    { label: 'Yeni sohbet', keys: 'Ctrl+N', run: () => newChat() },
+    { label: "Worktree'de yeni sohbet", run: chat.newWorktreeChat },
+    { label: isIde ? 'Sohbet düzenine geç' : 'Editör düzenine geç', keys: 'Ctrl+E', run: () => switchMode(isIde ? 'chat' : 'ide') },
+    ...(!isIde ? [{ label: 'Paneli aç ya da kapat', keys: 'Ctrl+\\', run: () => setPaneOpen(o => !o) }] : []),
+    { label: 'Editörü böl', run: () => { showPane('editor'); editorRef.current?.toggleSplit(); } },
+    ...(Object.keys(VIEW_LABEL) as ChatView[]).map(v => ({ label: `Görünüm: ${VIEW_LABEL[v]}`, run: () => setView(v) })),
+    { label: 'Terminal', keys: 'Ctrl+`', run: () => togglePanel('terminal') },
+    { label: 'Sorunlar', keys: 'Ctrl+Shift+M', run: () => togglePanel('problems') },
+    { label: 'Hata ayıklama', keys: 'Ctrl+Shift+D', run: () => togglePanel('debug') },
+    { label: 'Sohbetler', run: () => showSide('chats') },
+    { label: 'Dosyalar', keys: 'Ctrl+Shift+E', run: () => showSide('files') },
+    { label: 'Projede ara', keys: 'Ctrl+Shift+F', run: () => showSide('search') },
+    { label: 'Git', keys: 'Ctrl+Shift+G', run: () => showSide('git') },
+    { label: 'Değişiklikler', run: () => showPane('changes') },
+    { label: 'Plan', run: () => showPane('plan') },
+    { label: 'Tarayıcı', run: () => showPane('browser') },
+    { label: 'Zaman çizelgesi', keys: 'Esc Esc', run: openTimeline },
+    { label: 'Klasör ekle ve aç', run: addFolder },
+    { label: 'Klavye kısayolları', keys: 'Ctrl+/', run: () => keysRef.current?.showModal() },
+    ...MODES.map(m => ({ label: `İzin modu: ${m.label}`, keys: m.value === permMode ? 'şu an' : undefined, run: () => updateSetting('permissionMode', m.value) })),
+    { label: 'Ayarlar', run: () => settingsAt() },
+    ...SETTINGS_TABS.map(([id, label]) => ({ label: `Ayarlar: ${label}`, run: () => settingsAt(id) })),
+    ...BUILTIN.map(c => ({ label: `/${c.name} · ${c.description}`, run: () => { chat.setInput(`/${c.name} ${chat.input.trimStart()}`); focusComposer(); } })),
+  ];
+
   return (
     <div
       className={`app ${isIde ? 'ide' : ''} ${paneShown ? '' : 'nopane'}`}
@@ -321,13 +353,11 @@ function App() {
     >
       <header className="titlebar">
         <span className="brand">Sagent</span>
-        {root && (
-          <button className="cmdk" onClick={() => setQuickOpen(true)}>
-            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3.5 3.5" /></svg>
-            <span className="tt">{baseName(root)} içinde dosya aç</span>
-            <kbd>Ctrl</kbd><kbd>P</kbd>
-          </button>
-        )}
+        <button className="cmdk" onClick={() => setQuickOpen(root ? '' : '>')} title="Dosya aç (Ctrl+P) · komutlar (Ctrl+Shift+P)">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3.5 3.5" /></svg>
+          <span className="tt">{root ? `${baseName(root)} içinde dosya aç` : 'Komut ara'}</span>
+          {root ? <><kbd>Ctrl</kbd><kbd>P</kbd></> : <><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>P</kbd></>}
+        </button>
       </header>
 
       <aside className="side">
@@ -403,9 +433,7 @@ function App() {
           </div>
           {!isIde && (
             <select className="gsel" value={view} onChange={e => setView(e.target.value as ChatView)} aria-label="Görünüm" title="Görünüm (Ctrl+O)">
-              <option value="ozet">Özet</option>
-              <option value="normal">Normal</option>
-              <option value="detay">Ayrıntılı</option>
+              {(Object.keys(VIEW_LABEL) as ChatView[]).map(v => <option key={v} value={v}>{VIEW_LABEL[v]} görünüm</option>)}
             </select>
           )}
           <button className="ib" onClick={openTimeline} title="Zaman çizelgesi: önceki mesaja git, oradan dallan ya da geri al (Esc Esc)" aria-label="Zaman çizelgesi">
@@ -413,7 +441,7 @@ function App() {
           </button>
           {!isIde && (
             <button className="b ghost" aria-pressed={paneOpen} onClick={() => setPaneOpen(o => !o)} title="Paneli aç ya da kapat (Ctrl+\)">
-              Panel{unreviewed > 0 && <span className="n">{unreviewed}</span>}
+              Panel{!paneOpen && unreviewed > 0 && <span className="n">{unreviewed}</span>}
             </button>
           )}
         </header>
@@ -547,6 +575,7 @@ ${text}` : text); focusComposer(); }}
                 shown={paneShown && paneTab === 'editor'}
                 onShow={() => showPane('editor')}
                 onContextChange={c => { setActiveFile(c?.path ?? null); setIde(c); }}
+                onCursor={setCursor}
                 onError={text => chat.setNotice({ kind: 'error', text })}
                 trackChanges={chat.projectRunning}
                 autocomplete={settings.autocomplete ?? true}
@@ -571,7 +600,22 @@ ${text}` : text); focusComposer(); }}
         </div>
       </aside>
 
-      {quickOpen && root && <QuickOpen root={root} onOpen={openFile} onClose={() => setQuickOpen(false)} />}
+      <footer className="statusbar">
+        {root && (
+          <button onClick={() => togglePanel('problems')} title="Sorunlar (Ctrl+Shift+M)">
+            <span className={counts.errors ? 'r' : ''}>⨯ {counts.errors}</span>
+            <span className={counts.warnings ? 'w' : ''}>⚠ {counts.warnings}</span>
+          </button>
+        )}
+        {debug.status !== 'idle' && (
+          <button className="run" onClick={() => showPanel('debug')}>{debug.status === 'paused' ? 'Duraklatıldı' : 'Hata ayıklanıyor'}</button>
+        )}
+        <span className="sp" />
+        {cursor && paneShown && paneTab === 'editor' && <><span>Sat {cursor.line}, Süt {cursor.col}</span><span>{cursor.lang}</span></>}
+        <button onClick={() => setQuickOpen('>')} title="Komut paleti (Ctrl+Shift+P)">Komutlar</button>
+      </footer>
+
+      {quickOpen !== null && <QuickOpen root={root} initial={quickOpen} commands={commands} onOpen={openFile} onClose={() => setQuickOpen(null)} />}
 
       <dialog ref={keysRef} className="keys" aria-labelledby="keys-title" onClick={e => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>
         <div className="dh"><b id="keys-title">Klavye kısayolları</b><button className="b ghost" onClick={() => keysRef.current?.close()}>Kapat</button></div>

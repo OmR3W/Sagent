@@ -57,7 +57,7 @@ type AtItem = { file: string } | { chat: SessionSummary } | { resource: McpResou
 const atKey = (it: AtItem) => ('chat' in it ? it.chat.id : 'resource' in it ? `${it.resource.server}:${it.resource.uri}` : it.file);
 
 interface Command { name: string; description: string; hint?: string }
-const BUILTIN: Command[] = [
+export const BUILTIN: Command[] = [
   { name: 'clear', description: 'Sohbeti temizle' },
   { name: 'compact', description: 'Konuşmayı özetle', hint: '[odak]' },
   { name: 'goal', description: 'Hedef sağlanana kadar çalış (`komut` 0 ile bitene kadar ya da model onaylayana kadar); clear kaldırır', hint: '<hedef> | clear' },
