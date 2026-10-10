@@ -1203,11 +1203,16 @@ export function applyEdit(raw: string, oldStr: string, newStr: string, all: bool
   if (count > 1 && !all) return { error: `old_string matches ${count} places. Include more surrounding lines to make it unique, or set replace_all to true.` };
   const i = text.indexOf(o);
   const next = all ? text.split(o).join(n) : text.slice(0, i) + n + text.slice(i + o.length);
+  // Modelin bağlam için tekrarladığı baş/son satırlar değişiklik sayılmaz (diff ve +/- sayısı yalnız gerçek farkı gösterir).
+  const removed = o.split('\n'), added = n.split('\n');
+  let pre = 0, suf = 0;
+  while (pre < removed.length && pre < added.length && removed[pre] === added[pre]) pre++;
+  while (suf < removed.length - pre && suf < added.length - pre && removed[removed.length - 1 - suf] === added[added.length - 1 - suf]) suf++;
   return {
     text: crlf ? next.replace(/\n/g, '\r\n') : next,
-    startLine: text.slice(0, i).split('\n').length,
-    removed: o.split('\n'),
-    added: n.split('\n'),
+    startLine: text.slice(0, i).split('\n').length + pre,
+    removed: removed.slice(pre, removed.length - suf),
+    added: added.slice(pre, added.length - suf),
     count,
   };
 }

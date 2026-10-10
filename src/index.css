@@ -220,7 +220,7 @@ button.row:focus-visible { outline: 2px solid var(--run); outline-offset: -2px; 
 .bar { display: flex; align-items: center; gap: 8px; height: 52px; padding: 0 12px 0 24px; border-bottom: 1px solid var(--line); flex: none; }
 .ttl { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
 .ttl h1 { margin: 0; min-width: 0; font-size: 15px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chips { display: flex; gap: 6px; min-width: 0; overflow: hidden; }
+.chips { display: flex; gap: 6px; min-width: 0; max-width: 45%; flex-shrink: 0; overflow: hidden; } /* önce başlık kısalır, dal adı okunur kalır */
 .ide .bar { padding-left: 16px; }
 .ide .chips { display: none; }
 /* dar ortada başlığa yer: görünüm seçici (Ctrl+O yine değiştirir) ve çipler (durumlar kenar çubuğunda) gizlenir */
@@ -424,6 +424,8 @@ kbd { font: 500 10.5px var(--code); padding: 0 4px; border: 1px solid currentCol
 .ide .chat-area { padding: 0 16px; }
 /* Özet: yalnız konuşma ve değişen dosyalar */
 .chat-area--ozet .tool-block, .chat-area--ozet .sagent-reasoning { display: none; }
+/* Yalnız araç/düşünce içeren satırlar boş kalıp aralık bırakmasın */
+.chat-area--ozet .message-row--assistant:not(:has(> .assistant-text, > .streaming-raw-text)) { display: none; }
 
 .chat-message-list { display: flex; flex-direction: column; gap: 14px; max-width: 760px; margin: 0 auto; padding: 16px 0 32px; }
 
@@ -615,7 +617,7 @@ kbd { font: 500 10.5px var(--code); padding: 0 4px; border: 1px solid currentCol
 .tool-output {
   margin: 6px 0 0 16px; padding: 8px 10px; max-height: 320px; overflow: auto;
   background: var(--side); border: 1px solid var(--border-color); border-radius: 10px;
-  font-family: var(--font-mono); font-size: 12px; white-space: pre-wrap; word-break: break-word; color: var(--text-secondary);
+  font-family: var(--font-mono); font-size: 12px; white-space: pre-wrap; word-break: break-word; color: var(--text-secondary); tab-size: 4;
 }
 
 .diff-view {
