@@ -380,6 +380,15 @@ dialog.keys::backdrop { top: 40px; background: rgba(0, 0, 0, .45); }
 .diff-removed { background: rgba(240, 80, 80, 0.13); color: var(--faint); white-space: pre; overflow: hidden; text-decoration: line-through var(--del); }
 .diff-actions { position: absolute; top: 0; right: 16px; display: flex; gap: 4px; font-family: var(--font-body); z-index: 1; }
 
+/* Merge conflict: bizim (yeşil), ortak ata (soluk), gelen (mavi); üstte çözüm düğmeleri */
+.cf-ours { background: var(--add-bg); }
+.cf-theirs { background: var(--run-bg); }
+.cf-base { background: var(--wait-bg); }
+.cf-marker { background: var(--hi); color: var(--faint); }
+.cf-zone { display: flex; align-items: center; gap: 4px; font: 12px var(--ui); color: var(--faint); }
+.cf-zone button { font: inherit; font-size: 11.5px; padding: 0 8px; border-radius: 999px; cursor: pointer; background: var(--raised); color: var(--ink); border: 1px solid var(--line2); }
+.cf-zone button:hover { background: var(--hi); }
+
 /* Ctrl+K talimat kutusu */
 .inline-edit { display: grid; grid-template-columns: minmax(0, 520px) auto; gap: 2px 6px; align-content: center; padding: 4px 0; font-family: var(--font-body); }
 .inline-edit-input {

@@ -2,6 +2,7 @@ import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { monaco } from '../monaco';
 import { baseName, relPath, samePath } from '../paths';
+import { parseConflicts, resolution, type Pick } from '../conflicts';
 import { diffLines, hunkText, minimalEdit, type LineHunk } from '../diff';
 import { disposePreviews, installLsp, isPreview } from '../lsp';
 import type { IdeContext } from '../types';
@@ -135,6 +136,8 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
   /** Gözden geçirilmemiş değişikliklerin tabanı (satırlar); fark = taban → şimdiki içerik. */
   const bases = useRef(new Map<string, string[]>());
   const zones = useRef<string[]>([]);
+  const conflictZones = useRef<string[]>([]);
+  const conflictDecos = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
   const decos = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
   const closePrompt = useRef<(() => void) | null>(null);
   const trackEnded = useRef(0);
@@ -239,6 +242,68 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
       range: h.b1 > h.b0 ? new monaco.Range(h.b0 + 1, 1, h.b1, 1) : new monaco.Range(Math.max(1, h.b0), 1, Math.max(1, h.b0), 1),
       options: { description: 'sagent-git', linesDecorationsClassName: h.a1 === h.a0 ? 'git-added' : h.b1 === h.b0 ? 'git-deleted' : 'git-modified' },
     })) : []);
+  };
+
+  /** Merge conflict blokları: renkli bölümler ve her bloğun üstünde çözüm düğmeleri. */
+  const renderConflicts = () => {
+    const ed = editor.current, m = activeRef.current ? modelOf(activeRef.current) : null;
+    if (!ed) return;
+    const cs = m ? parseConflicts(m.getLinesContent()) : [];
+    const deco = (from: number, to: number, className: string) => (to > from ? [{ range: new monaco.Range(from + 1, 1, to, 1), options: { description: 'sagent-conflict', isWholeLine: true, className } }] : []);
+    conflictDecos.current?.set(cs.flatMap(c => [
+      ...[c.start, c.mid, c.end, ...(c.base >= 0 ? [c.base] : [])].flatMap(l => deco(l, l + 1, 'cf-marker')),
+      ...deco(c.start + 1, c.base >= 0 ? c.base : c.mid, 'cf-ours'),
+      ...(c.base >= 0 ? deco(c.base + 1, c.mid, 'cf-base') : []),
+      ...deco(c.mid + 1, c.end, 'cf-theirs'),
+    ]));
+    ed.changeViewZones(acc => {
+      conflictZones.current.forEach(z => acc.removeZone(z));
+      conflictZones.current = cs.map((c, i) => {
+        const node = zoneNode('cf-zone');
+        node.append(
+          button('Mevcut', () => resolveConflict(i, 'ours'), 'Bizim taraf (<<<<<<< ile ======= arası) kalsın'),
+          button('Gelen', () => resolveConflict(i, 'theirs'), 'Gelen taraf (======= ile >>>>>>> arası) kalsın'),
+          button('İkisi', () => resolveConflict(i, 'both'), 'Önce bizim, sonra gelen'),
+          button('AI ile çöz', () => resolveConflict(i, 'ai', node), 'İki tarafı birleştirir; sonuç satır içi fark olarak gelir'),
+        );
+        return acc.addZone({ afterLineNumber: c.start, heightInLines: 1, domNode: node });
+      });
+    });
+  };
+
+  const resolveConflict = async (i: number, pick: Pick | 'ai', node?: HTMLElement) => {
+    const ed = editor.current, p = activeRef.current, m = p ? modelOf(p) : null;
+    const c = m && parseConflicts(m.getLinesContent())[i];
+    if (!ed || !p || !m || !c) return;
+    const block = m.getValueInRange(lineRange(m, c.start + 1, c.end + 1));
+    let lines: string[];
+    if (pick === 'ai') {
+      node!.textContent = 'AI çözüyor…';
+      const last = m.getLineCount();
+      const res = await window.sagentAPI.inlineEdit({
+        path: relPath(cb.current.root, p), language: m.getLanguageId(),
+        before: m.getValueInRange(new monaco.Range(Math.max(1, c.start - 59), 1, c.start + 1, 1)).slice(-6000),
+        selection: block,
+        after: c.end + 1 < last ? m.getValueInRange(lineRange(m, c.end + 2, Math.min(last, c.end + 31))).slice(0, 3000) : '',
+        instruction: 'Resolve this git merge conflict. Keep the intent of both sides and remove every conflict marker line (<<<<<<<, |||||||, =======, >>>>>>>).',
+      });
+      const fresh = modelOf(p) === m ? parseConflicts(m.getLinesContent())[i] : undefined;
+      const err = res.error ?? (typeof res.text !== 'string' ? 'Durduruldu.' : parseConflicts(res.text.split(/\r?\n/)).length || /^(<{7}|={7}|>{7})/m.test(res.text) ? 'Model çakışma işaretlerini bırakmış; elle çöz ya da yeniden dene.' : null);
+      if (err || !fresh || m.getValueInRange(lineRange(m, fresh.start + 1, fresh.end + 1)) !== block) {
+        if (err) cb.current.onError(`AI ile çözülemedi: ${err}`);
+        renderConflicts();
+        return;
+      }
+      if (!bases.current.has(p)) bases.current.set(p, linesOf(m)); // sonuç satır içi fark: Kabul / Geri al
+      lines = res.text!.split(/\r?\n/);
+    } else lines = resolution(m.getLinesContent(), c, pick);
+    // Boş sonuçta satırlar da silinsin (son satır değilse)
+    const range = lines.length || c.end + 1 >= m.getLineCount() ? lineRange(m, c.start + 1, c.end + 1) : new monaco.Range(c.start + 1, 1, c.end + 2, 1);
+    ed.pushUndoStop();
+    ed.executeEdits('sagent-conflict', [{ range, text: lines.join(m.getEOL()) }]);
+    ed.pushUndoStop();
+    renderConflicts();
+    renderDiff();
   };
 
   const renderDebug = () => {
@@ -369,6 +434,7 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
     if (activeRef.current) views.current.set(activeRef.current, ed.saveViewState());
     ed.setModel(p ? modelOf(p) : null);
     zones.current = []; // görünüm bölgeleri model değişince silinir
+    conflictZones.current = [];
     const vs = p && views.current.get(p);
     if (vs) ed.restoreViewState(vs);
     activeRef.current = p;
@@ -377,6 +443,7 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
     report();
     renderDiff();
     renderGutter();
+    renderConflicts();
     renderDebug();
     if (p) requestAnimationFrame(() => ed.focus()); // panel bu karede gizli olabilir
   };
@@ -531,6 +598,7 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
     editor.current = ed;
     decos.current = ed.createDecorationsCollection();
     gutter.current = ed.createDecorationsCollection();
+    conflictDecos.current = ed.createDecorationsCollection();
     bpDecos.current = ed.createDecorationsCollection();
     pausedDeco.current = ed.createDecorationsCollection();
     ed.addCommand(monaco.KeyCode.F9, () => toggleBreakpoint(ed.getPosition()?.lineNumber ?? 1));
@@ -552,7 +620,7 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
         h.at = now;
         if (bases.current.has(p)) { clearTimeout(redraw); redraw = setTimeout(renderDiff, 150); }
         clearTimeout(regutter);
-        regutter = setTimeout(renderGutter, 250);
+        regutter = setTimeout(() => { renderGutter(); renderConflicts(); }, 250);
         // Satır eklenip silinince kesme noktaları dekorasyonla birlikte kayar
         const lines = [...new Set(bpDecos.current!.getRanges().map(r => r.startLineNumber))].sort((a, b) => a - b);
         if (lines.join() !== (cb.current.breakpoints[p] ?? []).join()) cb.current.onBreakpoints(p, lines);

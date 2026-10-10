@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { addWorktree, git, mergeWorktree, removeWorktree, reviewDiff, worktreeStat, type ReviewDiff } from './git.ts'
 import { countLines, hunkPatch, lineNumbers, parseDiff } from '../src/hunks.ts'
+import { parseConflicts, resolution } from '../src/conflicts.ts'
 
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'sagent-wt-'))
 const g = async (args: string[], cwd = repo) => { const r = await git(cwd, args); assert.ok(r.ok, `git ${args.join(' ')}: ${r.err}`); return r.out }
@@ -94,6 +95,27 @@ assert.ok('error' in await addWorktree(os.tmpdir(), 'x'), 'git olmayan klasör')
   assert.equal(fs.readFileSync(path.join(repo, 'h.txt'), 'utf8'), [...lines.slice(0, 1), 'İKİ', ...lines.slice(2)].join('\r\n') + '\r\n', 'diskte ikinci parça geri alındı')
   assert.equal(await g(['diff', '--', 'h.txt']), '', 'hazırlanmamış değişiklik kalmadı')
 }
+
+// Merge conflict: git'in gerçek çıktısı (varsayılan ve diff3) ayrıştırılır, üç seçenek doğru satırları verir.
+for (const style of ['merge', 'diff3']) {
+  await g(['checkout', '-qb', `k-${style}`])
+  fs.writeFileSync(path.join(repo, 'k.txt'), 'üst\nortak\nalt\n')
+  await g(['add', '.']); await g(['commit', '-qm', 'k'])
+  await g(['checkout', '-qb', `k2-${style}`])
+  fs.writeFileSync(path.join(repo, 'k.txt'), 'üst\ngelen\nalt\n'); await g(['commit', '-qam', 'gelen'])
+  await g(['checkout', '-q', `k-${style}`])
+  fs.writeFileSync(path.join(repo, 'k.txt'), 'üst\nbizim 1\nbizim 2\nalt\n'); await g(['commit', '-qam', 'bizim'])
+  assert.equal((await git(repo, ['-c', `merge.conflictStyle=${style}`, 'merge', '-q', `k2-${style}`])).ok, false, 'çakışma beklenir')
+  const lines = fs.readFileSync(path.join(repo, 'k.txt'), 'utf8').split('\n')
+  const cs = parseConflicts(lines)
+  assert.equal(cs.length, 1, style)
+  assert.equal(cs[0].base >= 0, style === 'diff3')
+  assert.deepEqual(resolution(lines, cs[0], 'ours'), ['bizim 1', 'bizim 2'], style)
+  assert.deepEqual(resolution(lines, cs[0], 'theirs'), ['gelen'], style)
+  assert.deepEqual(resolution(lines, cs[0], 'both'), ['bizim 1', 'bizim 2', 'gelen'], style)
+  await g(['merge', '--abort'])
+}
+assert.deepEqual(parseConflicts(['a', '=======', '>>>>>>> x', '<<<<<<< y', 'b']), [], 'yarım bloklar çakışma sayılmaz')
 
 fs.rmSync(repo, { recursive: true, force: true })
 console.log('git.check: tamam')
