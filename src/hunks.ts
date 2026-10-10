@@ -48,3 +48,10 @@ export const countLines = (hs: Hunk[]) => hs.reduce((a, h) => {
   for (const l of h.lines) if (l[0] === '+') a.add++; else if (l[0] === '-') a.del++;
   return a;
 }, { add: 0, del: 0 });
+
+/** `git blame --porcelain -L n,n` çıktısından satır özeti; commit edilmemiş satırda null. */
+export function blameLine(out: string): { author: string; time: number; summary: string } | null {
+  if (!out || /^0{40} /.test(out)) return null;
+  const f = (k: string) => out.match(new RegExp(`^${k} (.*)$`, 'm'))?.[1].trim() ?? '';
+  return { author: f('author'), time: Number(f('author-time')) * 1000, summary: f('summary') };
+}

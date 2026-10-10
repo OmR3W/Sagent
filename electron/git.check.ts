@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { addWorktree, git, mergeWorktree, removeWorktree, reviewDiff, worktreeStat, type ReviewDiff } from './git.ts'
-import { countLines, hunkPatch, lineNumbers, parseDiff } from '../src/hunks.ts'
+import { blameLine, countLines, hunkPatch, lineNumbers, parseDiff } from '../src/hunks.ts'
 import { parseConflicts, resolution } from '../src/conflicts.ts'
 
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'sagent-wt-'))
@@ -116,6 +116,15 @@ for (const style of ['merge', 'diff3']) {
   await g(['merge', '--abort'])
 }
 assert.deepEqual(parseConflicts(['a', '=======', '>>>>>>> x', '<<<<<<< y', 'b']), [], 'yarım bloklar çakışma sayılmaz')
+
+// Satır blame: commit'li satır yazar/özet verir; kaydedilmemiş metinde (--contents -) değişen satır commit edilmemiş.
+{
+  const blame = (line: number, text: string) => git(repo, ['blame', '--porcelain', '-L', `${line},${line}`, '--contents', '-', '--', 'k.txt'], text).then(r => blameLine(r.out))
+  const b = await blame(2, 'üst\nbizim 1\nbizim 2\nalt\n')
+  assert.ok(b && b.author === 't' && b.summary === 'bizim' && Math.abs(b.time - Date.now()) < 600_000, JSON.stringify(b))
+  assert.equal(await blame(2, 'üst\ndeğişti\nbizim 2\nalt\n'), null)
+  assert.equal((await blame(3, 'üst\ndeğişti\nbizim 2\nalt\n'))?.summary, 'bizim', 'değişmeyen satır yine commit\'e bağlı')
+}
 
 fs.rmSync(repo, { recursive: true, force: true })
 console.log('git.check: tamam')

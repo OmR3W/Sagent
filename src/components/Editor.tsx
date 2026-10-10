@@ -4,6 +4,7 @@ import { monaco } from '../monaco';
 import { baseName, relPath, samePath } from '../paths';
 import { parseConflicts, resolution, type Pick } from '../conflicts';
 import { diffLines, hunkText, minimalEdit, type LineHunk } from '../diff';
+import { blameLine } from '../hunks';
 import { disposePreviews, installLsp, isPreview } from '../lsp';
 import type { IdeContext } from '../types';
 import { Markdown } from './MessageBubble';
@@ -614,7 +615,23 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
     });
     ed.addAction({ id: 'sagent.mdPreview', label: 'Sagent: Markdown önizleme', keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyV], run: () => setMdPreview(v => !v) });
     ed.addAction({ id: 'sagent.inlineEdit', label: 'Sagent: Satır içi düzenle', keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK], run: inlineEdit });
-    let redraw: ReturnType<typeof setTimeout> | undefined, regutter: ReturnType<typeof setTimeout> | undefined;
+    let redraw: ReturnType<typeof setTimeout> | undefined, regutter: ReturnType<typeof setTimeout> | undefined, reblame: ReturnType<typeof setTimeout> | undefined;
+    // Satır blame: imleç satırının sonunda soluk yazar · zaman · commit özeti (kaydedilmemiş metinle: --contents -).
+    const blame = ed.createDecorationsCollection();
+    let blameKey = '';
+    const showBlame = async () => {
+      const p = activeRef.current, m = ed.getModel(), line = ed.getPosition()?.lineNumber, r = cb.current.root;
+      if (!p || !m || !line || !r) return;
+      const key = `${p}:${line}:${m.getVersionId()}`;
+      blameKey = key;
+      const res = await window.sagentAPI.git(r, ['blame', '--porcelain', '-L', `${line},${line}`, '--contents', '-', '--', relPath(r, p)], m.getValue());
+      if (blameKey !== key || !res.ok) return;
+      const b = blameLine(res.out);
+      const days = b && Math.floor((Date.now() - b.time) / 86_400_000);
+      const text = !b ? 'Commit edilmemiş' : `${b.author}, ${days! < 1 ? 'bugün' : days! < 30 ? `${days} gün önce` : new Date(b.time).toLocaleDateString()} · ${b.summary}`;
+      const end = m.getLineMaxColumn(line);
+      blame.set([{ range: new monaco.Range(line, end, line, end), options: { showIfCollapsed: true, after: { content: `    ${text}`, inlineClassName: 'blame-ghost' } } }]);
+    };
     const subs = [
       ed.onDidChangeModelContent(() => {
         const p = activeRef.current;
@@ -640,6 +657,7 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
         if (t) patchTab(t.path, { dirty: isDirty(t.path) });
       })),
       ed.onDidChangeCursorSelection(report),
+      ed.onDidChangeCursorPosition(() => { blame.clear(); blameKey = ''; clearTimeout(reblame); reblame = setTimeout(showBlame, 400); }),
       ed.onDidFocusEditorText(() => setGroup(1)),
       // Tab önerisi: satır sonunda (ya da sadece kapanış karakterlerinden önce) yazmaya ara verince istenir.
       // Öneri yoksa ve dosyada yakın zamanda düzenleme yapıldıysa sonraki düzenleme tahmini (Monaco satır içi düzenleme görünümü).
@@ -691,6 +709,7 @@ export const Editor: React.FC<Props> = ({ ref, root, tabsHost, shown, onShow, on
     return () => {
       clearTimeout(redraw);
       clearTimeout(regutter);
+      clearTimeout(reblame);
       subs.forEach(s => s.dispose());
       ed.dispose();
       monaco.editor.getModels().forEach(m => m.dispose());

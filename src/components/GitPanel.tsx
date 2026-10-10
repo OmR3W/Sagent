@@ -16,7 +16,7 @@ const LABEL: Record<string, string> = {
   M: 'değiştirildi', A: 'eklendi', D: 'silindi', R: 'taşındı', C: 'kopyalandı', T: 'türü değişti', U: 'izlenmiyor', '!': 'çakışma',
 };
 const BUSY: Record<string, string> = {
-  commit: 'Commit ediliyor…', push: 'Gönderiliyor…', pull: 'Çekiliyor…', ai: 'Mesaj yazılıyor…', switch: 'Dal değiştiriliyor…', branch: 'Dal oluşturuluyor…',
+  commit: 'Commit ediliyor…', stash: 'Saklanıyor…', push: 'Gönderiliyor…', pull: 'Çekiliyor…', ai: 'Mesaj yazılıyor…', switch: 'Dal değiştiriliyor…', branch: 'Dal oluşturuluyor…',
 };
 const NEW = ' yeni'; // dal adı boşlukla başlayamaz
 /** Yol belirteci depo köküne göre (proje alt klasör olsa da). */
@@ -30,6 +30,7 @@ export const GitPanel: React.FC<Props> = ({ root, git, onOpen, onDiff }) => {
   const [branches, setBranches] = useState<string[]>([]);
   const [remote, setRemote] = useState(false);
   const [newBranch, setNewBranch] = useState<string | null>(null);
+  const [stashes, setStashes] = useState<{ ref: string; msg: string }[]>([]);
   const branch = status?.branch;
 
   useEffect(() => {
@@ -37,6 +38,11 @@ export const GitPanel: React.FC<Props> = ({ root, git, onOpen, onDiff }) => {
     window.sagentAPI.git(root, ['branch', '--format=%(refname:short)']).then((r: { out: string }) => setBranches(r.out.split('\n').filter(Boolean)));
     window.sagentAPI.git(root, ['remote']).then((r: { out: string }) => setRemote(!!r.out.trim()));
   }, [root, branch]);
+  useEffect(() => {
+    if (!status) return;
+    window.sagentAPI.git(root, ['stash', 'list', '--format=%gd%x09%s']).then((r: { out: string }) =>
+      setStashes(r.out.split('\n').filter(Boolean).map(l => { const [ref, ...m] = l.split('\t'); return { ref, msg: m.join('\t') }; })));
+  }, [root, status]);
 
   const act = async (label: string, args: string[]) => {
     setBusy(label);
@@ -178,6 +184,8 @@ export const GitPanel: React.FC<Props> = ({ root, git, onOpen, onDiff }) => {
         <div className="git-commit-row">
           <button className="git-commit-btn" disabled={!message.trim() || !!busy} onClick={commit}>✓ Commit</button>
           <button className="git-icon-btn" disabled={!!busy || !status.files.length} title="Mesajı model yazsın (değişikliklere bakarak)" onClick={writeMessage}>✨</button>
+          <button className="git-icon-btn" disabled={!!busy || !status.files.length || status.unborn} title="Değişiklikleri sakla (stash, izlenmeyenler dahil); mesaj kutusu doluysa ad olur"
+            onClick={async () => { if (await act('stash', ['stash', 'push', '-u', ...(message.trim() ? ['-m', message.trim()] : [])])) setMessage(''); }}>⇣</button>
         </div>
         {busy && BUSY[busy] && <div className="git-busy">{BUSY[busy]}</div>}
         {error && <div className="git-error" onClick={() => setError('')} title="Kapat">{error}</div>}
@@ -189,6 +197,21 @@ export const GitPanel: React.FC<Props> = ({ root, git, onOpen, onDiff }) => {
         {group('Değişiklikler', changes, false,
           <button title="Tümünü hazırla" onClick={() => act('stage', ['add', '-A'])}>+</button>)}
         {!status.files.length && <div className="git-clean">Değişiklik yok.</div>}
+        {stashes.length > 0 && (
+          <div className="git-group">
+            <div className="git-group-head"><span>Saklananlar</span><span className="git-count">{stashes.length}</span></div>
+            {stashes.map(s => (
+              <div key={s.ref} className="git-file" title={`${s.ref} · ${s.msg}`}>
+                <span className="git-file-name">{s.msg}</span>
+                <span className="git-file-actions">
+                  <button title="Uygula ve listeden çıkar (pop)" onClick={() => act('stash', ['stash', 'pop', '--index', s.ref])}>↥</button>
+                  <button title="Uygula, listede kalsın (apply)" onClick={() => act('stash', ['stash', 'apply', '--index', s.ref])}>⧉</button>
+                  <button title="Sil (drop)" onClick={() => window.confirm(`"${s.msg}" silinsin mi? Geri alınamaz.`) && act('stash', ['stash', 'drop', s.ref])}>×</button>
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );
