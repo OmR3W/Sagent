@@ -10,7 +10,8 @@
     "build": "tsc -b && vite build",
     "build:exe": "tsc -b && vite build && electron-builder --win portable",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "bench": "node bench/run.mjs"
   },
   "build": {
     "appId": "com.sagent.ai",

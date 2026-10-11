@@ -30,3 +30,4 @@ dist-electron/
 # Sagent
 .sagent_checkpoints/
 sagent_debug.log
+bench/results/*.json

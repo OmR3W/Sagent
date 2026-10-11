@@ -277,6 +277,12 @@ function describeError(e: unknown): string {
   if (/does not support tools|tools? (is|are) not supported|tool.{0,20}not supported/i.test(msg)) {
     return 'Bu model araç çağırmayı (tool calling) desteklemiyor. Ajan için araç destekli bir model seç (ör. Qwen 2.5/3 Coder, Llama 3.1+, Mistral, GPT-OSS).'
   }
+  // Ollama / llama.cpp: istem (sistem istemi + araçlar dahil) context'e sığmıyor; Ollama'nın varsayılanı 4096
+  const over = /(\d+) tokens\) exceeds the available context size \((\d+) tokens/.exec(msg)
+  if (over) {
+    return `İstem modelin context'ine sığmıyor (${over[1]} token, context ${over[2]}). ${settings.apiProvider === 'llamacpp'
+      ? 'llama-server\'ı daha büyük -c ile başlat' : 'Ayarlar → Donanım\'dan context uzunluğunu büyüt'} (ajan için en az 16K önerilir).`
+  }
   if (/HTTP 40[13]/.test(msg)) return `API anahtarı geçersiz ya da yetkisiz: ${msg}`
   return msg
 }
@@ -371,7 +377,7 @@ function createWindow() {
   mainWindow.on('closed', () => { mainWindow = null })
 }
 
-/** sagent -p "istem" [--permission-mode <mod>] [--cwd <klasör>]: pencere açılmaz, yanıt stdout'a, araçlar ve hatalar
+/** sagent -p "istem" [--permission-mode <mod>] [--cwd <klasör>] [--model <ad>]: pencere açılmaz, yanıt stdout'a, araçlar ve hatalar
  *  stderr'e akar; onay gereken adım reddedilir. Borulanan girdi istemle birleşir (cat x | sagent -p "özetle"). Çıkış kodu: 0 tamam, 1 hata, 2 kullanım. */
 async function runHeadless(argv: string[]): Promise<number> {
   const flag = (...names: string[]) => {
@@ -383,11 +389,13 @@ async function runHeadless(argv: string[]): Promise<number> {
   let mode = (flag('--permission-mode') ?? settings.permissionMode ?? 'default') as PermissionMode
   if (!modes.includes(mode)) { err(`Geçersiz izin modu: ${mode} (${modes.join(', ')})`); return 2 }
   const root = path.resolve(flag('--cwd') || process.cwd())
+  const model = flag('--model')
+  if (model) settings.apiModel = model // yalnız bu çalıştırma; ayarlar diske yazılmaz
   // borulanan girdi: bin/sagent.mjs geçici dosyaya yazar (Windows'ta Electron stdin okuyamıyor); istemle birleşir
   const stdinFile = flag('--stdin-file')
   const piped = stdinFile ? (await fs.readFile(stdinFile, 'utf8')).trim() : ''
   const prompt = [flag('-p', '--print')?.trim(), piped].filter(Boolean).join('\n\n')
-  if (!prompt) { err('Kullanım: sagent -p "istem" [--permission-mode default|acceptEdits|auto|plan|bypass] [--cwd klasör]'); return 2 }
+  if (!prompt) { err('Kullanım: sagent -p "istem" [--permission-mode default|acceptEdits|auto|plan|bypass] [--cwd klasör] [--model ad]'); return 2 }
 
   const chatId = crypto.randomUUID()
   const shown = new Set<string>()
