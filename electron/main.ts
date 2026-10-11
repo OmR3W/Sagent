@@ -392,11 +392,12 @@ async function runHeadless(argv: string[]): Promise<number> {
   const model = flag('--model')
   const dirs = argv.flatMap((a, i) => (a === '--add-dir' && argv[i + 1] ? [path.resolve(root, argv[i + 1])] : []))
   if (model) settings.apiModel = model // yalnız bu çalıştırma; ayarlar diske yazılmaz
+  if (argv.includes('--sandbox')) settings.sandbox = true
   // borulanan girdi: bin/sagent.mjs geçici dosyaya yazar (Windows'ta Electron stdin okuyamıyor); istemle birleşir
   const stdinFile = flag('--stdin-file')
   const piped = stdinFile ? (await fs.readFile(stdinFile, 'utf8')).trim() : ''
   const prompt = [flag('-p', '--print')?.trim(), piped].filter(Boolean).join('\n\n')
-  if (!prompt) { err('Kullanım: sagent -p "istem" [--permission-mode default|acceptEdits|auto|plan|bypass] [--cwd klasör] [--add-dir klasör]… [--model ad]'); return 2 }
+  if (!prompt) { err('Kullanım: sagent -p "istem" [--permission-mode default|acceptEdits|auto|plan|bypass] [--cwd klasör] [--add-dir klasör]… [--model ad] [--sandbox]'); return 2 }
 
   const chatId = crypto.randomUUID()
   const shown = new Set<string>()
@@ -928,6 +929,9 @@ ipcMain.handle('acp-authenticate', async (_e, id: string, methodId: string) => {
 
 /** dirs: ek çalışma klasörleri (verilmezse ayarlardaki çok köklü çalışma alanı). */
 /** Projenin çalışma alanına eklenmiş klasörler (Dosyalar sekmesi → +). */
+/** Ajan komutlarının kum havuzu (yalnız Windows). Git Bash orada çalışmadığı için kabuk PowerShell olur. */
+const sandboxOn = () => !!settings.sandbox && process.platform === 'win32'
+const agentShell = () => sandboxOn() ? 'powershell' : resolveShell(settings.shell)
 const workspaceDirs = (project: string) => Object.entries(settings.workspaceFolders ?? {}).find(([k]) => path.relative(k, project) === '')?.[1] ?? []
 
 type RunArgs = { chatId: string; root: string; project?: string; messages: Message[]; userMessage: Message; goal?: Goal; dirs?: string[] }
@@ -959,6 +963,7 @@ async function agentRun({ chatId, root, project = root, messages, userMessage, g
   const chat = await getChat(chatId, root)
   // ponytail: sistem istemindeki klasör satırı sohbet başında kurulur; sonradan eklenen klasörü izinler hemen, istem yeni sohbette görür
   chat.dirs = (dirs ?? workspaceDirs(project)).filter(d => fsSync.existsSync(d) && path.relative(d, root) !== '')
+  chat.sandbox = sandboxOn()
   wakers.set(chatId, message => emit({ type: 'wake', root, project, message }))
   try {
     if (settings.chatAgent) { // dış ajan (ACP): model ve hook'lar ajanın kendisinde; Sagent'ın MCP sunucuları ajana verilir
@@ -976,7 +981,7 @@ async function agentRun({ chatId, root, project = root, messages, userMessage, g
         getMode,
         setMode: changeMode,
         drain: () => queue.splice(0),
-        shell: resolveShell(settings.shell),
+        shell: agentShell(),
         mcpServers: await activeMcpConfigs(project || null, mcpFile(), mcpApproved),
       })
       return { messages: result, queued: queue }
@@ -1002,7 +1007,7 @@ async function agentRun({ chatId, root, project = root, messages, userMessage, g
     }
     const result = await runAgent({
       chat, llm, ctx,
-      shell: resolveShell(settings.shell),
+      shell: agentShell(),
       maxTurns: settings.maxAgentTurns || 50,
       timeoutSec: settings.commandTimeoutSec || 120,
       transcript: messages,
@@ -1120,7 +1125,7 @@ ipcMain.handle('agent-btw', async (e, { chatId, root, project = root, messages, 
     const { llm, ctx } = await resolveLlm(() => {})
     const text = await sideQuestion({
       chat: await getChat(chatId, root), llm, ctx,
-      shell: resolveShell(settings.shell),
+      shell: agentShell(),
       timeoutSec: settings.commandTimeoutSec || 120,
       lsp: settings.lsp !== false,
       browser: settings.vision ? 'vision' : 'text',
@@ -1148,7 +1153,7 @@ ipcMain.handle('agent-context', async (_e, { chatId, root, project = root, messa
     const ctx = usage?.contextTokens || settings.contextLength || (settings.apiProvider === 'anthropic' ? 200_000 : 32_768)
     const text = await contextReport({
       chat: await getChat(chatId, root),
-      shell: resolveShell(settings.shell),
+      shell: agentShell(),
       timeoutSec: settings.commandTimeoutSec || 120,
       lsp: settings.lsp !== false,
       browser: settings.vision ? 'vision' : 'text',

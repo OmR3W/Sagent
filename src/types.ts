@@ -38,6 +38,8 @@ export interface SagentSettings {
   permissionMode?: PermissionMode;
   /** Ajanın komut kabuğu. 'auto' = Git Bash varsa o, yoksa PowerShell. */
   shell?: 'auto' | 'bash' | 'powershell';
+  /** Ajan komutları kum havuzunda (Windows): yalnız çalışma alanı klasörlerine yazabilir; kabuk PowerShell olur. */
+  sandbox?: boolean;
   /** Onaylanan proje MCP sunucuları: "ad:yapılandırma-hash". */
   mcpApproved?: string[];
   /** Onaylanan proje hook yapılandırmaları (içerik hash'i). */
@@ -158,6 +160,7 @@ export const DEFAULT_SETTINGS: SagentSettings = {
   commandTimeoutSec: 120,
   permissionMode: 'default',
   shell: 'auto',
+  sandbox: false,
   mcpApproved: [],
   hooksApproved: [],
   autocomplete: true,

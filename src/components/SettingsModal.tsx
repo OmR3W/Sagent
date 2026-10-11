@@ -439,6 +439,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
                     <option value="powershell">PowerShell</option>
                   </select>
                 </div>
+                {navigator.userAgent.includes('Windows') && <div className="settings-checkbox-group">
+                  <label>
+                    <input type="checkbox" checked={settings.sandbox ?? false} onChange={(e) => onUpdate('sandbox', e.target.checked)} />
+                    Ajan komutlarını kum havuzunda çalıştır
+                  </label>
+                  <span className="settings-hint">
+                    Komutlar yalnız proje ve çalışma alanı klasörlerine yazabilir; okuma serbest. Ağ kapatılmaz, curl.exe ve Invoke-WebRequest ile HTTPS çalışmaz;
+                    Git Bash çalışmadığı için ajanın kabuğu PowerShell olur. İlk komutta proje klasörüne kalıcı bir yazma izni eklenir (büyük projede birkaç saniye sürebilir).
+                  </span>
+                </div>}
               </div>
             </>}
             {tab === 'look' && <>

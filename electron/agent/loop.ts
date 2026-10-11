@@ -59,7 +59,7 @@ const SUBAGENT_PROMPT = `# You are a subagent
 The main agent gave you the task in the user message. Work on it autonomously with your tools; you cannot ask the user anything, so if something blocks you, say so in your report. When you are done, reply with a concise final report: what you found or changed, with file paths (path:line) and the key facts. The report is the only thing the main agent sees.`;
 
 /** Ortam + proje talimatları. Sohbet başına bir kez hesaplanır ki prompt öneki sabit kalsın. */
-async function environment(root: string, shell: Shell, memoryDir?: string, rules?: InstructionRule[], dirs?: string[]): Promise<string> {
+async function environment(root: string, shell: Shell, memoryDir?: string, rules?: InstructionRule[], dirs?: string[], sandbox?: boolean): Promise<string> {
   const git = async (...args: string[]) => {
     try { return (await execFileAsync('git', args, { cwd: root, timeout: 5000, windowsHide: true })).stdout.trim(); } catch { return ''; }
   };
@@ -69,7 +69,7 @@ async function environment(root: string, shell: Shell, memoryDir?: string, rules
   let env = `# Environment
 Project root: ${root}${dirs?.length ? `\nAdditional working directories (part of the workspace; read and edit them like the project): ${dirs.join(', ')}` : ''}
 Platform: ${process.platform}
-Shell for the bash tool: ${shellLabel(shell)}
+Shell for the bash tool: ${shellLabel(shell)}${sandbox ? '\nSandbox: commands can write only inside the workspace folders and %TEMP%; writing elsewhere fails with "Access denied". The network is not blocked, but HTTPS via curl.exe/Invoke-WebRequest fails; use web_fetch.' : ''}
 Date: ${new Date().toLocaleDateString('sv')}`;
   if (status) env += `\nGit status:\n${lines.slice(0, 20).join('\n')}${lines.length > 20 ? `\n… (${lines.length - 20} more)` : ''}`;
   if (log) env += `\nRecent commits:\n${log}`;
@@ -423,7 +423,7 @@ export type SideOptions = Omit<Setup, 'env' | 'agent'> & { llm: LlmConfig; trans
 // ponytail: bağlam sığdırma yok; konuşma sınırdaysa sunucu reddedebilir (önce /compact).
 export async function sideQuestion(o: SideOptions): Promise<string> {
   // Bu oturumda henüz çalışmamış sohbet: SessionStart hook'u ajanın ilk turuna kalır, burada yalnız ortam bilgisi.
-  const env = o.chat.env ?? await environment(o.chat.root, o.shell, undefined, undefined, o.chat.dirs);
+  const env = o.chat.env ?? await environment(o.chat.root, o.shell, undefined, undefined, o.chat.dirs, o.chat.sandbox);
   const { system, tools } = turnSetup({ ...o, env });
   const view = modelView(o.transcript);
   // Ajan araç çalıştırırken sorulduysa son çağrıların sonucu henüz yok; sağlayıcılar sonuçsuz çağrıyı reddeder.
@@ -449,7 +449,7 @@ export async function contextReport(o: Omit<SideOptions, 'llm' | 'question' | 's
   const chat = o.chat;
   // Henüz çalışmamış sohbet: SessionStart hook'u ve repo haritası ilk turda eklenir, burada yok.
   const skills = chat.skills ?? await loadSkills(chat.root);
-  const env = chat.env ?? [await environment(chat.root, o.shell, o.memoryDir, undefined, chat.dirs), skillList(skills), mcpInstructions()].filter(Boolean).join('\n\n');
+  const env = chat.env ?? [await environment(chat.root, o.shell, o.memoryDir, undefined, chat.dirs, chat.sandbox), skillList(skills), mcpInstructions()].filter(Boolean).join('\n\n');
   const view = { ...chat, skills, agents: chat.agents ?? await loadAgents(chat.root) };
   const { system, tools } = turnSetup({ ...o, chat: view, env });
   const deferred = view.mcpDeferred ? view.mcpDeferred.length - tools.filter(t => t.name.startsWith('mcp__')).length : 0;
@@ -572,7 +572,7 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
       emit({ type: 'status', text: 'Repo haritası hazırlanıyor…' });
       map = await repoMap(chat.root, Math.min(o.repoMapTokens, o.ctx * 0.05) * 3.5).catch(() => '');
     }
-    chat.env = [await environment(chat.root, o.shell, o.memoryDir, chat.rules, chat.dirs), map, skillList(chat.skills), mcpInstructions(), startContext].filter(Boolean).join('\n\n');
+    chat.env = [await environment(chat.root, o.shell, o.memoryDir, chat.rules, chat.dirs, chat.sandbox), map, skillList(chat.skills), mcpInstructions(), startContext].filter(Boolean).join('\n\n');
   }
   publish();
 

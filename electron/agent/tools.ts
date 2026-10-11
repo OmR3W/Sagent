@@ -3,7 +3,8 @@
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
-import { spawn, spawnSync, execFileSync, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { spawn, spawnSync, execFileSync, type ChildProcess } from 'node:child_process';
+import { sandboxed } from '../sandbox.ts';
 import ignoreLib from 'ignore';
 import type { PermissionDecision, PermissionMode, PermissionRequest, Todo, ToolCall, ToolMeta, UserQuestion } from '../../src/types.ts';
 import type { ToolDef } from './llm.ts';
@@ -20,6 +21,8 @@ export interface ChatState {
   root: string;
   /** Ek çalışma klasörleri (çok köklü çalışma alanı, --add-dir): izinlerde kök gibi proje içi sayılır. */
   dirs?: string[];
+  /** Ajan komutları kum havuzunda (Windows, ayar): yalnız çalışma alanına yazabilir. */
+  sandbox?: boolean;
   /** bash aracının kalıcı çalışma dizini (sadece baştaki `cd` değiştirir). */
   cwd: string;
   /** Okunan dosyalar → okunduğu andaki mtime. Düzenlemeden önce okunmuş ve o arada değişmemiş olmalı. */
@@ -124,6 +127,8 @@ export const isInside = (root: string, abs: string) => {
   return !r.startsWith('..') && !path.isAbsolute(r);
 };
 /** Kökte ya da ek çalışma klasörlerinden birinde mi? */
+/** Kum havuzu açıksa komutların yazabileceği klasörler. */
+export const sandboxDirs = (chat: ChatState) => chat.sandbox ? [chat.root, ...chat.dirs ?? []] : undefined;
 export const inWorkspace = (chat: ChatState, abs: string) => [chat.root, ...chat.dirs ?? []].some(r => isInside(r, abs));
 const relOf = (ctx: ToolContext, abs: string) => (isInside(ctx.chat.root, abs) ? toPosix(path.relative(ctx.chat.root, abs)) || '.' : abs);
 
@@ -315,14 +320,15 @@ export function resolveShell(setting?: string): Shell {
 export const shellLabel = (s: Shell) =>
   s === 'powershell' ? 'Windows PowerShell 5.1 (PowerShell syntax; `&&` works)' : process.platform === 'win32' ? 'Git Bash (POSIX syntax, forward slashes)' : 'bash';
 
-export function spawnShell(command: string, cwd: string, shell: Shell, stdin: 'ignore' | 'pipe', extraEnv: Record<string, string> = {}): ChildProcess {
-  const env = { ...process.env, CI: 'true', GIT_TERMINAL_PROMPT: '0', PAGER: 'cat', GIT_PAGER: 'cat', NO_COLOR: '1', ...extraEnv };
-  const opts: SpawnOptions = { cwd, env, stdio: [stdin, 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' };
-  if (shell === 'powershell') {
-    const script = `[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; ${andToPowerShell(command)}`;
-    return spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], opts);
-  }
-  return spawn(findGitBash() ?? 'bash', ['-c', command], opts);
+/** sandbox: verilirse komut kum havuzunda, yalnız bu klasörlere yazabilir (Windows). */
+export function spawnShell(command: string, cwd: string, shell: Shell, stdin: 'ignore' | 'pipe', extraEnv: Record<string, string> = {}, sandbox?: string[]): ChildProcess {
+  const env: NodeJS.ProcessEnv = { ...process.env, CI: 'true', GIT_TERMINAL_PROMPT: '0', PAGER: 'cat', GIT_PAGER: 'cat', NO_COLOR: '1', ...extraEnv };
+  const script = () => `[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; ${andToPowerShell(command)}`;
+  let run = shell === 'powershell'
+    ? { file: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script(), 'utf16le').toString('base64')], env }
+    : { file: findGitBash() ?? 'bash', args: ['-c', command], env };
+  if (sandbox) run = sandboxed(run.file, run.args, env, sandbox);
+  return spawn(run.file, run.args, { cwd, env: run.env, stdio: [stdin, 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
 }
 
 let quitting = false;
@@ -352,11 +358,13 @@ function applyCd(command: string, cwd: string): { cwd: string; rest: string } | 
 export interface CommandResult { output: string; code: number | null; timedOut: boolean; aborted: boolean; cwd: string }
 
 /** Komutu çalıştırıp bitmesini bekler. Hem ajan hem kullanıcının terminal paneli kullanır. */
-export async function runCommand(command: string, cwd: string, shell: Shell, timeoutSec: number, signal?: AbortSignal, onOutput?: (text: string) => void): Promise<CommandResult> {
+export async function runCommand(command: string, cwd: string, shell: Shell, timeoutSec: number, signal?: AbortSignal, onOutput?: (text: string) => void, sandbox?: string[]): Promise<CommandResult> {
   const prep = applyCd(command, cwd);
   if ('error' in prep) return { output: prep.error, code: 1, timedOut: false, aborted: false, cwd };
   if (!prep.rest) return { output: '', code: 0, timedOut: false, aborted: false, cwd: prep.cwd };
-  const proc = spawnShell(prep.rest, prep.cwd, shell, 'ignore');
+  let proc: ChildProcess;
+  try { proc = spawnShell(prep.rest, prep.cwd, shell, 'ignore', {}, sandbox); }
+  catch (e) { return { output: String((e as Error).message), code: 1, timedOut: false, aborted: false, cwd: prep.cwd }; }
   let out = '', timedOut = false, aborted = false;
   const onData = (d: string) => { out += d; if (out.length > 4_000_000) out = clipMiddle(out, 1_000_000); onOutput?.(stripAnsi(d)); };
   proc.stdout!.setEncoding('utf8').on('data', onData);
@@ -853,7 +861,8 @@ const TOOLS: Record<string, Tool> = {
         ctx.chat.cwd = prep.cwd;
         if (!prep.rest) return { content: `Working directory is now ${prep.cwd}` };
         const id = `bash_${++bgSeq}`;
-        const proc = spawnShell(prep.rest, prep.cwd, ctx.shell, 'pipe');
+        let proc: ChildProcess;
+        try { proc = spawnShell(prep.rest, prep.cwd, ctx.shell, 'pipe', {}, sandboxDirs(ctx.chat)); } catch (e) { return err((e as Error).message); }
         const b: Bg = { proc, out: '', dropped: 0, read: 0, code: null, command: prep.rest, chat: ctx.chat };
         const onData = (s: string) => {
           b.out += s;
@@ -876,7 +885,7 @@ const TOOLS: Record<string, Tool> = {
       }
 
       const timeout = Math.min(600, Math.max(1, Number(a.timeout) || ctx.timeoutSec));
-      const r = await runCommand(command, ctx.chat.cwd, ctx.shell, timeout, ctx.signal, ctx.onOutput);
+      const r = await runCommand(command, ctx.chat.cwd, ctx.shell, timeout, ctx.signal, ctx.onOutput, sandboxDirs(ctx.chat));
       ctx.chat.cwd = r.cwd;
       let content = clipMiddle(r.output.trimEnd(), ctx.resultCap) || '(no output)';
       if (r.timedOut) content += `\n[Timed out after ${timeout}s; the process was killed. Use run_in_background for long-running commands.]`;
@@ -1241,7 +1250,7 @@ export async function skillText(s: Skill, args: string, ctx: ToolContext): Promi
   const outputs: string[] = [];
   for (const [, , cmd] of text.matchAll(SKILL_CMD)) {
     const d = await ctx.permit({ kind: 'bash', key: bashKey(cmd) ?? undefined, request: { tool: 'bash', title: `/${s.name} skill komutu`, command: cmd } });
-    outputs.push(d.allow ? clipMiddle((await runCommand(cmd, ctx.chat.cwd, ctx.shell, ctx.timeoutSec, ctx.signal)).output.trim(), 8000) : '[the user denied this command]');
+    outputs.push(d.allow ? clipMiddle((await runCommand(cmd, ctx.chat.cwd, ctx.shell, ctx.timeoutSec, ctx.signal, undefined, sandboxDirs(ctx.chat))).output.trim(), 8000) : '[the user denied this command]');
   }
   let i = 0;
   return text.replace(SKILL_CMD, (_, pre) => pre + outputs[i++]);
