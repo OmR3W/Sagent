@@ -19,28 +19,30 @@ const RISKY: [RegExp, string][] = [
 ];
 
 /** Yönlendirmeyle (>, >>, Out-File, Set-Content) proje dışına yazma. ponytail: yalnız mutlak yol; "cd .. && echo > x" kaçar. */
-const outsideWrite = (command: string, root: string) => {
+const outsideWrite = (command: string, roots: string[]) => {
   for (const m of command.matchAll(/(?:>>?|Out-File|Set-Content|Add-Content)\s*(?:-(?:FilePath|Path)\s+)?["']?([^\s"'|;&]+)/gi)) {
     const t = m[1].replace(/^~(?=[\\/]|$)/, process.env.USERPROFILE ?? process.env.HOME ?? '~');
     if (/^(\/dev\/null|nul|\$null)$/i.test(t)) continue;
-    if (path.isAbsolute(t) && !isInside(root, t)) return true;
+    if (path.isAbsolute(t) && !roots.some(r => isInside(r, t))) return true;
   }
   return false;
 };
 
 /** Riskliyse kısa nedeni, güvenliyse null. */
-export function autoRisk(ask: PermAsk, root: string): string | null {
+/** roots: proje kökü ve ek çalışma klasörleri. */
+export function autoRisk(ask: PermAsk, roots: string[]): string | null {
   const p = ask.path;
   switch (ask.kind) {
     case 'edit':
-      if (!p || !isInside(root, p)) return 'proje dışına yazar';
+      const root = p && roots.find(r => isInside(r, p));
+      if (!p || !root) return 'proje dışına yazar';
       return SENSITIVE.test(path.relative(root, p)) ? 'gizli ya da korunan dosyaya yazar' : null;
     case 'read':
       return p && SENSITIVE.test(p) ? 'gizli bilgi içerebilecek dosyayı okur' : null;
     case 'bash': {
       const cmd = ask.request.command ?? '';
       for (const [re, why] of RISKY) if (re.test(cmd)) return why;
-      if (outsideWrite(cmd, root)) return 'proje dışına yazar';
+      if (outsideWrite(cmd, roots)) return 'proje dışına yazar';
       return SENSITIVE.test(cmd.replace(/\.env\.(example|sample|template)\b/gi, '')) ? 'gizli ya da korunan dosyaya dokunur' : null;
     }
     case 'fetch': {

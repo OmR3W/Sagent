@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import '@fontsource-variable/geologica';
 import { Sidebar, type SideTab } from './components/Sidebar';
 import { ChatArea, type ChatView } from './components/ChatArea';
@@ -19,6 +19,7 @@ import { useDebug, type DebugCmd } from './hooks/useDebug';
 import { countProblems, useProblems } from './hooks/useProblems';
 import { SearchPanel } from './components/SearchPanel';
 import { GitPanel } from './components/GitPanel';
+import { TestPanel } from './components/TestPanel';
 import { DiffView, type DiffSpec } from './components/DiffView';
 import { useGit } from './hooks/useGit';
 import type { monaco } from './monaco';
@@ -100,6 +101,16 @@ function App() {
   const terminalRef = useRef<TerminalHandle>(null);
   const project = useProject(() => editorRef.current?.closeAll() ?? true);
   const root = project.root;
+  /** Çalışma alanına eklenen ek klasörler (ana klasörün ayarında saklanır); ajan da bunları okuyup düzenleyebilir. */
+  const wsKey = root ? Object.keys(settings.workspaceFolders ?? {}).find(k => samePath(k, root)) ?? root : null;
+  const extraRoots = useMemo(() => (wsKey ? (settings.workspaceFolders?.[wsKey] ?? []).filter(d => !samePath(d, root!)) : []), [settings.workspaceFolders, wsKey, root]);
+  const roots = useMemo(() => (root ? [root, ...extraRoots] : []), [root, extraRoots]);
+  useEffect(() => { if (roots.length) window.sagentAPI.watchRoot(roots); }, [roots]);
+  const setExtraRoots = (dirs: string[]) => wsKey && updateSetting('workspaceFolders', { ...settings.workspaceFolders, [wsKey]: dirs });
+  const addRoot = async () => {
+    const dir: string | null = await window.sagentAPI.selectFolder();
+    if (dir && root && !roots.some(r => samePath(r, dir))) setExtraRoots([...extraRoots, dir]);
+  };
 
   const [activeFile, setActiveFile] = useState<string | null>(null);
   /** Sohbete gidecek editör bağlamı; kullanıcı çipi kapatırsa bağlam değişene kadar null. */
@@ -387,6 +398,7 @@ function App() {
     { label: 'Dosyalar', keys: keyLabel('files'), run: () => showSide('files') },
     { label: 'Projede ara', keys: keyLabel('search'), run: () => showSide('search') },
     { label: 'Git', keys: keyLabel('git'), run: () => showSide('git') },
+    { label: 'Testler', run: () => showSide('tests') },
     { label: 'Değişiklikler', run: () => showPane('changes') },
     { label: 'Plan', run: () => showPane('plan') },
     { label: 'Tarayıcı', run: () => showPane('browser') },
@@ -421,12 +433,13 @@ function App() {
           gitCount={git.status ? new Set(git.status.files.map(f => f.path)).size : 0}
           search={root && (
             <SearchPanel
-              root={root}
+              roots={roots}
               focusKey={searchFocus}
               onOpen={openFile}
               transform={(p, fn) => editorRef.current?.transform(p, fn) ?? Promise.resolve('Editör hazır değil.')}
             />
           )}
+          tests={root && <TestPanel roots={roots} visible={sideTab === 'tests'} onOpen={(p, line) => openFile(p, lineAt(line))} runInTerminal={runInTerminal} />}
           git={root && <GitPanel root={root} git={git} onOpen={p => openFile(p)} onDiff={d => { setDiff(d); showPane('diff'); }} />}
           sessions={sessions}
           folders={folders}
@@ -450,6 +463,9 @@ function App() {
           onNewChat={newChat}
           onNewWorktreeChat={chat.newWorktreeChat}
           onAddFolder={addFolder}
+          extraRoots={extraRoots}
+          onAddRoot={addRoot}
+          onRemoveRoot={d => setExtraRoots(extraRoots.filter(x => x !== d))}
           onOpenFile={openFile}
           onToggleContext={project.toggleContextFile}
           onSettings={() => setShowSettings(true)}
@@ -557,6 +573,7 @@ function App() {
           attachedImage={chat.attachedImage}
           onImageAttach={chat.setAttachedImage}
           root={root}
+          extraRoots={extraRoots}
           ide={ide}
           onDismissIde={() => setIde(null)}
           element={chat.element}
@@ -672,7 +689,7 @@ ${text}` : text); focusComposer(); }}
         <button onClick={() => setQuickOpen('>')} title="Komut paleti (Ctrl+Shift+P)">Komutlar</button>
       </footer>
 
-      {quickOpen !== null && <QuickOpen root={root} initial={quickOpen} commands={commands} onOpen={openFile} onClose={() => setQuickOpen(null)} />}
+      {quickOpen !== null && <QuickOpen roots={roots} initial={quickOpen} commands={commands} onOpen={openFile} onClose={() => setQuickOpen(null)} />}
 
       <dialog
         ref={keysRef} className="keys" aria-labelledby="keys-title"

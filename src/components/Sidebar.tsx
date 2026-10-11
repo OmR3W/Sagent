@@ -4,7 +4,7 @@ import { baseName, samePath } from '../paths';
 import { FileTree } from './FileTree';
 import type { Git } from '../hooks/useGit';
 
-export type SideTab = 'chats' | 'files' | 'search' | 'git';
+export type SideTab = 'chats' | 'files' | 'search' | 'git' | 'tests';
 
 interface SidebarProps {
   tab: SideTab;
@@ -14,6 +14,7 @@ interface SidebarProps {
   /** Ara ve Git panelleri: gizliyken de bağlı kalır (sonuçlar, commit mesajı kaybolmasın). */
   search: React.ReactNode;
   git: React.ReactNode;
+  tests: React.ReactNode;
   gitCount: number;
   sessions: SessionSummary[];
   /** Klasör ağacının kökleri: eklenen klasörler, açık klasör ve sohbeti olan klasörler. */
@@ -35,6 +36,10 @@ interface SidebarProps {
   onNewChat: (folder?: string) => void;
   onNewWorktreeChat: () => void;
   onAddFolder: () => void;
+  /** Çalışma alanına eklenen ek klasörler (dosya sekmesinde ana klasörün altında). */
+  extraRoots: string[];
+  onAddRoot: () => void;
+  onRemoveRoot: (dir: string) => void;
   onOpenFile: (path: string) => void;
   onToggleContext: (path: string) => void;
   onSettings: () => void;
@@ -51,8 +56,8 @@ const ago = (iso: string) => {
 };
 
 export const Sidebar: React.FC<SidebarProps> = ({
-  tab, onTab, keys, search, git, gitCount, sessions, folders, currentSessionId, busy, root, activeFile, contextFiles, marks, gitStatus,
-  onSelectSession, onDeleteSession, onOpenHit, onNewChat, onNewWorktreeChat, onAddFolder, onOpenFile, onToggleContext, onSettings, onShortcuts,
+  tab, onTab, keys, search, git, tests, gitCount, sessions, folders, currentSessionId, busy, root, activeFile, contextFiles, marks, gitStatus,
+  onSelectSession, onDeleteSession, onOpenHit, onNewChat, onNewWorktreeChat, onAddFolder, extraRoots, onAddRoot, onRemoveRoot, onOpenFile, onToggleContext, onSettings, onShortcuts,
 }) => {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SessionHit[] | null>(null);
@@ -115,13 +120,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   });
 
-  const tabs: [SideTab, string, string][] = [['chats', 'Sohbetler', ''], ['files', 'Dosyalar', keys.files ?? ''], ['search', 'Ara', keys.search ?? ''], ['git', 'Git', keys.git ?? '']];
+  const tabs: [SideTab, string, string][] = [['chats', 'Sohbet', ''], ['files', 'Dosya', keys.files ?? ''], ['search', 'Ara', keys.search ?? ''], ['git', 'Git', keys.git ?? ''], ['tests', 'Test', '']];
 
   return (
     <>
       <div className="tabs" role="tablist">
         {tabs.map(([k, label, key]) => (
-          <button key={k} className="tab" role="tab" aria-selected={tab === k} onClick={() => onTab(k)} title={key || undefined}>
+          <button key={k} className="tab" role="tab" aria-selected={tab === k} onClick={() => onTab(k)} title={key || undefined}
+            ref={el => { if (el && tab === k) el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }}>
             {label}{k === 'git' && gitCount > 0 && <span className="n w">{gitCount}</span>}
           </button>
         ))}
@@ -175,23 +181,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </nav>
       </div>
 
-      <div className="sview" hidden={tab !== 'files'}>
+      <div className={`sview ${extraRoots.length ? 'sview--multi' : ''}`} hidden={tab !== 'files'}>
         {root ? (
           <>
             <div className="lhead lhead--files" title={root}>
               <span className="tt">{baseName(root)}</span>
+              <button className="ib" onClick={onAddRoot} title="Çalışma alanına klasör ekle" aria-label="Çalışma alanına klasör ekle">{PLUS}</button>
               <button className="ib" onClick={onAddFolder} title="Başka klasör aç" aria-label="Başka klasör aç">⇄</button>
             </div>
             <nav className="list ftree" aria-label="Dosyalar">
               <FileTree root={root} activeFile={activeFile} contextFiles={contextFiles} marks={marks} gitStatus={gitStatus} onOpen={onOpenFile} onToggleContext={onToggleContext} />
             </nav>
+            {extraRoots.map(d => (
+              <React.Fragment key={d}>
+                <div className="lhead lhead--files" title={d}>
+                  <span className="tt">{baseName(d)}</span>
+                  <button className="ib" onClick={() => onRemoveRoot(d)} title="Çalışma alanından çıkar (klasör silinmez)" aria-label={`${baseName(d)} klasörünü çalışma alanından çıkar`}>✕</button>
+                </div>
+                <nav className="list ftree" aria-label={`${baseName(d)} dosyaları`}>
+                  <FileTree root={d} activeFile={activeFile} contextFiles={contextFiles} marks={marks} gitStatus={null} onOpen={onOpenFile} onToggleContext={onToggleContext} />
+                </nav>
+              </React.Fragment>
+            ))}
           </>
         ) : <p className="lempty"><button className="b" onClick={onAddFolder}>Proje klasörü aç</button></p>}
       </div>
 
-      {(['search', 'git'] as const).map(k => (
+      {(['search', 'git', 'tests'] as const).map(k => (
         <div key={k} className="sview spane" hidden={tab !== k}>
-          {root ? (k === 'search' ? search : git) : <p className="lempty"><button className="b" onClick={onAddFolder}>Proje klasörü aç</button></p>}
+          {root ? { search, git, tests }[k] : <p className="lempty"><button className="b" onClick={onAddFolder}>Proje klasörü aç</button></p>}
         </div>
       ))}
 

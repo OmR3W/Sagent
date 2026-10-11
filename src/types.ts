@@ -10,6 +10,8 @@ export interface SagentSettings {
   lastProjectPath: string;
   /** Kenar çubuğundaki klasörler (sohbetler bunların altında listelenir). */
   folders?: string[];
+  /** Proje başına çalışma alanına eklenen ek klasörler (çok köklü çalışma alanı). */
+  workspaceFolders?: Record<string, string[]>;
   notificationsEnabled: boolean;
   localPort?: number;
   temperature?: number;
@@ -169,6 +171,7 @@ export const DEFAULT_SETTINGS: SagentSettings = {
   formatOnSave: false,
   vim: false,
   keybindings: {},
+  workspaceFolders: {},
   lsp: true,
   lspServers: '',
   lspWaitSec: 10,
@@ -332,6 +335,14 @@ export interface Goal {
 
 /** Sohbetin ayrı çalışma kopyası: git worktree, sagent/<ad> dalı. */
 export interface Worktree { path: string; branch: string; project: string }
+
+/** Test gezgini: kaynaktan bulunan test ve gruplar (children olan grup: describe ya da Test sınıfı). */
+export type TestRunner = 'node' | 'pytest' | 'vitest' | 'jest'
+export interface TestItem { name: string; line: number; children?: TestItem[] }
+/** cwd: JS'de en yakın package.json klasörü (vitest/jest orada çalışır). */
+export interface TestFile { path: string; rel: string; root: string; cwd: string; runner: TestRunner; items: TestItem[] }
+/** path: grup adları + test adı. */
+export interface TestResult { file: string; path: string[]; status: 'pass' | 'fail' | 'skip'; message?: string; ms: number }
 
 /** .vscode/launch.json'daki node yapılandırmasının desteklenen alanları. */
 export interface DebugConfig {

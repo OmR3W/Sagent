@@ -7,7 +7,8 @@ interface Match { line: number; col: number; len: number; preview: string; at: n
 interface Result { path: string; rel: string; matches: Match[] }
 
 interface Props {
-  root: string;
+  /** Çalışma alanı kökleri (ilki ana klasör). */
+  roots: string[];
   /** Artınca arama kutusu odaklanır (Ctrl+Shift+F). */
   focusKey: number;
   onOpen: (path: string, at: monaco.IRange) => void;
@@ -18,7 +19,7 @@ const Toggle: React.FC<{ on?: boolean; title: string; label: string; onClick: ()
   <button className={`search-toggle ${on ? 'search-toggle--on' : ''}`} title={title} aria-pressed={!!on} onClick={onClick}>{label}</button>
 );
 
-export const SearchPanel: React.FC<Props> = ({ root, focusKey, onOpen, transform }) => {
+export const SearchPanel: React.FC<Props> = ({ roots, focusKey, onOpen, transform }) => {
   const [q, setQ] = useState<SearchQuery>({ pattern: '' });
   const [replacement, setReplacement] = useState('');
   const [filters, setFilters] = useState(false);
@@ -36,14 +37,14 @@ export const SearchPanel: React.FC<Props> = ({ root, focusKey, onOpen, transform
     let stale = false;
     const t = setTimeout(async () => {
       setBusy(true);
-      const r = await window.sagentAPI.search(root, q);
+      const r = await window.sagentAPI.search(roots, q);
       if (stale || !r) return; // yenisi başladı
       setBusy(false);
       setRes(r);
       setClosed(new Set());
     }, 300);
     return () => { stale = true; clearTimeout(t); };
-  }, [root, q, run]);
+  }, [roots.join('|'), q, run]);
 
   const total = res?.results.reduce((n, r) => n + r.matches.length, 0) ?? 0;
 

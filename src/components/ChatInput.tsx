@@ -4,6 +4,7 @@ import { MODES, type Btw, type Usage } from '../hooks/useChat';
 import { Markdown } from './MessageBubble';
 import { baseName, dirName, ideLabel, joinPath, rankFiles, samePath } from '../paths';
 import { fold } from '../text';
+import { listWorkspaceFiles } from '../hooks/useProject';
 
 interface ChatInputProps {
   input: string;
@@ -26,6 +27,8 @@ interface ChatInputProps {
   onNote: (target: NoteTarget) => void;
   onImageAttach: (img: string | null) => void;
   root: string | null;
+  /** Çalışma alanına eklenen ek klasörler (@ ile dosyaları da önerilir). */
+  extraRoots?: string[];
   /** Mesajla birlikte gidecek editör bağlamı; null = gönderilmez. */
   ide: IdeContext | null;
   onDismissIde: () => void;
@@ -88,13 +91,13 @@ const NOTE_TARGETS: { target: NoteTarget; label: string; hint: string }[] = [
 export const ChatInput: React.FC<ChatInputProps> = ({
   input, onInputChange, onSend, onStop, running, isConnected,
   contextFiles, onToggleContextFile, attachedImage, onImageAttach, element, onDismissElement, onNote,
-  root, ide, onDismissIde, mode, onModeChange, onCycleMode, agents, agent, onAgentChange, usage, queued, btw, onCloseBtw,
+  root, extraRoots, ide, onDismissIde, mode, onModeChange, onCycleMode, agents, agent, onAgentChange, usage, queued, btw, onCloseBtw,
   sessions, contextChats, onToggleContextChat, onTimeline, model, onSettings, onStartAi, onStopAi,
 }) => {
   const [startAi, setStartAi] = useState<{ busy?: boolean; error?: string }>({});
   // Başlat/durdur düğmesi bağlantı yoklaması değişikliği görene kadar meşgul kalır.
   useEffect(() => setStartAi({}), [model]);
-  const [projectFiles, setProjectFiles] = useState<string[]>([]);
+  const [projectFiles, setProjectFiles] = useState<Map<string, string>>(new Map());
   const [mcpResources, setMcpResources] = useState<McpResourceRef[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -141,7 +144,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     const q = fold(atQuery);
     const chats = sessions.filter(s => fold(s.title).includes(q)).slice(0, q ? 4 : 3);
     const resources = mcpResources.filter(r => fold(`${r.server}:${r.uri} ${r.name}`).includes(q)).slice(0, q ? 6 : 3);
-    return [...rankFiles(projectFiles, atQuery, 8).map(file => ({ file })), ...resources.map(resource => ({ resource })), ...chats.map(chat => ({ chat }))];
+    return [...rankFiles([...projectFiles.keys()], atQuery, 8).map(file => ({ file })), ...resources.map(resource => ({ resource })), ...chats.map(chat => ({ chat }))];
   }, [atQuery, projectFiles, mcpResources, sessions]);
 
   const slashMatches = useMemo(() => {
@@ -185,7 +188,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     const between = uptoCursor.slice(atIdx + 1);
     if (atIdx === -1 || /\s/.test(between)) { closeAtMenu(); return; }
     if (atQuery === null) {
-      if (root) window.sagentAPI.listFiles(root).then(setProjectFiles);
+      if (root) listWorkspaceFiles([root, ...extraRoots ?? []]).then(setProjectFiles);
       window.sagentAPI.mcpResources(root).then(setMcpResources);
     }
     setAtQuery(between);
@@ -201,7 +204,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     if ('chat' in item) {
       if (!contextChats.some(c => c.id === item.chat.id)) onToggleContextChat({ id: item.chat.id, title: item.chat.title });
     } else if ('file' in item && root) {
-      const fullPath = joinPath(root, item.file);
+      const fullPath = projectFiles.get(item.file) ?? joinPath(root, item.file);
       if (!contextFiles.some(f => samePath(f, fullPath))) onToggleContextFile(fullPath);
     }
     const before = input.slice(0, atStartIndex) + mention;

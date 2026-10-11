@@ -12,7 +12,7 @@ import { decide, toolDenied, type Check, type Rule } from './rules.ts';
 import { repoMap } from './repomap.ts';
 import { instructionDocs, loadRules, memorySection, scopedInstructions, type InstructionRule } from './memory.ts';
 import { autoRisk } from './auto.ts';
-import { callProblem, clipMiddle, finishedNotes, isInside, resolvePath, runCommand, runTool, shellLabel, skillText, startAgentTask, toolDefs, toolSearchDef, type ChatState, type PermAsk, type Shell, type ToolContext, type ToolResult } from './tools.ts';
+import { callProblem, clipMiddle, finishedNotes, inWorkspace, isInside, resolvePath, runCommand, runTool, shellLabel, skillText, startAgentTask, toolDefs, toolSearchDef, type ChatState, type PermAsk, type Shell, type ToolContext, type ToolResult } from './tools.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -59,7 +59,7 @@ const SUBAGENT_PROMPT = `# You are a subagent
 The main agent gave you the task in the user message. Work on it autonomously with your tools; you cannot ask the user anything, so if something blocks you, say so in your report. When you are done, reply with a concise final report: what you found or changed, with file paths (path:line) and the key facts. The report is the only thing the main agent sees.`;
 
 /** Ortam + proje talimatları. Sohbet başına bir kez hesaplanır ki prompt öneki sabit kalsın. */
-async function environment(root: string, shell: Shell, memoryDir?: string, rules?: InstructionRule[]): Promise<string> {
+async function environment(root: string, shell: Shell, memoryDir?: string, rules?: InstructionRule[], dirs?: string[]): Promise<string> {
   const git = async (...args: string[]) => {
     try { return (await execFileAsync('git', args, { cwd: root, timeout: 5000, windowsHide: true })).stdout.trim(); } catch { return ''; }
   };
@@ -67,7 +67,7 @@ async function environment(root: string, shell: Shell, memoryDir?: string, rules
   const lines = status.split('\n');
   const log = status ? await git('log', '--oneline', '-5') : '';
   let env = `# Environment
-Project root: ${root}
+Project root: ${root}${dirs?.length ? `\nAdditional working directories (part of the workspace; read and edit them like the project): ${dirs.join(', ')}` : ''}
 Platform: ${process.platform}
 Shell for the bash tool: ${shellLabel(shell)}
 Date: ${new Date().toLocaleDateString('sv')}`;
@@ -89,11 +89,11 @@ const SAFE_COMMAND = /^(ls|dir|pwd|git (status|log|diff|show)|where|which|node -
 /** Sormadan izin verilir mi? */
 export function autoAllowed(mode: PermissionMode, ask: PermAsk, chat: ChatState): boolean {
   if (ask.kind === 'plan' || ask.kind === 'question') return false; // soru izin değil: bypass'ta da sorulur
-  if (ask.kind === 'read' && ask.path && isInside(chat.root, ask.path)) return true;
+  if (ask.kind === 'read' && ask.path && inWorkspace(chat, ask.path)) return true;
   if ((ask.kind === 'read' || ask.kind === 'edit') && ask.path && chat.memoryDir && isInside(chat.memoryDir, ask.path)) return true;
   if (mode === 'bypass') return true;
-  if (mode === 'auto' && !autoRisk(ask, chat.root)) return true;
-  if (ask.kind === 'edit' && mode === 'acceptEdits' && ask.path && isInside(chat.root, ask.path)) return true;
+  if (mode === 'auto' && !autoRisk(ask, [chat.root, ...chat.dirs ?? []])) return true;
+  if (ask.kind === 'edit' && mode === 'acceptEdits' && ask.path && inWorkspace(chat, ask.path)) return true;
   if (ask.kind === 'bash' && ask.key && SAFE_COMMAND.test(ask.key) && !/--output/.test(ask.request.command ?? '')) return true;
   return !!ask.key && chat.allow.has(ask.key);
 }
@@ -112,7 +112,7 @@ function ruleCheck(ask: PermAsk): Check | null {
 }
 
 function alwaysLabel(ask: PermAsk, chat: ChatState): string | undefined {
-  if (ask.kind === 'edit') return ask.path && isInside(chat.root, ask.path) ? 'Evet, bu oturumda düzenlemelere hep izin ver' : undefined;
+  if (ask.kind === 'edit') return ask.path && inWorkspace(chat, ask.path) ? 'Evet, bu oturumda düzenlemelere hep izin ver' : undefined;
   if (!ask.key) return undefined;
   if (ask.kind === 'bash') return `Evet, bu projede "${ask.key}" komutları için bir daha sorma`;
   if (ask.kind === 'fetch') return `Evet, bu projede ${ask.key.slice(6)} için bir daha sorma`;
@@ -423,7 +423,7 @@ export type SideOptions = Omit<Setup, 'env' | 'agent'> & { llm: LlmConfig; trans
 // ponytail: bağlam sığdırma yok; konuşma sınırdaysa sunucu reddedebilir (önce /compact).
 export async function sideQuestion(o: SideOptions): Promise<string> {
   // Bu oturumda henüz çalışmamış sohbet: SessionStart hook'u ajanın ilk turuna kalır, burada yalnız ortam bilgisi.
-  const env = o.chat.env ?? await environment(o.chat.root, o.shell);
+  const env = o.chat.env ?? await environment(o.chat.root, o.shell, undefined, undefined, o.chat.dirs);
   const { system, tools } = turnSetup({ ...o, env });
   const view = modelView(o.transcript);
   // Ajan araç çalıştırırken sorulduysa son çağrıların sonucu henüz yok; sağlayıcılar sonuçsuz çağrıyı reddeder.
@@ -449,7 +449,7 @@ export async function contextReport(o: Omit<SideOptions, 'llm' | 'question' | 's
   const chat = o.chat;
   // Henüz çalışmamış sohbet: SessionStart hook'u ve repo haritası ilk turda eklenir, burada yok.
   const skills = chat.skills ?? await loadSkills(chat.root);
-  const env = chat.env ?? [await environment(chat.root, o.shell, o.memoryDir), skillList(skills), mcpInstructions()].filter(Boolean).join('\n\n');
+  const env = chat.env ?? [await environment(chat.root, o.shell, o.memoryDir, undefined, chat.dirs), skillList(skills), mcpInstructions()].filter(Boolean).join('\n\n');
   const view = { ...chat, skills, agents: chat.agents ?? await loadAgents(chat.root) };
   const { system, tools } = turnSetup({ ...o, chat: view, env });
   const deferred = view.mcpDeferred ? view.mcpDeferred.length - tools.filter(t => t.name.startsWith('mcp__')).length : 0;
@@ -572,7 +572,7 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
       emit({ type: 'status', text: 'Repo haritası hazırlanıyor…' });
       map = await repoMap(chat.root, Math.min(o.repoMapTokens, o.ctx * 0.05) * 3.5).catch(() => '');
     }
-    chat.env = [await environment(chat.root, o.shell, o.memoryDir, chat.rules), map, skillList(chat.skills), mcpInstructions(), startContext].filter(Boolean).join('\n\n');
+    chat.env = [await environment(chat.root, o.shell, o.memoryDir, chat.rules, chat.dirs), map, skillList(chat.skills), mcpInstructions(), startContext].filter(Boolean).join('\n\n');
   }
   publish();
 
@@ -582,7 +582,7 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
     if (rule?.kind === 'deny') return { allow: false, feedback: `blocked by the permission rule ${rule.rule} in the settings. Do not try to get around it.` };
     if (rule?.kind === 'allow') return { allow: true };
     if (rule?.kind !== 'ask' && autoAllowed(o.getMode(), ask, chat)) return { allow: true };
-    const why = o.getMode() === 'auto' ? autoRisk(ask, chat.root) ?? undefined : undefined;
+    const why = o.getMode() === 'auto' ? autoRisk(ask, [chat.root, ...chat.dirs ?? []]) ?? undefined : undefined;
     // Otomatik modda düzenleme için "hep izin ver" modu acceptEdits'e düşürürdü; o seçenek sunulmaz.
     const label = why && ask.kind === 'edit' ? undefined : alwaysLabel(ask, chat);
     // Kullanıcıdan cevap bekleniyor: Notification hook'u (ses, masaüstü bildirimi…); kartı bekletmez.

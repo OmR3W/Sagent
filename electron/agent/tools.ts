@@ -18,6 +18,8 @@ export type Shell = 'bash' | 'powershell';
 
 export interface ChatState {
   root: string;
+  /** Ek çalışma klasörleri (çok köklü çalışma alanı, --add-dir): izinlerde kök gibi proje içi sayılır. */
+  dirs?: string[];
   /** bash aracının kalıcı çalışma dizini (sadece baştaki `cd` değiştirir). */
   cwd: string;
   /** Okunan dosyalar → okunduğu andaki mtime. Düzenlemeden önce okunmuş ve o arada değişmemiş olmalı. */
@@ -121,6 +123,8 @@ export const isInside = (root: string, abs: string) => {
   const r = path.relative(root, abs);
   return !r.startsWith('..') && !path.isAbsolute(r);
 };
+/** Kökte ya da ek çalışma klasörlerinden birinde mi? */
+export const inWorkspace = (chat: ChatState, abs: string) => [chat.root, ...chat.dirs ?? []].some(r => isInside(r, abs));
 const relOf = (ctx: ToolContext, abs: string) => (isInside(ctx.chat.root, abs) ? toPosix(path.relative(ctx.chat.root, abs)) || '.' : abs);
 
 /** Git Bash'in /c/Users/... biçimini de kabul eder. */
@@ -196,7 +200,7 @@ function readNotebook(raw: string, cap: number, vision: boolean): ToolResult {
 
 /** Proje içi okumalar da buradan geçer: izin kuralları (deny/ask) uygulanabilsin. */
 async function allowRead(ctx: ToolContext, abs: string): Promise<ToolResult | null> {
-  const inside = isInside(ctx.chat.root, abs);
+  const inside = inWorkspace(ctx.chat, abs);
   const d = await ctx.permit({ kind: 'read', key: inside ? undefined : 'read-outside', path: abs, request: { tool: 'read', title: `${inside ? 'Oku' : 'Proje dışını oku'}: ${abs}` } });
   return d.allow ? null : denied(d);
 }

@@ -151,8 +151,8 @@ button.chip:hover { color: var(--ink); }
 .tab .n.w { color: var(--wait); }
 .tabs .ib { align-self: center; flex: none; }
 .tabs > .ib:first-of-type { margin-left: auto; }
-.side .tabs { padding: 0 8px; }
-.side .tab { padding: 0 9px; }
+.side .tabs { padding: 0 8px; gap: 0; }
+.side .tab { padding: 0 8px; }
 .tsep { flex: none; width: 1px; height: 18px; margin: 0 4px; background: var(--line2); }
 .tsep:last-of-type:has(+ .fhost:empty) { display: none; }
 .fhost { display: contents; }
@@ -166,6 +166,9 @@ button.chip:hover { color: var(--ink); }
 
 /* --- Sol: sohbetler, dosyalar, arama, git --- */
 .sview { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+/* çok köklü çalışma alanı: ağaçlar alt alta, tek kaydırma */
+.sview--multi { overflow: auto; }
+.sview--multi > .list { flex: none; overflow: visible; }
 .spane { padding: 10px 12px; }
 .sbox { display: flex; padding: 8px 8px 0; flex: none; }
 .search { display: flex; flex: 1; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border: 1px solid transparent; border-radius: 999px; background: var(--raised); color: var(--faint); }
@@ -765,6 +768,24 @@ kbd { font: 500 10.5px var(--code); padding: 0 4px; border: 1px solid currentCol
 .search-match mark { background: rgba(126, 166, 255, 0.3); color: var(--text-primary); border-radius: 2px; }
 .search-match .search-mark--del { background: rgba(229, 72, 77, 0.25); text-decoration: line-through; }
 .search-match .search-mark--ins { background: rgba(76, 175, 125, 0.25); }
+.test-bar { display: flex; align-items: center; gap: 2px; }
+.test-bar .search-summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.test-bar .ib { width: 24px; height: 24px; font-size: 11px; color: var(--faint); }
+.test-bar .ib[aria-pressed="true"] { background: var(--fill2); color: var(--ink); }
+.test-row { display: flex; align-items: center; gap: 6px; height: 22px; padding-right: 8px; font-size: 12.5px; color: var(--soft); cursor: pointer; white-space: nowrap; }
+.test-row:hover, .test-panel .search-file:hover { background: var(--bg-input); }
+.test-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.test-ms { font: 10.5px var(--code); color: var(--faint); }
+.test-st { flex: none; width: 12px; text-align: center; font-size: 11px; font-weight: 700; }
+.test-st--pass { color: var(--add); } .test-st--fail { color: var(--del); } .test-st--skip, .test-st--none { color: var(--faint); }
+.test-st--run { color: var(--run); display: inline-block; animation: spin 1s linear infinite; }
+.test-run { all: unset; flex: none; width: 18px; text-align: center; font-size: 10px; color: var(--faint); visibility: hidden; cursor: pointer; border-radius: 4px; }
+.test-row:hover .test-run, .search-file:hover .test-run, .test-run:focus-visible { visibility: visible; }
+.test-run:hover { color: var(--add); background: var(--fill); }
+.test-run:disabled { opacity: .4; cursor: default; }
+.test-panel .search-file { padding-right: 8px; }
+.test-msg { margin: 2px 8px 6px; padding: 6px 8px; max-height: 160px; overflow: auto; border-radius: 6px; background: var(--del-bg); color: var(--ink); font: 11px/1.45 var(--code); white-space: pre-wrap; word-break: break-word; }
+.test-out { flex: 0 1 auto; max-height: 40%; margin: 0; background: var(--raised); color: var(--soft); }
 
 .git-empty, .git-clean { font-size: 12.5px; color: var(--text-secondary); display: flex; flex-direction: column; gap: 10px; }
 .git-clean { padding: 4px 12px; }

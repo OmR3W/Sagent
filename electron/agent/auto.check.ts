@@ -8,7 +8,7 @@ import type { ChatState, PermAsk } from './tools.ts';
 const root = path.resolve('proje');
 const at = (...p: string[]) => path.join(root, ...p);
 const bash = (command: string): PermAsk => ({ kind: 'bash', request: { tool: 'bash', title: 'Komut', command } });
-const risk = (a: PermAsk) => autoRisk(a, root);
+const risk = (a: PermAsk) => autoRisk(a, [root]);
 
 // Güvenli komutlar: derleme, test, okuma, yerel git
 for (const c of ['npm test', 'npm run build && npx tsc --noEmit', 'git status --short', 'git add -A && git commit -m "düzeltme"', 'node scripts/gen.js > out/x.json',
@@ -32,6 +32,13 @@ const edit = (p: string): PermAsk => ({ kind: 'edit', path: p, request: { tool: 
 assert.equal(risk(edit(at('src', 'a.ts'))), null);
 assert.equal(risk(edit(at('.env.example'))), null, 'örnek .env güvenli');
 assert.match(risk(edit(path.resolve('başka', 'a.ts')))!, /proje dışına/);
+// Çok köklü çalışma alanı: ek klasöre yazmak proje içi sayılır, gizli dosya kuralı onun köküne göre
+const lib = path.resolve('kütüphane');
+assert.equal(autoRisk(edit(path.join(lib, 'src', 'b.ts')), [root, lib]), null);
+assert.match(autoRisk(edit(path.join(lib, '.env')), [root, lib])!, /gizli/);
+const multi = { root, dirs: [lib] } as unknown as ChatState;
+assert.equal(autoAllowed('acceptEdits', edit(path.join(lib, 'b.ts')), multi), true);
+assert.equal(autoAllowed('acceptEdits', edit(path.resolve('başka', 'b.ts')), multi), false);
 for (const p of [at('.env'), at('.env.local'), at('.git', 'config'), at('certs', 'server.key'), at('config', 'credentials.json')]) assert.match(risk(edit(p))!, /gizli/, p);
 
 // Okuma (proje dışı): gizli dosyalar riskli

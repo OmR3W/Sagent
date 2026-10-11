@@ -390,12 +390,13 @@ async function runHeadless(argv: string[]): Promise<number> {
   if (!modes.includes(mode)) { err(`Geçersiz izin modu: ${mode} (${modes.join(', ')})`); return 2 }
   const root = path.resolve(flag('--cwd') || process.cwd())
   const model = flag('--model')
+  const dirs = argv.flatMap((a, i) => (a === '--add-dir' && argv[i + 1] ? [path.resolve(root, argv[i + 1])] : []))
   if (model) settings.apiModel = model // yalnız bu çalıştırma; ayarlar diske yazılmaz
   // borulanan girdi: bin/sagent.mjs geçici dosyaya yazar (Windows'ta Electron stdin okuyamıyor); istemle birleşir
   const stdinFile = flag('--stdin-file')
   const piped = stdinFile ? (await fs.readFile(stdinFile, 'utf8')).trim() : ''
   const prompt = [flag('-p', '--print')?.trim(), piped].filter(Boolean).join('\n\n')
-  if (!prompt) { err('Kullanım: sagent -p "istem" [--permission-mode default|acceptEdits|auto|plan|bypass] [--cwd klasör] [--model ad]'); return 2 }
+  if (!prompt) { err('Kullanım: sagent -p "istem" [--permission-mode default|acceptEdits|auto|plan|bypass] [--cwd klasör] [--add-dir klasör]… [--model ad]'); return 2 }
 
   const chatId = crypto.randomUUID()
   const shown = new Set<string>()
@@ -407,7 +408,7 @@ async function runHeadless(argv: string[]): Promise<number> {
     wrote = true
     endsWithNewline = t.endsWith('\n')
   }
-  await agentRun({ chatId, root, messages: [], userMessage: { id: crypto.randomUUID(), role: 'user', content: prompt } }, ev => {
+  await agentRun({ chatId, root, dirs, messages: [], userMessage: { id: crypto.randomUUID(), role: 'user', content: prompt } }, ev => {
     if (ev.type === 'text') out(ev.delta)
     else if (ev.type === 'error') { failed = true; err(`Hata: ${ev.message}`) }
     else if (ev.type === 'info') err(ev.message)
@@ -925,14 +926,18 @@ ipcMain.handle('acp-authenticate', async (_e, id: string, methodId: string) => {
   } catch (err) { return { error: describeError(err) } }
 })
 
-type RunArgs = { chatId: string; root: string; project?: string; messages: Message[]; userMessage: Message; goal?: Goal }
+/** dirs: ek çalışma klasörleri (verilmezse ayarlardaki çok köklü çalışma alanı). */
+/** Projenin çalışma alanına eklenmiş klasörler (Dosyalar sekmesi → +). */
+const workspaceDirs = (project: string) => Object.entries(settings.workspaceFolders ?? {}).find(([k]) => path.relative(k, project) === '')?.[1] ?? []
+
+type RunArgs = { chatId: string; root: string; project?: string; messages: Message[]; userMessage: Message; goal?: Goal; dirs?: string[] }
 /** Arayüzsüz çalıştırma (sagent -p): onay soruları yanıtlayan, izin modu ayara yazılmayan, tarayıcısız. */
 type Headless = { ask: (req: PermissionRequest) => Promise<PermissionDecision>; mode: { get(): PermissionMode; set(m: PermissionMode): void } }
 
 /** root: sohbetin çalıştığı klasör (worktree olabilir); project: açık proje (MCP ve hook onayı onun adına). */
 ipcMain.handle('agent-run', (e, args: RunArgs) => agentRun(args, ev => { if (!e.sender.isDestroyed()) e.sender.send('agent-event', args.chatId, ev) }))
 
-async function agentRun({ chatId, root, project = root, messages, userMessage, goal }: RunArgs, emit: (ev: AgentEvent) => void, headless?: Headless) {
+async function agentRun({ chatId, root, project = root, messages, userMessage, goal, dirs }: RunArgs, emit: (ev: AgentEvent) => void, headless?: Headless) {
   const run = startRun(chatId)
   const { controller } = run
   const queue: Message[] = run.queue = []
@@ -952,6 +957,8 @@ async function agentRun({ chatId, root, project = root, messages, userMessage, g
     emit({ type: 'permission', request: req })
   }))
   const chat = await getChat(chatId, root)
+  // ponytail: sistem istemindeki klasör satırı sohbet başında kurulur; sonradan eklenen klasörü izinler hemen, istem yeni sohbette görür
+  chat.dirs = (dirs ?? workspaceDirs(project)).filter(d => fsSync.existsSync(d) && path.relative(d, root) !== '')
   wakers.set(chatId, message => emit({ type: 'wake', root, project, message }))
   try {
     if (settings.chatAgent) { // dış ajan (ACP): model ve hook'lar ajanın kendisinde; Sagent'ın MCP sunucuları ajana verilir
