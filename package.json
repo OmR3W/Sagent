@@ -2,7 +2,7 @@
   "name": "sagent",
   "private": true,
   "type": "module",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "main": "dist-electron/main.js",
   "bin": {
     "sagent": "bin/sagent.mjs"
