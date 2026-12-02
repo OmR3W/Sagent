@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { monaco } from '../monaco';
 import { baseName, dirName } from '../paths';
 import { replaceText, searchRegex, type SearchQuery } from '../text';
+import { t } from '../i18n';
 
 interface Match { line: number; col: number; len: number; preview: string; at: number }
 interface Result { path: string; rel: string; matches: Match[] }
@@ -52,8 +53,8 @@ export const SearchPanel: React.FC<Props> = ({ roots, focusKey, onOpen, transfor
     const re = searchRegex(q);
     if (typeof re === 'string' || !res?.results.length) return;
     const files = res.results.length;
-    if (!window.confirm(`${files} dosyadaki ${total}${res.truncated ? '+' : ''} eşleşme "${replacement}" ile değiştirilsin mi?`
-      + '\nAçık sekmelerde Ctrl+Z ile geri alınabilir; diğer dosyalar doğrudan diske yazılır.')) return;
+    if (!window.confirm(t('{0} dosyadaki {1}{2} eşleşme "{3}" ile değiştirilsin mi?', files, total, res.truncated ? '+' : '', replacement)
+      + t('\nAçık sekmelerde Ctrl+Z ile geri alınabilir; diğer dosyalar doğrudan diske yazılır.'))) return;
     setBusy(true);
     const errors: string[] = [];
     for (const r of res.results) {
@@ -61,7 +62,7 @@ export const SearchPanel: React.FC<Props> = ({ roots, focusKey, onOpen, transfor
       if (e) errors.push(`${r.rel}: ${e}`);
     }
     setBusy(false);
-    if (errors.length) window.alert(`Değiştirilemeyen dosyalar:\n${errors.join('\n')}`);
+    if (errors.length) window.alert(t('Değiştirilemeyen dosyalar:\n{0}', errors.join('\n')));
     setRun(n => n + 1);
   };
 
@@ -71,37 +72,37 @@ export const SearchPanel: React.FC<Props> = ({ roots, focusKey, onOpen, transfor
         <input
           ref={input}
           className="search-input"
-          placeholder="Ara"
+          placeholder={t('Ara')}
           value={q.pattern}
           onChange={e => set({ pattern: e.target.value })}
           onKeyDown={e => { if (e.key === 'Enter') setRun(n => n + 1); }}
           spellCheck={false}
         />
-        <Toggle on={q.caseSensitive} title="Büyük/küçük harf duyarlı" label="Aa" onClick={() => set({ caseSensitive: !q.caseSensitive })} />
-        <Toggle on={q.word} title="Tam kelime" label="ab" onClick={() => set({ word: !q.word })} />
-        <Toggle on={q.regex} title="Düzenli ifade (regex)" label=".*" onClick={() => set({ regex: !q.regex })} />
+        <Toggle on={q.caseSensitive} title={t('Büyük/küçük harf duyarlı')} label={t('Aa')} onClick={() => set({ caseSensitive: !q.caseSensitive })} />
+        <Toggle on={q.word} title={t('Tam kelime')} label={t('ab')} onClick={() => set({ word: !q.word })} />
+        <Toggle on={q.regex} title={t('Düzenli ifade (regex)')} label=".*" onClick={() => set({ regex: !q.regex })} />
       </div>
       <div className="search-box">
         <input
           className="search-input"
-          placeholder="Değiştir"
+          placeholder={t('Değiştir')}
           value={replacement}
           onChange={e => setReplacement(e.target.value)}
           spellCheck={false}
         />
-        <button className="search-toggle" title="Tümünü değiştir" disabled={!total || busy} onClick={replaceAll}>⇄</button>
-        <Toggle on={filters} title="Dahil / hariç tutulacak dosyalar" label="⋯" onClick={() => setFilters(f => !f)} />
+        <button className="search-toggle" title={t('Tümünü değiştir')} disabled={!total || busy} onClick={replaceAll}>⇄</button>
+        <Toggle on={filters} title={t('Dahil / hariç tutulacak dosyalar')} label="⋯" onClick={() => setFilters(f => !f)} />
       </div>
       {filters && (
         <>
-          <input className="search-input search-filter" placeholder="Dahil: *.ts, src" value={q.include ?? ''} onChange={e => set({ include: e.target.value })} />
-          <input className="search-input search-filter" placeholder="Hariç: dist, *.min.js" value={q.exclude ?? ''} onChange={e => set({ exclude: e.target.value })} />
+          <input className="search-input search-filter" placeholder={t('Dahil: *.ts, src')} value={q.include ?? ''} onChange={e => set({ include: e.target.value })} />
+          <input className="search-input search-filter" placeholder={t('Hariç: dist, *.min.js')} value={q.exclude ?? ''} onChange={e => set({ exclude: e.target.value })} />
         </>
       )}
 
       <div className="search-summary">
-        {busy ? 'Aranıyor…' : res?.error ? <span className="search-error">{res.error}</span>
-          : res ? (total ? `${total}${res.truncated ? '+' : ''} sonuç · ${res.results.length} dosya` : 'Sonuç yok.') : ''}
+        {busy ? t('Aranıyor…') : res?.error ? <span className="search-error">{res.error}</span>
+          : res ? (total ? t('{0}{1} sonuç · {2} dosya', total, res.truncated ? '+' : '', res.results.length) : t('Sonuç yok.')) : ''}
       </div>
 
       <div className="search-results">

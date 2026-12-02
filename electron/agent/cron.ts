@@ -1,3 +1,4 @@
+import { t } from '../i18n.ts';
 // Zamanlanmış istemler (/loop, cron_create): 5 alanlı cron, yerel saat. Sadece uygulama açıkken yaşar.
 
 export interface CronJob { id: string; cron: string; prompt: string; recurring: boolean; created: number; /** Son tetiklendiği dakika (epoch dakika). */ last?: number }
@@ -62,7 +63,7 @@ export function intervalCron(spec: string): { cron: string; every: string } | nu
   if (minutes < 60) { const k = near(minutes, [1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30]); return { cron: k === 1 ? '* * * * *' : `*/${k} * * * *`, every: `${k} dakika` }; }
   if (minutes < 1440) { const k = near(minutes / 60, [1, 2, 3, 4, 6, 8, 12]); return { cron: k === 1 ? '0 * * * *' : `0 */${k} * * *`, every: `${k} saat` }; }
   const k = Math.min(7, Math.round(minutes / 1440));
-  return { cron: k === 1 ? '0 0 * * *' : `0 0 */${k} * *`, every: `${k} gün` };
+  return { cron: k === 1 ? '0 0 * * *' : `0 0 */${k} * *`, every: t('{0} gün', k) };
 }
 
 const pad = (n: number) => String(n).padStart(2, '0');

@@ -1,5 +1,6 @@
 import React from 'react';
 import type { BestOf } from '../hooks/useChat';
+import { t } from '../i18n';
 
 interface Props {
   group: BestOf;
@@ -17,20 +18,20 @@ export const BestOfPanel: React.FC<Props> = ({ group, busy, current, onOpen, onP
   return (
     <div className="bestof">
       <div className="bestof-head">
-        <span>⚖ Best-of-{group.attempts.length}</span>
+        <span>{t('⚖ Best-of-')}{group.attempts.length}</span>
         <span className="bestof-prompt" title={group.prompt}>{group.prompt}</span>
-        <button onClick={onCancel} title="Tüm denemeleri durdur; worktree'leri ve sohbetleri sil">Vazgeç</button>
+        <button onClick={onCancel} title={t('Tüm denemeleri durdur; worktree\'leri ve sohbetleri sil')}>{t('Vazgeç')}</button>
       </div>
       {group.attempts.map((a, i) => (
         <div key={a.id} className={`bestof-row ${a.id === current ? 'bestof-row--current' : ''}`}>
           <span className="bestof-n">{i + 1}</span>
           <span className="bestof-state">
-            {a.state === 'run' ? (busy[a.id] === 'ask' ? 'onay bekliyor' : 'çalışıyor…')
-              : a.state === 'error' ? 'hata' : a.stat?.split('\n').at(-1)?.trim() || 'değişiklik yok'}
+            {a.state === 'run' ? (busy[a.id] === 'ask' ? t('onay bekliyor') : t('çalışıyor…'))
+              : a.state === 'error' ? t('hata') : a.stat?.split('\n').at(-1)?.trim() || t('değişiklik yok')}
           </span>
           <span className="bestof-reply" title={[a.stat, a.reply].filter(Boolean).join('\n\n')}>{a.reply?.replace(/\s+/g, ' ').slice(0, 160)}</span>
-          <button onClick={() => onOpen(a.id)} disabled={a.id === current}>Aç</button>
-          <button onClick={() => onPick(a.id)} disabled={running} title={running ? 'Tüm denemelerin bitmesini bekle' : 'Bu denemeyi projeye al, diğerlerini sil'}>Seç</button>
+          <button onClick={() => onOpen(a.id)} disabled={a.id === current}>{t('Aç')}</button>
+          <button onClick={() => onPick(a.id)} disabled={running} title={running ? t('Tüm denemelerin bitmesini bekle') : t('Bu denemeyi projeye al, diğerlerini sil')}>{t('Seç')}</button>
         </div>
       ))}
     </div>

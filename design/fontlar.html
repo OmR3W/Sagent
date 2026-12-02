@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sagent font seçimi</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Host+Grotesk:wght@400..800&family=Funnel+Sans:wght@400..800&family=TASA+Orbiter:wght@400..800&family=Strichpunkt+Sans:wght@400..900&family=Recursive:wght@400..900&family=Geologica:wght@400..900&family=Alan+Sans:wght@400..900&family=Ysabeau+Office:wght@400..900&family=Akt:wght@400..900&family=Scoutie+Sans:wght@400..800&display=swap">
+<link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=technor@400,500,600,700,800,900&f[]=excon@400,500,600,700,800,900&display=swap">
+<style>
+:root {
+  --bg: #ecedef; --panel: #ffffff; --side: #f5f5f6; --line: #dcdde0;
+  --ink: #1b1c1f; --soft: #5d6068; --faint: #8b8e96; --hi: #e6e7ea;
+  --add: #1f7a45; --del: #b3261e; --btn: #1b1c1f; --btn-ink: #ffffff;
+  --code: "Cascadia Mono", Consolas, monospace;
+}
+:root[data-theme="dark"] {
+  --bg: #121316; --panel: #1b1c20; --side: #17181b; --line: #2c2e33;
+  --ink: #e7e8ea; --soft: #a3a6ad; --faint: #73767e; --hi: #26282d;
+  --add: #5cc98a; --del: #f0857c; --btn: #e7e8ea; --btn-ink: #1b1c1f;
+}
+* { box-sizing: border-box; margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", sans-serif; min-height: 100vh; display: grid; grid-template-columns: 300px 1fr; }
+
+/* sol: font listesi */
+.list { position: sticky; top: 0; height: 100vh; overflow: auto; padding: 20px 12px; display: flex; flex-direction: column; gap: 2px; border-right: 1px solid var(--line); }
+.list h1 { font-size: 15px; font-weight: 600; padding: 0 10px 4px; }
+.list p { font-size: 12.5px; color: var(--soft); padding: 0 10px 10px; }
+.font { all: unset; cursor: pointer; padding: 6px 10px; border-radius: 8px; display: grid; gap: 1px; }
+.font:hover { background: var(--hi); }
+.font:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+.font[aria-pressed="true"] { background: var(--panel); box-shadow: 0 0 0 1px var(--line); }
+.font b { font-size: 16px; font-weight: 600; }
+.font span { font-size: 12.5px; color: var(--soft); }
+.tools { padding: 0 10px 10px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.tools label { flex-basis: 100%; display: flex; gap: 8px; align-items: center; font-size: 12.5px; color: var(--soft); padding-bottom: 6px; }
+.tools input { flex: 1; accent-color: var(--ink); }
+.tools button { all: unset; cursor: pointer; font-size: 12.5px; padding: 5px 10px; border-radius: 6px; border: 1px solid var(--line); }
+.tools button[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+
+/* sağ: Sagent'tan bir kesit */
+.stage { padding: 28px 32px; display: flex; flex-direction: column; gap: 18px; min-width: 0; font-family: var(--f); }
+.big { display: grid; gap: 6px; }
+.big .name { font-size: 44px; font-weight: var(--w, 800); letter-spacing: -0.015em; line-height: 1.1; }
+.big .pangram { font-size: 20px; color: var(--soft); }
+.big .glyphs { font-size: 15px; color: var(--faint); letter-spacing: 0.02em; }
+.app { display: grid; grid-template-columns: 220px 1fr 250px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--panel); min-height: 470px; font-size: 13px; }
+.tree { background: var(--side); border-right: 1px solid var(--line); padding: 10px 0; }
+.tree .t { padding: 3px 14px; color: var(--soft); white-space: nowrap; }
+.tree .t.d { color: var(--ink); font-weight: 500; }
+.tree .t.on { background: var(--hi); color: var(--ink); }
+.tree .t.m::after { content: " D"; color: var(--add); font-size: 11.5px; }
+.chat { display: flex; flex-direction: column; min-width: 0; }
+.chat header { padding: 12px 18px; border-bottom: 1px solid var(--line); font-weight: 600; font-size: 14px; }
+.msgs { padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; flex: 1; font-size: 14px; line-height: 1.55; }
+.you { align-self: flex-end; background: var(--hi); padding: 8px 12px; border-radius: 10px; max-width: 80%; }
+.ai { max-width: 62ch; }
+.ai code { font: 12.5px var(--code); background: var(--hi); padding: 1px 4px; border-radius: 4px; }
+.tool { font-size: 13px; color: var(--soft); border-left: 2px solid var(--line); padding-left: 10px; }
+.tool .n { font-variant-numeric: tabular-nums; }
+.tool .a { color: var(--add); } .tool .r { color: var(--del); }
+.ask { display: flex; gap: 8px; align-items: center; }
+.ask button { font: inherit; font-size: 13px; font-weight: 500; padding: 6px 12px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer; }
+.ask button.yes { background: var(--btn); color: var(--btn-ink); border-color: var(--btn); }
+.composer { margin: 0 18px 16px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; color: var(--faint); display: flex; justify-content: space-between; }
+.set { border-left: 1px solid var(--line); padding: 12px 16px; display: flex; flex-direction: column; gap: 12px; }
+.set h2 { font-size: 14px; font-weight: 600; }
+.row { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.row small { display: block; color: var(--faint); font-size: 12px; line-height: 1.35; }
+.sw { width: 30px; height: 17px; border-radius: 9px; background: var(--line); position: relative; flex: none; }
+.sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: var(--panel); }
+.sw.on { background: var(--ink); } .sw.on::after { left: 15px; }
+.sel { border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; font-size: 12.5px; white-space: nowrap; }
+@media (max-width: 1100px) { .app { grid-template-columns: 180px 1fr; } .set { display: none; } }
+@media (max-width: 760px) { body { grid-template-columns: 1fr; } .list { border-right: 0; } .app { grid-template-columns: 1fr; } .tree { display: none; } }
+</style>
+</head>
+<body>
+<nav class="list" aria-label="Font adayları">
+  <h1>Arayüz fontu</h1>
+  <p>Hepsi az bilinen, Türkçe destekli fontlar. Birine tıkla ya da ↑ ↓ ile gez. Kod fontu sonraki adım; renkler de henüz nötr.</p>
+  <div class="tools">
+    <label>Başlık kalınlığı <input type="range" id="w" min="400" max="900" step="100" value="800"> <output id="wv">800</output></label>
+    <button data-theme="light" aria-pressed="true">Açık</button>
+    <button data-theme="dark" aria-pressed="false">Koyu</button>
+  </div>
+  <div id="fonts"></div>
+</nav>
+
+<main class="stage" id="stage">
+  <div class="big">
+    <div class="name" id="name"></div>
+    <div class="pangram">Pijamalı hasta yağız şoföre çabucak güvendi.</div>
+    <div class="glyphs">İSTANBUL ığdır Il1| O0 rn m 0123456789 +24 −7</div>
+  </div>
+
+  <div class="app">
+    <aside class="tree">
+      <div class="t d">electron</div>
+      <div class="t">&nbsp;&nbsp;&nbsp;agent</div>
+      <div class="t on m">&nbsp;&nbsp;&nbsp;cron.ts</div>
+      <div class="t">&nbsp;&nbsp;&nbsp;main.ts</div>
+      <div class="t">&nbsp;&nbsp;&nbsp;tools.ts</div>
+      <div class="t d">src</div>
+      <div class="t">&nbsp;&nbsp;&nbsp;App.tsx</div>
+      <div class="t">&nbsp;&nbsp;&nbsp;ayarlar.json</div>
+      <div class="t">&nbsp;&nbsp;&nbsp;görevler.md</div>
+      <div class="t">package.json</div>
+    </aside>
+
+    <section class="chat">
+      <header>Gece yarısı tetiklenen görevler</header>
+      <div class="msgs">
+        <div class="you">Gece yarısını geçen zamanlanmış işler neden iki kez çalışıyor?</div>
+        <div class="ai">Sorun <code>nextRun</code> hesabında: saat dilimi değişince aynı dakikayı iki kez yakalıyor. Son çalışma zamanını saklayıp karşılaştırmak yeterli.</div>
+        <div class="tool">cron.ts düzenlendi <span class="n"><span class="a">+12</span> <span class="r">−3</span></span></div>
+        <div class="ai">Testleri çalıştırmak için izin istiyorum: <code>node electron/cron.check.ts</code></div>
+        <div class="ask"><button class="yes">Çalıştır</button><button>Her zaman izin ver</button><button>Reddet</button></div>
+      </div>
+      <div class="composer"><span>Bir şey sor ya da / ile komut yaz</span><span>qwen 27B</span></div>
+    </section>
+
+    <aside class="set">
+      <h2>Ayarlar</h2>
+      <div class="row"><div>Otomatik onay<small>Dosya düzenlemelerini sormadan uygular</small></div><div class="sw on"></div></div>
+      <div class="row"><div>Düşünmeyi göster<small>Modelin akıl yürütmesi görünür</small></div><div class="sw"></div></div>
+      <div class="row"><div>Yazı boyutu</div><div class="sel">13 px</div></div>
+      <div class="row"><div>Sağlayıcı</div><div class="sel">Ollama</div></div>
+      <div class="row"><div>Bağlam penceresi</div><div class="sel">32.768</div></div>
+    </aside>
+  </div>
+</main>
+
+<script>
+const FONTS = [
+  ['Host Grotesk', '"Host Grotesk"', 'Türk tasarımcıların çizdiği grotesk; sade, net'],
+  ['Akt', 'Akt', '2026’da çıktı; düz, sağlam, kalında tok'],
+  ['Scoutie Sans', '"Scoutie Sans"', '2026’dan; sıcak ama ciddi'],
+  ['TASA Orbiter', '"TASA Orbiter"', 'Tayvan uzay ajansı için çizildi; sıkı, teknik'],
+  ['Strichpunkt Sans', '"Strichpunkt Sans"', 'Ayrıntıları tuhaf, rakamları kodcu'],
+  ['Recursive', 'Recursive', 'Aynı ailenin kod fontu da var; arayüz ve editör tek ses'],
+  ['Funnel Sans', '"Funnel Sans"', 'Metinde sakin, kalında sert ve köşeli'],
+  ['Geologica', 'Geologica', 'Geniş, açık; kalında çok güçlü'],
+  ['Alan Sans', '"Alan Sans"', 'Yuvarlak, dolgun, samimi'],
+  ['Ysabeau Office', '"Ysabeau Office"', 'Kaleme yakın hümanist; diğerlerinden en farklısı'],
+  ['Technor', 'Technor', 'Köşeli, makine gibi (Fontshare)'],
+  ['Excon', 'Excon', 'Geniş gövdeli, kalında etkileyici (Fontshare)'],
+];
+const box = document.getElementById('fonts'), stage = document.getElementById('stage');
+const btns = FONTS.map(([name, css, desc], i) => {
+  const b = document.createElement('button');
+  b.className = 'font';
+  b.style.fontFamily = css + ', sans-serif';
+  b.innerHTML = `<b>${name}</b><span>${desc}</span>`;
+  b.onclick = () => pick(i);
+  box.append(b);
+  return b;
+});
+let cur = 0;
+function pick(i) {
+  cur = (i + FONTS.length) % FONTS.length;
+  stage.style.setProperty('--f', FONTS[cur][1] + ', sans-serif');
+  document.getElementById('name').textContent = FONTS[cur][0];
+  btns.forEach((b, j) => b.setAttribute('aria-pressed', j === cur));
+  history.replaceState(null, '', '#' + cur);
+}
+addEventListener('keydown', e => {
+  if (e.key === 'ArrowDown') { e.preventDefault(); pick(cur + 1); btns[cur].focus(); }
+  if (e.key === 'ArrowUp') { e.preventDefault(); pick(cur - 1); btns[cur].focus(); }
+});
+document.querySelectorAll('.tools [data-theme]').forEach(b => b.onclick = () => {
+  document.documentElement.dataset.theme = b.dataset.theme;
+  document.querySelectorAll('.tools [data-theme]').forEach(x => x.setAttribute('aria-pressed', x === b));
+});
+const w = document.getElementById('w');
+w.oninput = () => { stage.style.setProperty('--w', w.value); document.getElementById('wv').value = w.value; };
+pick(+location.hash.slice(1) || 0);
+</script>
+</body>
+</html>

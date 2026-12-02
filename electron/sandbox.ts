@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { t } from './i18n.ts';
 
 const SOURCE = String.raw`// sandbox.exe -- <komut satırı>: komutu kısıtlı token ile çalıştırır; SAGENT_SB_RW (satır satır) klasörlerine yazabilir.
 using System;
@@ -142,11 +143,11 @@ function sandboxHelper(): string {
   const exe = path.join(os.tmpdir(), `sagent-sandbox-${hash}.exe`);
   if (!fs.existsSync(exe)) {
     const csc = path.join(process.env.WINDIR ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
-    if (!fs.existsSync(csc)) throw new Error(`Kum havuzu derlenemedi: ${csc} yok (.NET Framework 4)`);
+    if (!fs.existsSync(csc)) throw new Error(t('Kum havuzu derlenemedi: {0} yok (.NET Framework 4)', csc));
     const src = path.join(os.tmpdir(), `sagent-sandbox-${hash}.${process.pid}.cs`), tmp = `${src}.exe`;
     fs.writeFileSync(src, SOURCE);
     try { execFileSync(csc, ['-nologo', '-O', `-out:${tmp}`, src], { windowsHide: true, timeout: 60_000 }); }
-    catch (e: any) { throw new Error(`Kum havuzu derlenemedi: ${String(e.stdout ?? e.message).trim()}`); }
+    catch (e: any) { throw new Error(t('Kum havuzu derlenemedi: {0}', String(e.stdout ?? e.message).trim())); }
     finally { fs.rmSync(src, { force: true }); }
     try { fs.renameSync(tmp, exe); } catch { fs.rmSync(tmp, { force: true }); } // aynı anda derleyen başka Sagent kazandıysa onunki
   }
@@ -155,7 +156,7 @@ function sandboxHelper(): string {
 
 /** file+args'ı kum havuzunda çalışacak biçime çevirir: yazma yalnız dirs + kum havuzu TEMP'i. */
 export function sandboxed(file: string, args: string[], env: NodeJS.ProcessEnv, dirs: string[]): { file: string; args: string[]; env: NodeJS.ProcessEnv } {
-  if (process.platform !== 'win32') throw new Error('Kum havuzu yalnız Windows\'ta var');
+  if (process.platform !== 'win32') throw new Error(t('Kum havuzu yalnız Windows\'ta var'));
   const tmp = path.join(os.tmpdir(), 'sagent-sandbox-tmp');
   fs.mkdirSync(tmp, { recursive: true });
   return { file: sandboxHelper(), args: ['--', file, ...args], env: { ...env, TEMP: tmp, TMP: tmp, SAGENT_SB_RW: [...dirs, tmp].join('\n') } };

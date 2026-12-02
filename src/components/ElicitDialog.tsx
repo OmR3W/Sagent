@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { ElicitField, McpElicit } from '../types';
+import { t } from '../i18n';
 
 const initial = (f: ElicitField) =>
   f.kind === 'boolean' ? f.default === true : f.kind === 'multi' ? f.default ?? [] : f.default !== undefined ? String(f.default) : '';
@@ -55,7 +56,7 @@ const ElicitForm: React.FC<{ q: McpElicit }> = ({ q }) => {
         autoFocus={first}
         type={f.format === 'date' ? 'date' : 'text'}
         inputMode={f.kind === 'text' ? undefined : 'decimal'}
-        placeholder={f.format === 'date-time' ? '2026-01-31T09:00:00+03:00' : undefined}
+        placeholder={f.format === 'date-time' ? t('2026-01-31T09:00:00+03:00') : undefined}
         value={String(v ?? '')}
         onChange={e => set(f.key, e.target.value)}
       />
@@ -65,7 +66,7 @@ const ElicitForm: React.FC<{ q: McpElicit }> = ({ q }) => {
   return (
     <div className="settings-overlay" onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); reply('cancel'); } }}>
       <form className="settings-modal elicit-modal" noValidate onSubmit={e => { e.preventDefault(); reply('accept'); }}>
-        <div className="settings-header"><h3>{q.server} soruyor</h3></div>
+        <div className="settings-header"><h3>{q.server} {t('soruyor')}</h3></div>
         <p className="elicit-message">{q.message}</p>
         {'url' in q ? <code className="mcp-target">{q.url}</code> : q.fields.map((f, i) => (
           <div key={f.key} className="settings-group">
@@ -81,9 +82,9 @@ const ElicitForm: React.FC<{ q: McpElicit }> = ({ q }) => {
         ))}
         {error && <span className="settings-hint mcp-error">{error}</span>}
         <div className="permission-actions">
-          <button type="submit" className="perm-btn perm-btn--primary" autoFocus={'url' in q}>{'url' in q ? 'Adresi aç' : 'Gönder'}</button>
-          <button type="button" className="perm-btn" onClick={() => reply('decline')}>Reddet</button>
-          <button type="button" className="perm-btn" onClick={() => reply('cancel')}>Vazgeç</button>
+          <button type="submit" className="perm-btn perm-btn--primary" autoFocus={'url' in q}>{'url' in q ? t('Adresi aç') : t('Gönder')}</button>
+          <button type="button" className="perm-btn" onClick={() => reply('decline')}>{t('Reddet')}</button>
+          <button type="button" className="perm-btn" onClick={() => reply('cancel')}>{t('Vazgeç')}</button>
         </div>
       </form>
     </div>

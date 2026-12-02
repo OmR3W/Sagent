@@ -3,6 +3,7 @@ import type { FileItem } from '../types';
 import type { Git } from '../hooks/useGit';
 import type { GitFile } from '../text';
 import { dirName, joinPath, pathKey, samePath } from '../paths';
+import { t } from '../i18n';
 
 interface Props {
   root: string;
@@ -40,7 +41,7 @@ const gitCode = (f: GitFile) =>
   f.x === '?' ? 'U' : f.x === 'U' || f.y === 'U' || (f.x === f.y && 'AD'.includes(f.x)) ? '!'
   : f.x === 'A' ? 'A' : f.x === 'R' || f.y === 'R' ? 'R' : f.x === 'D' || f.y === 'D' ? 'D' : 'M';
 const RANK = 'UARDM!'; // klasör en ağır çocuğun rengini alır
-const GIT_TITLE: Record<string, string> = { U: 'izlenmiyor', A: 'eklendi', M: 'değişti', R: 'taşındı', D: 'silindi', '!': 'çakışma' };
+const GIT_TITLE: Record<string, string> = { U: t('izlenmiyor'), A: t('eklendi'), M: t('değişti'), R: t('taşındı'), D: t('silindi'), '!': t('çakışma') };
 
 const sortItems = (items: FileItem[]) =>
   items.filter(f => f.name !== '.git').sort((a, b) => (a.isDirectory === b.isDirectory ? a.name.localeCompare(b.name) : a.isDirectory ? -1 : 1));
@@ -105,7 +106,7 @@ export const FileTree: React.FC<Props> = ({ root, activeFile, contextFiles, mark
         const g = git.get('d:' + lp);
         return (
           <React.Fragment key={p}>
-            <button className={`fbtn dir${g ? ` g${RANK.indexOf(g)}` : ''}`} aria-expanded={open} onClick={() => toggle(p)} title={inside ? `${f.name}: içinde ajanın değiştirdiği dosyalar var` : p}>
+            <button className={`fbtn dir${g ? ` g${RANK.indexOf(g)}` : ''}`} aria-expanded={open} onClick={() => toggle(p)} title={inside ? t('{0}: içinde ajanın değiştirdiği dosyalar var', f.name) : p}>
               <span className="chev">›</span><span className="tt">{f.name}</span>{inside && <i className="ic wait" aria-hidden="true" />}
             </button>
             {open && <div className="tree">{render(p)}</div>}
@@ -118,16 +119,16 @@ export const FileTree: React.FC<Props> = ({ root, activeFile, contextFiles, mark
       const inContext = contextFiles.some(c => samePath(c, p));
       return (
         <div key={p} className="sitem">
-          <button className={`ses ${activeFile && samePath(activeFile, p) ? 'on' : ''}${g ? ` g${RANK.indexOf(g)}` : ''}`} onClick={() => onOpen(p)} title={mark ? `"${mark}" sohbeti değiştirdi; commit edilmedi` : g ? `${p} · ${GIT_TITLE[g]}` : p}>
+          <button className={`ses ${activeFile && samePath(activeFile, p) ? 'on' : ''}${g ? ` g${RANK.indexOf(g)}` : ''}`} onClick={() => onOpen(p)} title={mark ? t('"{0}" sohbeti değiştirdi; commit edilmedi', mark) : g ? `${p} · ${GIT_TITLE[g]}` : p}>
             <span className="fi" style={{ color }} aria-hidden="true">{glyph}</span>
             <span className="tt">{f.name}</span>
             {g && <span className="gs" aria-label={GIT_TITLE[g]}>{g}</span>}
-            {mark && <><i className="ic wait" aria-hidden="true" /><span className="sr">{mark} sohbeti değiştirdi</span></>}
+            {mark && <><i className="ic wait" aria-hidden="true" /><span className="sr">{mark} {t('sohbeti değiştirdi')}</span></>}
           </button>
           <button
             className={`tx fctx ${inContext ? 'on' : ''}`}
             onClick={() => onToggleContext(p)}
-            title={inContext ? 'Sohbet bağlamından çıkar' : 'Sohbete ekle (@)'}
+            title={inContext ? t('Sohbet bağlamından çıkar') : t('Sohbete ekle (@)')}
             aria-pressed={inContext}
           >
             @

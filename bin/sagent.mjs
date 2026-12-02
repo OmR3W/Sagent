@@ -8,7 +8,16 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 
-const args = process.argv.slice(2)
+// Electron, URL'ye benzeyen bir argümandan sonra gelen her argümanda sessizce çıkar (protokol işleyicisi enjeksiyonu
+// koruması). "--base-url http://x --model y" ya da "https://..." ile başlayan istem buna takılır; böyle değerler
+// "--ad=değer" olarak tek argümana katılır (Electron'un ölçütü: ":" öncesi harfle başlar, 1'den uzun, boşluksuz).
+const urlLike = a => { const k = a.indexOf(':'); return k > 1 && /^[a-z]\S*$/i.test(a.slice(0, k)) }
+const args = process.argv.slice(2).reduce((out, a) => {
+  const prev = out.at(-1)
+  if (urlLike(a) && prev?.startsWith('-') && !prev.includes('=')) out[out.length - 1] = `${prev}=${a}`
+  else out.push(a)
+  return out
+}, [])
 
 /** Borulanan girdi (cat dosya | sagent -p "özetle"). İstem argümanla verildiyse girdi 1 sn içinde başlamazsa beklenmez
  *  (kapanmayan stdin'li CI'da takılmasın). */
@@ -24,8 +33,8 @@ async function readStdin(hasPrompt) {
   })
 }
 
-const i = args.findIndex(a => a === '-p' || a === '--print')
-const hasPrompt = i >= 0 && !!args[i + 1] && !args[i + 1].startsWith('--')
+const i = args.findIndex(a => /^(-p|--print)(=|$)/.test(a))
+const hasPrompt = i >= 0 && (args[i].includes('=') || (!!args[i + 1] && !args[i + 1].startsWith('--')))
 const input = i >= 0 ? await readStdin(hasPrompt) : ''
 let stdinFile
 if (input.trim()) {

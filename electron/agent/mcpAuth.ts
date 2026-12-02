@@ -7,6 +7,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { auth, type OAuthClientProvider, type OAuthDiscoveryState } from '@modelcontextprotocol/sdk/client/auth.js';
 import type { OAuthClientInformationMixed, OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js';
+import { t } from '../i18n.ts';
 
 /** Dinamik istemci kaydı desteklemeyen sunucular için önceden kaydedilmiş istemci (Claude Code: --client-id, --callback-port). */
 export interface OAuthConfig {
@@ -25,7 +26,7 @@ interface AuthData {
 }
 
 export class NeedsAuthError extends Error {
-  constructor() { super('Giriş gerekli: Ayarlar → MCP → Giriş yap'); }
+  constructor() { super(t('Giriş gerekli: Ayarlar → MCP → Giriş yap')); }
 }
 
 let store: { file: string; encrypt(s: string): string; decrypt(s: string): string } | undefined;
@@ -98,7 +99,7 @@ export function authProvider(key: string, oauth: OAuthConfig | undefined, intera
     saveCodeVerifier: verifier => set({ verifier }),
     async codeVerifier() {
       const v = (await read(key)).verifier;
-      if (!v) throw new Error('PKCE doğrulayıcısı bulunamadı; girişi yeniden başlat.');
+      if (!v) throw new Error(t('PKCE doğrulayıcısı bulunamadı; girişi yeniden başlat.'));
       return v;
     },
     invalidateCredentials: scope => update(key, d => (scope === 'all' ? undefined : { ...d, [scope]: undefined })),
@@ -116,13 +117,13 @@ async function callbackServer(port: number, fallback: boolean, state: string) {
   const handler: http.RequestListener = (req, res) => {
     const p = new URL(req.url ?? '/', 'http://localhost').searchParams;
     if (!req.url?.startsWith('/callback') || p.get('state') !== state) {
-      res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' }).end('Geçersiz istek');
+      res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' }).end(t('Geçersiz istek'));
       return;
     }
     const error = p.get('error') ? [p.get('error'), p.get('error_description')].filter(Boolean).join(': ') : p.get('code') ? undefined : 'yetki kodu gelmedi';
     res.writeHead(error ? 400 : 200, { 'content-type': 'text/html; charset=utf-8' });
     res.end(`<!doctype html><meta charset="utf-8"><title>Sagent</title><p style="font:16px system-ui;margin:40px">${
-      error ? `Giriş başarısız: ${escapeHtml(error)}` : "Giriş tamamlandı. Bu sekmeyi kapatıp Sagent'a dönebilirsin."}</p>`);
+      error ? t('Giriş başarısız: {0}', escapeHtml(error)) : t('Giriş tamamlandı. Bu sekmeyi kapatıp Sagent\'a dönebilirsin.')}</p>`);
     settle(error ? { error } : { code: p.get('code')! });
   };
   const open: http.Server[] = [];
@@ -136,7 +137,7 @@ async function callbackServer(port: number, fallback: boolean, state: string) {
   try {
     actual = await listen(port, '127.0.0.1');
   } catch (e) {
-    if (!fallback || !port) throw new Error(`Geri dönüş portu ${port} açılamadı: ${(e as Error).message}`);
+    if (!fallback || !port) throw new Error(t('Geri dönüş portu {0} açılamadı: {1}', port, (e as Error).message));
     actual = await listen(0, '127.0.0.1'); // önceki port dolu: yeni portla istemci yeniden kaydolur
   }
   await listen(actual, '::1').catch(() => {}); // localhost IPv6'ya çözülürse; IPv6 yoksa sadece IPv4
@@ -149,7 +150,7 @@ async function callbackServer(port: number, fallback: boolean, state: string) {
 
 /** Tarayıcıda giriş yapılır, gelen yetki koduyla token alınıp saklanır. */
 export async function loginOAuth(key: string, serverUrl: string, oauth: OAuthConfig | undefined, openUrl: (url: string) => unknown, signal?: AbortSignal, timeoutMs = 300_000): Promise<void> {
-  if (!store) throw new Error('MCP giriş deposu yapılandırılmadı.');
+  if (!store) throw new Error(t('MCP giriş deposu yapılandırılmadı.'));
   const prev = (await read(key)).redirectUrl;
   const state = crypto.randomUUID();
   const cb = await callbackServer(oauth?.callbackPort ?? (prev ? Number(new URL(prev).port) || 0 : 0), !oauth?.callbackPort, state);
@@ -160,21 +161,21 @@ export async function loginOAuth(key: string, serverUrl: string, oauth: OAuthCon
       state,
       async open(url) {
         // Adres sunucunun meta verisinden gelir: tarayıcı dışında bir şey (dosya, özel protokol) açtırılmasın.
-        if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error(`Geçersiz yetkilendirme adresi: ${url.href}`);
+        if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error(t('Geçersiz yetkilendirme adresi: {0}', url.href));
         await openUrl(url.href);
       },
     });
     if ((await auth(provider, { serverUrl })) === 'AUTHORIZED') return; // geçerli token zaten varmış
     const r = await Promise.race([
       cb.result,
-      new Promise<never>((_, fail) => { timer = setTimeout(() => fail(new Error('Giriş zaman aşımına uğradı.')), timeoutMs); }),
+      new Promise<never>((_, fail) => { timer = setTimeout(() => fail(new Error(t('Giriş zaman aşımına uğradı.'))), timeoutMs); }),
       new Promise<never>((_, fail) => {
-        if (signal?.aborted) fail(new Error('Giriş iptal edildi.'));
-        signal?.addEventListener('abort', () => fail(new Error('Giriş iptal edildi.')), { once: true });
+        if (signal?.aborted) fail(new Error(t('Giriş iptal edildi.')));
+        signal?.addEventListener('abort', () => fail(new Error(t('Giriş iptal edildi.'))), { once: true });
       }),
     ]);
-    if (r.error) throw new Error(`Giriş başarısız: ${r.error}`);
-    if ((await auth(provider, { serverUrl, authorizationCode: r.code })) !== 'AUTHORIZED') throw new Error('Token alınamadı.');
+    if (r.error) throw new Error(t('Giriş başarısız: {0}', r.error));
+    if ((await auth(provider, { serverUrl, authorizationCode: r.code })) !== 'AUTHORIZED') throw new Error(t('Token alınamadı.'));
   } finally {
     clearTimeout(timer);
     cb.close();

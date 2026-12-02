@@ -3,6 +3,7 @@
 // gelince o dilin sağlayıcıları kaydolur (TS/JS'de Monaco'nun proje görmeyen kendi özellikleri aynı anda kapanır).
 import { monaco } from './monaco';
 import { applyTextEdits, type LspRange, type LspTextEdit } from './text';
+import { t } from './i18n';
 
 type Model = monaco.editor.ITextModel;
 export interface LspDiag { range: LspRange; severity?: number; message: string; source?: string; code?: string | number }
@@ -28,7 +29,7 @@ const md = (c: Json): monaco.IMarkdownString[] => (Array.isArray(c) ? c : [c]).f
   : x?.value ? [{ value: x.value }] : []);
 const docs = (d: Json) => (typeof d === 'string' ? d : d?.value ? { value: d.value } : undefined);
 
-let root: () => string | null = () => null;
+let roots: () => string[] = () => [];
 let open: (path: string, at?: monaco.IRange) => void = () => {};
 let onError: (message: string) => void = () => {};
 const enabled = new Set<string>();
@@ -46,7 +47,7 @@ function track(m: Model) {
   if (m.uri.scheme !== 'file' || previews.has(m.uri.toString())) return;
   const push = (text: string | null) => {
     if (text !== null) sent.set(m, m.getVersionId());
-    window.sagentAPI.lspSync(root(), fsPath(m.uri), text);
+    window.sagentAPI.lspSync(roots(), fsPath(m.uri), text);
   };
   let t: ReturnType<typeof setTimeout> | undefined;
   push(m.getValue());
@@ -59,10 +60,10 @@ function req(m: Model, method: string, params: Json): Promise<Json> {
   const v = m.getVersionId();
   const text = sent.get(m) === v ? null : m.getValue();
   sent.set(m, v);
-  return window.sagentAPI.lspRequest(root(), fsPath(m.uri), method, params, text);
+  return window.sagentAPI.lspRequest(roots(), fsPath(m.uri), method, params, text);
 }
 const doc = (p?: monaco.IPosition) => ({ textDocument: { uri: '' }, ...(p && { position: toPos(p.lineNumber, p.column) }) });
-const call = (file: string, method: string, params: Json): Promise<Json> => window.sagentAPI.lspRequest(root(), file, method, params, null);
+const call = (file: string, method: string, params: Json): Promise<Json> => window.sagentAPI.lspRequest(roots(), file, method, params, null);
 
 async function preview(path: string) {
   const uri = monaco.Uri.file(path), key = uri.toString();
@@ -102,7 +103,7 @@ async function applyWorkspaceEdit(edit: Json, collect = false): Promise<monaco.l
     }
     const res = await window.sagentAPI.readFile(p);
     const w = res.error ? res : await window.sagentAPI.writeFile(p, applyTextEdits(res.content, es));
-    if (w.error) onError(`${p} düzenlenemedi: ${w.error}`);
+    if (w.error) onError(t('{0} düzenlenemedi: {1}', p, w.error));
   }
   return out;
 }
@@ -168,7 +169,7 @@ function register(lang: string): monaco.IDisposable[] {
     L.registerRenameProvider(sel, {
       async provideRenameEdits(m, pos, newName) {
         const r = await req(m, 'textDocument/rename', { ...doc(pos), newName });
-        return r ? { edits: await applyWorkspaceEdit(r, true) } : { edits: [], rejectReason: 'Bu sembol yeniden adlandırılamıyor.' };
+        return r ? { edits: await applyWorkspaceEdit(r, true) } : { edits: [], rejectReason: t('Bu sembol yeniden adlandırılamıyor.') };
       },
     }),
     L.registerCodeActionProvider(sel, {
@@ -273,9 +274,42 @@ function enable(lang: string, subs: monaco.IDisposable[]) {
   d?.setDiagnosticsOptions({ ...d.getDiagnosticsOptions(), noSyntaxValidation: true }); // tanılar artık sunucudan
 }
 
+async function runAction(file: string, a: Json) {
+  if (typeof a.command === 'string') { await call(file, 'workspace/executeCommand', { command: a.command, arguments: a.arguments }); return; }
+  if (!a.edit && a.data !== undefined) a = (await call(file, 'codeAction/resolve', a)) ?? a;
+  if (a.edit) await applyWorkspaceEdit(a.edit);
+  if (a.command) await call(file, 'workspace/executeCommand', { command: a.command.command, arguments: a.command.arguments });
+}
+
+/** Kabul edilen Tab önerisinin getirdiği hatalar (tanımsız ad) için sunucu tek bir "import ekle" düzeltmesi sunuyorsa uygular.
+ * Birden çok aday varsa (aynı ad iki modülde) tahmin edilmez, ampul menüsünde kalır. */
+export async function autoImport(m: Model, range: monaco.IRange) {
+  const key = m.uri.toString();
+  if (!diagsOf.has(key)) return; // bu dilde LSP yok
+  const [dec] = m.deltaDecorations([], [{ range, options: { stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges } }]);
+  const tried = new Set<string>();
+  let last = diagsOf.get(key);
+  try {
+    for (let i = 0; i < 8; i++) {
+      // eşitleme (300 ms) + analiz sonrası yeni tanı listesi gelene dek bekle
+      for (let w = 0; w < 25 && diagsOf.get(key) === last; w++) await new Promise(r => setTimeout(r, 200));
+      if (m.isDisposed() || diagsOf.get(key) === last) return;
+      last = diagsOf.get(key);
+      const at = m.getDecorationRange(dec);
+      const d = at && last!.find(d => (d.severity ?? 1) === 1 && !tried.has(d.message) && monaco.Range.areIntersectingOrTouching(fromRange(d.range), at));
+      if (!d) return;
+      tried.add(d.message);
+      const acts: Json[] = (await req(m, 'textDocument/codeAction', { ...doc(), range: d.range, context: { diagnostics: [d], only: ['quickfix'], triggerKind: 2 } })) ?? [];
+      const imports = acts.filter(a => /import/i.test(a.title) && !/remove|delete|organi[sz]e|sil|kaldır/i.test(a.title) && !a.disabled);
+      if (imports.length === 1) await runAction(fsPath(m.uri), imports[0]);
+      else last = undefined; // düzenleme yok: sonraki hatayı beklemeden dene
+    }
+  } finally { if (!m.isDisposed()) m.deltaDecorations([dec], []); }
+}
+
 /** Editör açılınca bir kez: model eşitleme, tanılar, sağlayıcılar, dosyalar arası gezinme. */
-export function installLsp(o: { root: () => string | null; open: typeof open; onError: typeof onError }): monaco.IDisposable {
-  ({ root, open, onError } = o);
+export function installLsp(o: { roots: () => string[]; open: typeof open; onError: typeof onError }): monaco.IDisposable {
+  ({ roots, open, onError } = o);
   window.sagentAPI.lspReset(); // yeniden yüklemeden kalan bayat belgeler; IPC sırası sonraki eşitlemelerden önce işlenmesini sağlar
   const subs: monaco.IDisposable[] = [
     monaco.editor.onDidCreateModel(track),
@@ -286,12 +320,7 @@ export function installLsp(o: { root: () => string | null; open: typeof open; on
         return true;
       },
     }),
-    monaco.editor.registerCommand('sagent.lspAction', async (_acc, file: string, a: Json) => {
-      if (typeof a.command === 'string') { await call(file, 'workspace/executeCommand', { command: a.command, arguments: a.arguments }); return; }
-      if (!a.edit && a.data !== undefined) a = (await call(file, 'codeAction/resolve', a)) ?? a;
-      if (a.edit) await applyWorkspaceEdit(a.edit);
-      if (a.command) await call(file, 'workspace/executeCommand', { command: a.command.command, arguments: a.command.arguments });
-    }),
+    monaco.editor.registerCommand('sagent.lspAction', (_acc, file: string, a: Json) => runAction(file, a)),
     monaco.editor.registerCommand('sagent.lspCommand', (_acc, file: string, c: Json) =>
       call(file, 'workspace/executeCommand', { command: c.command, arguments: c.arguments })),
   ];

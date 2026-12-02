@@ -8,6 +8,7 @@ import type { Readable, Writable } from 'node:stream'
 import type { DebugConfig, DebugEvent, DebugFrame, DebugVar } from '../src/types.ts'
 import { which } from './agent/lsp.ts'
 import { killTree } from './agent/tools.ts'
+import { t } from './i18n.ts'
 
 // ponytail: tek iş parçacığı görünümü (son duran thread), preLaunchTask (derleme) yok, Go "remote" bağlanma yok.
 
@@ -17,11 +18,11 @@ export const DAP_TYPES: Record<string, DapKind> = { python: 'python', debugpy: '
 /** "Geçerli dosya" için uzantı → aile */
 export const FILE_KINDS: Record<string, DapKind> = { '.py': 'python', '.go': 'go' }
 
-const HINT: Record<DapKind, string> = {
-  python: 'Python hata ayıklayıcısı gerekli: pip install debugpy (başka yorumlayıcı için launch.json\'da "python" ver).',
-  go: 'Delve gerekli: go install github.com/go-delve/delve/cmd/dlv@latest (ya da launch.json\'da "debugAdapterPath").',
-  cpp: 'lldb-dap (LLVM) ya da gdb 14+ gerekli; PATH\'te değilse launch.json\'da "debugAdapterPath" ver.',
-}
+const HINT = (): Record<DapKind, string> => ({
+  python: t('Python hata ayıklayıcısı gerekli: pip install debugpy (başka yorumlayıcı için launch.json\'da "python" ver).'),
+  go: t('Delve gerekli: go install github.com/go-delve/delve/cmd/dlv@latest (ya da launch.json\'da "debugAdapterPath").'),
+  cpp: t('lldb-dap (LLVM) ya da gdb 14+ gerekli; PATH\'te değilse launch.json\'da "debugAdapterPath" ver.'),
+})
 
 interface Adapter { cmd: string; args: string[]; tcp: boolean }
 
@@ -32,7 +33,7 @@ function adapter(kind: DapKind, c: DebugConfig): Adapter | { error: string } {
     : kind === 'python' ? which(c.python ?? 'python') ?? (c.python ? null : which('python3') ?? which('py'))
     : kind === 'go' ? which('dlv') ?? which(path.join(process.env.GOPATH ?? path.join(os.homedir(), 'go'), 'bin', `dlv${exe}`))
     : which('lldb-dap') ?? which('lldb-vscode') ?? which('gdb')
-  if (!found) return { error: `${c.debugAdapterPath ?? c.python ?? { python: 'Python', go: 'dlv', cpp: 'Hata ayıklayıcı' }[kind]} bulunamadı. ${HINT[kind]}` }
+  if (!found) return { error: t('{0} bulunamadı. {1}', c.debugAdapterPath ?? c.python ?? { python: 'Python', go: 'dlv', cpp: t('Hata ayıklayıcı') }[kind], HINT()[kind]) }
   const args = c.debugAdapterArgs ?? (kind === 'python' ? ['-m', 'debugpy.adapter']
     : kind === 'go' ? ['dap', '--listen=127.0.0.1:0']
     : /gdb/i.test(path.basename(found)) ? ['-i=dap'] : [])
@@ -55,7 +56,7 @@ function launchArgs(kind: DapKind, c: DebugConfig, cwd: string): Record<string, 
   return a
 }
 
-const REASON: Record<string, string> = { breakpoint: 'kesme noktası', step: 'adım', exception: 'istisna', pause: 'duraklatıldı', entry: 'giriş', 'function breakpoint': 'fonksiyon kesme noktası' }
+const REASON = (): Record<string, string> => ({ breakpoint: t('kesme noktası'), step: t('adım'), exception: t('istisna'), pause: t('duraklatıldı'), entry: t('giriş'), 'function breakpoint': t('fonksiyon kesme noktası') })
 const STEP = { continue: 'continue', pause: 'pause', stepOver: 'next', stepInto: 'stepIn', stepOut: 'stepOut' } as const
 
 export interface DapSession {
@@ -79,8 +80,8 @@ export async function dapStart(kind: DapKind, c: DebugConfig, cwd: string, break
   let sock: net.Socket | undefined
 
   const early = new Promise<never>((_, rej) => {
-    proc.on('error', e => rej(new Error(`${a.cmd} çalıştırılamadı: ${e.message}`)))
-    proc.on('exit', ec => rej(new Error(`${path.basename(a.cmd)} başlamadan çıktı (kod ${ec}).\n${stderr.trim()}\n${HINT[kind]}`.replace(/\n+/g, '\n'))))
+    proc.on('error', e => rej(new Error(t('{0} çalıştırılamadı: {1}', a.cmd, e.message))))
+    proc.on('exit', ec => rej(new Error(t('{0} başlamadan çıktı (kod {1}).\n{2}\n{3}', path.basename(a.cmd), ec, stderr.trim(), HINT()[kind]).replace(/\n+/g, '\n'))))
   })
   early.catch(() => {})
   proc.stdin!.on('error', () => {})
@@ -91,7 +92,7 @@ export async function dapStart(kind: DapKind, c: DebugConfig, cwd: string, break
 
   let reader: Readable = proc.stdout!, writer: Writable = proc.stdin!
   const fail = (e: unknown) => { ended = true; killTree(proc); sock?.destroy(); return { error: (e as Error).message } }
-  const timeout = (ms: number, what: string) => new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`${what} ${ms / 1000} sn içinde yanıt vermedi.`)), ms).unref())
+  const timeout = (ms: number, what: string) => new Promise<never>((_, rej) => setTimeout(() => rej(new Error(t('{0} {1} sn içinde yanıt vermedi.', what, ms / 1000))), ms).unref())
 
   if (a.tcp) { // dlv dap: "DAP server listening at: 127.0.0.1:PORT"; programın çıktısı dlv'nin stdout'undan gelir
     try {
@@ -115,7 +116,7 @@ export async function dapStart(kind: DapKind, c: DebugConfig, cwd: string, break
     writer.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`)
   }
   const req = (command: string, args?: object) => new Promise<any>((res, rej) => {
-    if (proc.exitCode !== null) return rej(new Error('Adaptör kapalı'))
+    if (proc.exitCode !== null) return rej(new Error(t('Adaptör kapalı')))
     pending.set(++seq, { res, rej })
     write({ seq, type: 'request', command, arguments: args })
   })
@@ -130,7 +131,7 @@ export async function dapStart(kind: DapKind, c: DebugConfig, cwd: string, break
       id: String(f.id), name: f.name, file: f.source?.path ?? null, line: f.line, column: f.column,
       scopes: f.source?.path ? ((await req('scopes', { frameId: f.id }).catch(() => null))?.scopes ?? []).map((s: any) => toVar(s.name, '', s.variablesReference)) : [],
     })))
-    out({ type: 'paused', reason: REASON[b.reason] ?? b.description ?? b.reason, frames })
+    out({ type: 'paused', reason: REASON()[b.reason] ?? b.description ?? b.reason, frames })
   }
 
   const end = () => {
@@ -141,7 +142,7 @@ export async function dapStart(kind: DapKind, c: DebugConfig, cwd: string, break
       .catch(() => {}).finally(() => { killTree(proc); sock?.destroy() })
   }
   proc.on('exit', () => {
-    for (const p of pending.values()) p.rej(new Error('Adaptör kapandı'))
+    for (const p of pending.values()) p.rej(new Error(t('Adaptör kapandı')))
     pending.clear()
     end()
   })

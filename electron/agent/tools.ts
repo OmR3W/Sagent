@@ -13,7 +13,9 @@ import { mcpTool, mcpToolDefs } from './mcp.ts';
 import { skillPrompt, type AgentDef, type Skill } from './skills.ts';
 import type { InstructionRule } from './memory.ts';
 import type { LspAccess } from './lsp.ts';
+import { refresh as semanticRefresh, search as semanticSearch, type SemanticConfig } from './semantic.ts';
 import { CRON_TTL, fmtTime, nextRun, parseCron, type CronJob } from './cron.ts';
+import { t } from '../i18n.ts';
 
 export type Shell = 'bash' | 'powershell';
 
@@ -23,6 +25,10 @@ export interface ChatState {
   dirs?: string[];
   /** Ajan komutları kum havuzunda (Windows, ayar): yalnız çalışma alanına yazabilir. */
   sandbox?: boolean;
+  /** root projenin git worktree'siyse asıl proje klasörü. */
+  project?: string;
+  /** sagent -p: izleyen kullanıcı yok, soru sorulamaz, onay gerekenler reddedilir. */
+  headless?: boolean;
   /** bash aracının kalıcı çalışma dizini (sadece baştaki `cd` değiştirir). */
   cwd: string;
   /** Okunan dosyalar → okunduğu andaki mtime. Düzenlemeden önce okunmuş ve o arada değişmemiş olmalı. */
@@ -91,9 +97,15 @@ export interface ToolContext {
   browser?: BrowserAccess;
   /** Model görsel görebilir (ayar): read_file görselleri modele gönderir. */
   vision?: boolean;
+  /** web_search arka ucu (ayar); yoksa DuckDuckGo. */
+  search?: SearchConfig;
+  /** codebase_search: yerel embedding sunucusu ve indeks klasoru; yoksa arac sunulmaz. */
+  semantic?: SemanticConfig;
   /** Bu çağrının canlı çıktısı (bash): arayüz komut sürerken son satırları gösterir. */
   onOutput?: (text: string) => void;
 }
+
+export interface SearchConfig { provider?: 'duckduckgo' | 'searxng' | 'brave'; url?: string; key?: string }
 
 /** browser aracının eylemlerini çalıştıran taraf (electron/browser.ts). cap: sonuç metninin karakter sınırı. */
 export interface BrowserAccess {
@@ -198,7 +210,7 @@ function readNotebook(raw: string, cap: number, vision: boolean): ToolResult {
   });
   return {
     content: clipMiddle(`Jupyter notebook${lang ? ` (${lang})` : ''}, ${cells.length} cells. Edit cells with notebook_edit using the cell id.\n\n${cells.join('\n\n')}`, cap),
-    meta: { summary: `${cells.length} hücre` },
+    meta: { summary: t('{0} hücre', cells.length) },
     images: images.length ? images : undefined,
   };
 }
@@ -206,7 +218,7 @@ function readNotebook(raw: string, cap: number, vision: boolean): ToolResult {
 /** Proje içi okumalar da buradan geçer: izin kuralları (deny/ask) uygulanabilsin. */
 async function allowRead(ctx: ToolContext, abs: string): Promise<ToolResult | null> {
   const inside = inWorkspace(ctx.chat, abs);
-  const d = await ctx.permit({ kind: 'read', key: inside ? undefined : 'read-outside', path: abs, request: { tool: 'read', title: `${inside ? 'Oku' : 'Proje dışını oku'}: ${abs}` } });
+  const d = await ctx.permit({ kind: 'read', key: inside ? undefined : 'read-outside', path: abs, request: { tool: 'read', title: `${inside ? 'Oku' : t('Proje dışını oku')}: ${abs}` } });
   return d.allow ? null : denied(d);
 }
 
@@ -244,10 +256,10 @@ async function writeTracked(ctx: ToolContext, abs: string, data: Buffer) {
 /** Dosyanın okunduktan sonra değişmediğini doğrular. */
 async function staleCheck(ctx: ToolContext, abs: string, p: string): Promise<ToolResult | null> {
   const readAt = ctx.chat.reads.get(abs);
-  if (readAt === undefined) return err(`You must read ${p} with read_file before modifying it.`, 'Önce okunmalı');
+  if (readAt === undefined) return err(`You must read ${p} with read_file before modifying it.`, t('Önce okunmalı'));
   if ((await fs.stat(abs)).mtimeMs !== readAt) {
     ctx.chat.reads.delete(abs);
-    return err(`${p} was modified since you last read it. Read it again before editing.`, 'Dosya değişmiş');
+    return err(`${p} was modified since you last read it. Read it again before editing.`, t('Dosya değişmiş'));
   }
   return null;
 }
@@ -440,7 +452,7 @@ export function listTasks(chat: ChatState): { id: string; kind: 'bash' | 'agent'
   return [
     ...[...background].filter(([, b]) => b.chat === chat).map(([id, b]) => ({ id, kind: 'bash' as const, label: b.command, running: b.code === null })),
     ...[...agentTasks].filter(([, t]) => t.chat === chat).map(([id, t]) => ({ id, kind: 'agent' as const, label: `${t.name}: ${t.description}`, running: !t.result })),
-    ...chat.crons.map(j => ({ id: j.id, kind: 'cron' as const, label: `${j.cron}${j.recurring ? '' : ' (bir kez)'} · ${j.prompt}`, running: true })),
+    ...chat.crons.map(j => ({ id: j.id, kind: 'cron' as const, label: `${j.cron}${j.recurring ? '' : t(' (bir kez)')} · ${j.prompt}`, running: true })),
   ];
 }
 
@@ -554,22 +566,22 @@ const TOOLS: Record<string, Tool> = {
       const blocked = await allowRead(ctx, abs);
       if (blocked) return blocked;
       const st = await fs.stat(abs).catch(() => null);
-      if (!st) return err(`File not found: ${a.path}`, 'Bulunamadı');
+      if (!st) return err(`File not found: ${a.path}`, t('Bulunamadı'));
       if (st.isDirectory()) return err(`${a.path} is a directory. Use glob to list its files.`);
       const ext = path.extname(abs).toLowerCase();
       const mime = IMAGE_TYPES[ext];
       if (mime) {
-        if (!ctx.vision) return err(`${a.path} is an image, and image input is off (Settings → vision). Ask the user to describe it or turn it on.`, 'Görsel (kapalı)');
-        if (st.size > MAX_IMAGE) return err(`${a.path} is larger than 5 MB.`, 'Görsel çok büyük');
-        return { content: `Image ${relOf(ctx, abs)} (${Math.round(st.size / 1024)} KB) is attached.`, images: [`data:${mime};base64,${(await fs.readFile(abs)).toString('base64')}`], meta: { summary: 'Görsel' } };
+        if (!ctx.vision) return err(`${a.path} is an image, and image input is off (Settings → vision). Ask the user to describe it or turn it on.`, t('Görsel (kapalı)'));
+        if (st.size > MAX_IMAGE) return err(`${a.path} is larger than 5 MB.`, t('Görsel çok büyük'));
+        return { content: `Image ${relOf(ctx, abs)} (${Math.round(st.size / 1024)} KB) is attached.`, images: [`data:${mime};base64,${(await fs.readFile(abs)).toString('base64')}`], meta: { summary: t('Görsel') } };
       }
       const buf = await fs.readFile(abs);
-      if (ext === '.pdf') return readPdf(buf, a.pages, ctx.resultCap).catch(e => err(`Could not read the PDF: ${e?.message ?? e}`, 'PDF okunamadı'));
-      if (isBinary(buf)) return err(`${a.path} is a binary file.`, 'İkili dosya');
+      if (ext === '.pdf') return readPdf(buf, a.pages, ctx.resultCap).catch(e => err(`Could not read the PDF: ${e?.message ?? e}`, t('PDF okunamadı')));
+      if (isBinary(buf)) return err(`${a.path} is a binary file.`, t('İkili dosya'));
       ctx.chat.reads.set(abs, st.mtimeMs);
       if (ext === '.ipynb') return readNotebook(decode(buf).text, ctx.resultCap, !!ctx.vision);
       const lines = decode(buf).text.split(/\r?\n/);
-      if (lines.length === 1 && !lines[0]) return { content: '(file is empty)', meta: { summary: 'Boş dosya' } };
+      if (lines.length === 1 && !lines[0]) return { content: '(file is empty)', meta: { summary: t('Boş dosya') } };
       const from = Math.max(1, Number(a.offset) || 1);
       const slice = lines.slice(from - 1, from - 1 + Math.max(1, Number(a.limit) || 2000));
       if (!slice.length) return err(`offset ${from} is past the end of the file (${lines.length} lines).`);
@@ -580,7 +592,7 @@ const TOOLS: Record<string, Tool> = {
       }
       const last = from + shown - 1;
       if (last < lines.length) text += `\n\n[Showing lines ${from}-${last} of ${lines.length}. Use offset=${last + 1} to read more.]`;
-      return { content: text, meta: { summary: `${shown} satır${last < lines.length || from > 1 ? ` (${from}-${last} / ${lines.length})` : ''}` } };
+      return { content: text, meta: { summary: t('{0} satır{1}', shown, last < lines.length || from > 1 ? ` (${from}-${last} / ${lines.length})` : '') } };
     },
   },
 
@@ -598,16 +610,16 @@ const TOOLS: Record<string, Tool> = {
     },
     async run(a, ctx) {
       const abs = resolvePath(ctx, a.path);
-      if (!fsSync.existsSync(abs)) return err(`File not found: ${a.path}. Use write_file to create new files.`, 'Bulunamadı');
+      if (!fsSync.existsSync(abs)) return err(`File not found: ${a.path}. Use write_file to create new files.`, t('Bulunamadı'));
       const stale = await staleCheck(ctx, abs, a.path);
       if (stale) return stale;
       const buf = await fs.readFile(abs);
       const { text: raw, enc } = decode(buf);
       const result = applyEdit(raw, String(a.old_string), String(a.new_string), !!a.replace_all);
-      if ('error' in result) return err(result.error, 'Eşleşme yok');
+      if ('error' in result) return err(result.error, t('Eşleşme yok'));
       const rel = relOf(ctx, abs);
       const diff = { path: rel, startLine: result.startLine, removed: result.removed, added: result.added };
-      const d = await ctx.permit({ kind: 'edit', path: abs, request: { tool: 'edit_file', title: `Düzenle: ${rel}`, diff } });
+      const d = await ctx.permit({ kind: 'edit', path: abs, request: { tool: 'edit_file', title: t('Düzenle: {0}', rel), diff } });
       if (!d.allow) return denied(d);
       checkpoint(ctx, abs, buf);
       await writeTracked(ctx, abs, encode(result.text, enc));
@@ -618,7 +630,7 @@ const TOOLS: Record<string, Tool> = {
       const diags = await ctx.lsp?.diagnose(abs, result.text, ctx.signal) ?? '';
       return {
         content: `Edited ${rel}${count}. Snippet of the result:\n${clipMiddle(snippet, ctx.resultCap)}${diags && `\n\n${diags}`}`,
-        meta: { summary: `+${result.added.length} -${result.removed.length} satır${result.count > 1 ? `, ${result.count} yer` : ''}`, diff },
+        meta: { summary: t('+{0} -{1} satır{2}', result.added.length, result.removed.length, result.count > 1 ? `, ${result.count} yer` : ''), diff },
       };
     },
   },
@@ -646,14 +658,14 @@ const TOOLS: Record<string, Tool> = {
       const rel = relOf(ctx, abs);
       const d = await ctx.permit({
         kind: 'edit', path: abs,
-        request: { tool: 'write_file', title: `${st ? 'Üzerine yaz' : 'Oluştur'}: ${rel}`, path: rel, before: old?.text.replace(/\r\n/g, '\n') ?? '', after: content.replace(/\r\n/g, '\n') },
+        request: { tool: 'write_file', title: `${st ? t('Üzerine yaz') : t('Oluştur')}: ${rel}`, path: rel, before: old?.text.replace(/\r\n/g, '\n') ?? '', after: content.replace(/\r\n/g, '\n') },
       });
       if (!d.allow) return denied(d);
       checkpoint(ctx, abs, before);
       await writeTracked(ctx, abs, encode(content, old?.enc ?? 'utf8'));
       const n = content.split('\n').length;
       const diags = await ctx.lsp?.diagnose(abs, content, ctx.signal) ?? '';
-      return { content: `${st ? 'Overwrote' : 'Created'} ${rel} (${n} lines).${diags && `\n\n${diags}`}`, meta: { summary: `${n} satır ${st ? 'yazıldı' : 'oluşturuldu'}` } };
+      return { content: `${st ? 'Overwrote' : 'Created'} ${rel} (${n} lines).${diags && `\n\n${diags}`}`, meta: { summary: t('{0} satır {1}', n, st ? t('yazıldı') : t('oluşturuldu')) } };
     },
   },
 
@@ -673,7 +685,7 @@ const TOOLS: Record<string, Tool> = {
     async run(a, ctx) {
       const abs = resolvePath(ctx, a.path);
       if (path.extname(abs).toLowerCase() !== '.ipynb') return err('notebook_edit only edits .ipynb files; use edit_file for other files.');
-      if (!fsSync.existsSync(abs)) return err(`File not found: ${a.path}`, 'Bulunamadı');
+      if (!fsSync.existsSync(abs)) return err(`File not found: ${a.path}`, t('Bulunamadı'));
       const stale = await staleCheck(ctx, abs, a.path);
       if (stale) return stale;
       const buf = await fs.readFile(abs);
@@ -684,13 +696,13 @@ const TOOLS: Record<string, Tool> = {
       const mode = ['insert', 'delete'].includes(a.edit_mode) ? a.edit_mode as 'insert' | 'delete' : 'replace';
       const id = a.cell_id === undefined || a.cell_id === null ? '' : String(a.cell_id);
       const at = id ? cells.findIndex((c, i) => (c.id ?? String(i)) === id) : -1;
-      if ((mode !== 'insert' || id) && at < 0) return err(`Cell "${id}" not found. Cell ids: ${cells.map((c, i) => c.id ?? i).join(', ')}`, 'Hücre yok');
+      if ((mode !== 'insert' || id) && at < 0) return err(`Cell "${id}" not found. Cell ids: ${cells.map((c, i) => c.id ?? i).join(', ')}`, t('Hücre yok'));
       const source = String(a.new_source ?? '');
       const type = a.cell_type === 'markdown' ? 'markdown' : a.cell_type === 'code' ? 'code' : undefined;
       const before = mode === 'insert' ? '' : cellSource(cells[at].source);
       const rel = relOf(ctx, abs);
-      const label = mode === 'insert' ? 'yeni hücre' : `hücre ${id}`;
-      const d = await ctx.permit({ kind: 'edit', path: abs, request: { tool: 'notebook_edit', title: `Notebook ${mode === 'delete' ? 'sil' : 'düzenle'}: ${rel} (${label})`, before, after: mode === 'delete' ? '' : source } });
+      const label = mode === 'insert' ? t('yeni hücre') : t('hücre {0}', id);
+      const d = await ctx.permit({ kind: 'edit', path: abs, request: { tool: 'notebook_edit', title: t('Notebook {0}: {1} ({2})', mode === 'delete' ? t('sil') : t('düzenle'), rel, label), before, after: mode === 'delete' ? '' : source } });
       if (!d.allow) return denied(d);
       if (mode === 'delete') cells.splice(at, 1);
       else if (mode === 'insert') {
@@ -711,7 +723,7 @@ const TOOLS: Record<string, Tool> = {
       if (raw.includes('\r\n')) out = out.replace(/\n/g, '\r\n');
       checkpoint(ctx, abs, buf);
       await writeTracked(ctx, abs, encode(out, enc));
-      return { content: `${mode === 'delete' ? 'Deleted' : mode === 'insert' ? 'Inserted' : 'Replaced'} ${label === 'yeni hücre' ? 'a new cell' : `cell ${id}`} in ${rel}. It now has ${cells.length} cells.`, meta: { summary: mode === 'delete' ? 'Hücre silindi' : mode === 'insert' ? 'Hücre eklendi' : 'Hücre değişti' } };
+      return { content: `${mode === 'delete' ? 'Deleted' : mode === 'insert' ? 'Inserted' : 'Replaced'} ${mode === 'insert' ? 'a new cell' : `cell ${id}`} in ${rel}. It now has ${cells.length} cells.`, meta: { summary: mode === 'delete' ? t('Hücre silindi') : mode === 'insert' ? t('Hücre eklendi') : t('Hücre değişti') } };
     },
   },
 
@@ -729,7 +741,7 @@ const TOOLS: Record<string, Tool> = {
     async run(a, ctx) {
       if (!ctx.lsp) return err('Language servers are turned off.');
       const abs = resolvePath(ctx, a.path);
-      if (!fsSync.existsSync(abs)) return err(`File not found: ${a.path}`, 'Bulunamadı');
+      if (!fsSync.existsSync(abs)) return err(`File not found: ${a.path}`, t('Bulunamadı'));
       const blocked = await allowRead(ctx, abs);
       if (blocked) return blocked;
       const r = await ctx.lsp.query(String(a.operation), abs, Number(a.line) || 0, String(a.symbol ?? '').trim(), ctx.signal);
@@ -762,11 +774,11 @@ const TOOLS: Record<string, Tool> = {
       };
       let found = await find(pattern);
       if (!found.length && !pattern.includes('/')) found = await find(`**/${pattern}`);
-      if (!found.length) return { content: 'No files found.', meta: { summary: 'Sonuç yok' } };
+      if (!found.length) return { content: 'No files found.', meta: { summary: t('Sonuç yok') } };
       found.sort((x, y) => y.mtime - x.mtime);
       const list = found.slice(0, 100).map(f => relOf(ctx, f.abs)).join('\n');
       const more = found.length > 100 ? `\n\n[${found.length} files matched; showing the 100 most recent. Use a more specific pattern.]` : '';
-      return { content: clipMiddle(list + more, ctx.resultCap), meta: { summary: `${found.length} dosya` } };
+      return { content: clipMiddle(list + more, ctx.resultCap), meta: { summary: t('{0} dosya', found.length) } };
     },
   },
 
@@ -833,8 +845,8 @@ const TOOLS: Record<string, Tool> = {
       };
       if (st.isDirectory()) await walk(base); else await searchFile(base);
 
-      if (!out.length) return { content: 'No matches found.', meta: { summary: 'Sonuç yok' } };
-      const summary = mode === 'files_with_matches' ? `${files} dosya` : `${matches} eşleşme, ${files} dosya`;
+      if (!out.length) return { content: 'No matches found.', meta: { summary: t('Sonuç yok') } };
+      const summary = mode === 'files_with_matches' ? t('{0} dosya', files) : t('{0} eşleşme, {1} dosya', matches, files);
       return { content: clipMiddle(out.join('\n'), ctx.resultCap), meta: { summary } };
     },
   },
@@ -880,7 +892,7 @@ const TOOLS: Record<string, Tool> = {
         if (b.code !== null) reported(b.chat, id);
         return {
           content: `Started in background with id ${id}. ${bgStatus(b)}\nOutput so far:\n${clipMiddle(first, ctx.resultCap) || '(none)'}`,
-          meta: { summary: `${id} ${b.code === null ? 'çalışıyor' : `bitti (kod ${b.code})`}`, isError: !!b.code },
+          meta: { summary: `${id} ${b.code === null ? t('çalışıyor') : t('bitti (kod {0})', b.code)}`, isError: !!b.code },
         };
       }
 
@@ -892,7 +904,7 @@ const TOOLS: Record<string, Tool> = {
       else if (r.aborted) content += '\n[Interrupted by the user.]';
       else if (r.code) content += `\n[Exit code: ${r.code}]`;
       const n = r.output.trim() ? r.output.trimEnd().split('\n').length : 0;
-      const summary = r.timedOut ? `${timeout} sn zaman aşımı` : r.aborted ? 'Durduruldu' : r.code ? `çıkış kodu ${r.code}` : n ? `${n} satır çıktı` : 'çıktı yok';
+      const summary = r.timedOut ? t('{0} sn zaman aşımı', timeout) : r.aborted ? 'Durduruldu' : r.code ? t('çıkış kodu {0}', r.code) : n ? t('{0} satır çıktı', n) : t('çıktı yok');
       return { content, meta: { summary, isError: r.timedOut || !!r.code } };
     },
   },
@@ -909,18 +921,18 @@ const TOOLS: Record<string, Tool> = {
       }, ['id']),
     },
     async run(a, ctx) {
-      const id = String(a.id), b = background.get(id), t = agentTasks.get(id);
-      if (t) {
+      const id = String(a.id), b = background.get(id), task = agentTasks.get(id);
+      if (task) {
         const wait = a.timeout !== undefined ? Math.min(600, Math.max(1, Number(a.timeout) || ctx.timeoutSec)) : 0;
-        if (!t.result && wait) {
+        if (!task.result && wait) {
           let timer: ReturnType<typeof setTimeout> | undefined;
           const stop = new Promise<void>(res => { timer = setTimeout(res, wait * 1000); ctx.signal.addEventListener('abort', () => res(), { once: true }); });
-          await Promise.race([t.done, stop]);
+          await Promise.race([task.done, stop]);
           clearTimeout(timer);
         }
-        if (!t.result) return { content: `Status: running (subagent ${t.name}: ${t.description})${wait ? ` after waiting ${wait}s` : ''}. Its report will be delivered to you automatically when it finishes.`, meta: { summary: 'alt ajan çalışıyor' } };
-        reported(t.chat, id);
-        return { content: `Status: ${t.result.meta?.isError ? 'failed' : 'finished'}.\n${clipMiddle(t.result.content, ctx.resultCap)}`, meta: { summary: t.result.meta?.summary ?? 'bitti', isError: t.result.meta?.isError } };
+        if (!task.result) return { content: `Status: running (subagent ${task.name}: ${task.description})${wait ? ` after waiting ${wait}s` : ''}. Its report will be delivered to you automatically when it finishes.`, meta: { summary: t('alt ajan çalışıyor') } };
+        reported(task.chat, id);
+        return { content: `Status: ${task.result.meta?.isError ? 'failed' : 'finished'}.\n${clipMiddle(task.result.content, ctx.resultCap)}`, meta: { summary: task.result.meta?.summary ?? 'bitti', isError: task.result.meta?.isError } };
       }
       if (!b) return err(`No background task with id ${id}. Known: ${[...background.keys(), ...agentTasks.keys()].join(', ') || 'none'}`);
       let re: RegExp | undefined;
@@ -935,7 +947,7 @@ const TOOLS: Record<string, Tool> = {
       const note = matched ? `Matched /${a.wait_for}/.` : wait && b.code === null ? `Still running after waiting ${wait}s${re ? ` (no match for /${a.wait_for}/)` : ''}.` : '';
       return {
         content: `${bgStatus(b)}${note ? ` ${note}` : ''}\n${clipMiddle(text, ctx.resultCap) || '(no new output)'}`,
-        meta: { summary: matched ? 'eşleşti' : b.code !== null ? `bitti (kod ${b.code})` : wait ? `${wait} sn doldu, çalışıyor` : 'çalışıyor' },
+        meta: { summary: matched ? t('eşleşti') : b.code !== null ? t('bitti (kod {0})', b.code) : wait ? t('{0} sn doldu, çalışıyor', wait) : t('çalışıyor') },
       };
     },
   },
@@ -968,7 +980,7 @@ const TOOLS: Record<string, Tool> = {
       })).filter((t: Todo) => t.content);
       ctx.chat.todos = todos;
       const done = todos.filter(t => t.status === 'completed').length;
-      return { content: 'Todo list updated. Keep it current as you work.', meta: { summary: `${done}/${todos.length} tamamlandı`, todos } };
+      return { content: 'Todo list updated. Keep it current as you work.', meta: { summary: t('{0}/{1} tamamlandı', done, todos.length), todos } };
     },
   },
 
@@ -982,7 +994,7 @@ const TOOLS: Record<string, Tool> = {
       let url: URL;
       try { url = new URL(String(a.url)); } catch { return err('Invalid URL.'); }
       if (!/^https?:$/.test(url.protocol)) return err('Only http and https URLs are supported.');
-      const d = await ctx.permit({ kind: 'fetch', key: `fetch:${url.hostname}`, request: { tool: 'web_fetch', title: `Web sayfası: ${url.hostname}`, url: url.href } });
+      const d = await ctx.permit({ kind: 'fetch', key: `fetch:${url.hostname}`, request: { tool: 'web_fetch', title: t('Web sayfası: {0}', url.hostname), url: url.href } });
       if (!d.allow) return denied(d);
       const res = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'text/html,text/plain,application/json;q=0.9,*/*;q=0.5' }, signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(20_000)]) });
       const type = res.headers.get('content-type') ?? '';
@@ -998,8 +1010,8 @@ const TOOLS: Record<string, Tool> = {
     mutating: true, // tıklama/yazma sayfada iş yapabilir (form gönderme)
     def: {
       name: 'browser',
-      description: `Control the built-in browser panel (the user sees it), e.g. to check a web UI on the dev server you started. Actions:
-- open: load url and return a snapshot
+      description: `Control the built-in browser panel (the user sees it), e.g. to check a web UI on the dev server you started, or to show an HTML file you wrote (simulation, animation, game, chart, visual demo). Actions:
+- open: load url, or a project file given as path (live preview: no server needed, ES modules/fetch/relative files work, the panel reloads by itself when files in that folder change), and return a snapshot
 - snapshot: URL, title, numbered interactive elements and the visible page text
 - click: click element ref from the latest snapshot
 - type: replace the value of element ref with text; submit=true presses Enter
@@ -1009,6 +1021,7 @@ const TOOLS: Record<string, Tool> = {
       parameters: obj({
         action: { type: 'string', enum: ['open', 'snapshot', 'click', 'type', 'console', 'eval', 'screenshot'], description: 'What to do' },
         url: str('open: full http(s) URL, e.g. http://localhost:5173'),
+        path: str('open: an HTML (or SVG) file in the workspace to preview instead of url, e.g. sim/index.html'),
         ref: int('click/type: element number from the snapshot'),
         text: str('type: text to enter'),
         submit: bool('type: press Enter after typing'),
@@ -1017,13 +1030,18 @@ const TOOLS: Record<string, Tool> = {
     },
     async run(a, ctx) {
       if (!ctx.browser) return err('The browser is not available here.');
-      if (a.action === 'open') {
+      if (a.action === 'open' && a.path) {
+        const abs = resolvePath(ctx, a.path);
+        if (!inWorkspace(ctx.chat, abs)) return err(`${a.path} is outside the workspace; only workspace files can be previewed.`);
+        if (!fsSync.existsSync(abs)) return err(`${a.path} does not exist. Write the file first.`);
+        a = { ...a, path: abs, url: undefined };
+      } else if (a.action === 'open') {
         let url: URL;
         try { url = new URL(String(a.url)); } catch { return err('open needs a full http(s) URL.'); }
         if (!/^https?:$/.test(url.protocol)) return err('Only http and https URLs are supported.');
         // ponytail: izin yalnız open'da; sayfadaki bağlantıyla başka siteye geçilirse sorulmaz.
         if (!isLocalHost(url.hostname)) {
-          const d = await ctx.permit({ kind: 'fetch', key: `fetch:${url.hostname}`, request: { tool: 'browser', title: `Tarayıcı: ${url.hostname}`, url: url.href } });
+          const d = await ctx.permit({ kind: 'fetch', key: `fetch:${url.hostname}`, request: { tool: 'browser', title: t('Tarayıcı: {0}', url.hostname), url: url.href } });
           if (!d.allow) return denied(d);
         }
       }
@@ -1032,6 +1050,34 @@ const TOOLS: Record<string, Tool> = {
     },
   },
 
+  codebase_search: {
+    def: {
+      name: 'codebase_search',
+      description: `Semantic code search: finds code by meaning rather than exact text, across the project and workspace folders.
+Use it when you don't know the exact names, e.g. "where are user sessions persisted?" or "retry logic for HTTP requests". Use grep for exact strings or symbol names.
+Returns the best-matching file regions with line ranges and their code. The index updates itself; the first search in a large project can take a while.`,
+      parameters: obj({ query: str('What the code does, in natural language'), max_results: int('Number of regions to return (default 6, max 15)') }, ['query']),
+    },
+    async run(a, ctx) {
+      if (!ctx.semantic) return err('Semantic search is not configured (Settings → Agent → embedding model).');
+      const roots = [ctx.chat.root, ...ctx.chat.dirs ?? []];
+      for (const r of roots) { const blocked = await allowRead(ctx, r); if (blocked) return blocked; }
+      const indexes = [];
+      for (const root of roots) {
+        const idx = await semanticRefresh(ctx.semantic, root, await listProjectFiles(root), (d, total) => ctx.onOutput?.(t('İndeksleniyor ({0}): {1}/{2} parça', path.basename(root), d, total)), ctx.signal);
+        indexes.push({ root, idx });
+      }
+      const k = Math.min(15, Math.max(1, Number(a.max_results) || 6));
+      const hits = await semanticSearch(ctx.semantic, indexes, String(a.query), k, ctx.signal);
+      if (!hits.length) return { content: 'No indexed code found.', meta: { summary: t('Sonuç yok') } };
+      const parts = await Promise.all(hits.map(async h => {
+        const abs = path.join(h.root, h.path);
+        const lines = (await fs.readFile(abs, 'utf-8').catch(() => '')).split(/\r?\n/).slice(h.start - 1, h.end);
+        return `${relOf(ctx, abs)}:${h.start}-${h.end} (score ${h.score.toFixed(2)})\n${lines.map((l, i) => `${h.start + i}\t${l}`).join('\n')}`;
+      }));
+      return { content: parts.join('\n\n'), meta: { summary: t('{0} bölge', hits.length) } };
+    },
+  },
   web_search: {
     def: {
       name: 'web_search',
@@ -1039,14 +1085,11 @@ const TOOLS: Record<string, Tool> = {
       parameters: obj({ query: str('Search query') }, ['query']),
     },
     async run(a, ctx) {
-      const res = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(String(a.query))}`, {
-        headers: { 'User-Agent': UA }, signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(15_000)]),
-      });
-      const results = parseDuckDuckGo(await res.text());
-      if (!results.length) return { content: 'No results (the search engine may have rate-limited the request).', meta: { summary: 'Sonuç yok' } };
+      const results = await webSearch(String(a.query), ctx.search ?? {}, AbortSignal.any([ctx.signal, AbortSignal.timeout(15_000)]));
+      if (!results.length) return { content: 'No results (the search engine may have rate-limited the request).', meta: { summary: t('Sonuç yok') } };
       return {
         content: results.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}\n   ${r.snippet}`).join('\n\n'),
-        meta: { summary: `${results.length} sonuç` },
+        meta: { summary: t('{0} sonuç', results.length) },
       };
     },
   },
@@ -1087,7 +1130,7 @@ const TOOLS: Record<string, Tool> = {
     def: { name: 'cron_list', description: 'List the scheduled prompts in this chat and show the current local time.', parameters: obj({}, []) },
     async run(_a, ctx) {
       const jobs = ctx.chat.crons;
-      return { content: `Current local time: ${fmtTime(new Date())}.\n${jobs.length ? jobs.map(cronLine).join('\n') : 'No scheduled prompts.'}`, meta: { summary: `${jobs.length} zamanlanmış` } };
+      return { content: `Current local time: ${fmtTime(new Date())}.\n${jobs.length ? jobs.map(cronLine).join('\n') : 'No scheduled prompts.'}`, meta: { summary: t('{0} zamanlanmış', jobs.length) } };
     },
   },
 
@@ -1137,9 +1180,9 @@ const TOOLS: Record<string, Tool> = {
     async run(a, ctx) {
       const qs = userQuestions(a.questions);
       if (!qs) return err('questions must be a list of 1-4 questions, each with a question and 2-4 options.');
-      const d = await ctx.permit({ kind: 'question', request: { tool: 'ask_user', title: qs.length > 1 ? 'Ajanın soruları' : 'Ajanın sorusu', questions: qs } });
+      const d = await ctx.permit({ kind: 'question', request: { tool: 'ask_user', title: qs.length > 1 ? t('Ajanın soruları') : t('Ajanın sorusu'), questions: qs } });
       if (!d.allow || d.answers?.length !== qs.length) {
-        return { content: `The user did not answer${d.feedback ? ` and said: ${d.feedback}` : ''}. Do not ask the same questions again; continue with your best judgment or explain what you need.`, meta: { summary: 'Cevaplanmadı' } };
+        return { content: `The user did not answer${d.feedback ? ` and said: ${d.feedback}` : ''}. Do not ask the same questions again; continue with your best judgment or explain what you need.`, meta: { summary: t('Cevaplanmadı') } };
       }
       return {
         content: `The user answered: ${qs.map((q, i) => `"${q.question}" = "${d.answers![i]}"`).join(', ')}. Continue with these answers in mind.`,
@@ -1155,14 +1198,14 @@ const TOOLS: Record<string, Tool> = {
       parameters: obj({ plan: str('The plan, in markdown') }, ['plan']),
     },
     async run(a, ctx) {
-      const d = await ctx.permit({ kind: 'plan', request: { tool: 'exit_plan_mode', title: 'Plan onayı', plan: String(a.plan) } });
+      const d = await ctx.permit({ kind: 'plan', request: { tool: 'exit_plan_mode', title: t('Plan onayı'), plan: String(a.plan) } });
       if (!d.allow) {
         return d.feedback
-          ? { content: `The user wants changes to the plan: ${d.feedback}\nRevise the plan and call exit_plan_mode again.`, meta: { summary: 'Değişiklik istendi' } }
+          ? { content: `The user wants changes to the plan: ${d.feedback}\nRevise the plan and call exit_plan_mode again.`, meta: { summary: t('Değişiklik istendi') } }
           : denied(d);
       }
       ctx.setMode(d.mode ?? 'default');
-      return { content: 'The user approved the plan. Plan mode is off; start implementing it now, keeping the todo list current.', meta: { summary: 'Onaylandı' } };
+      return { content: 'The user approved the plan. Plan mode is off; start implementing it now, keeping the todo list current.', meta: { summary: t('Onaylandı') } };
     },
   },
 };
@@ -1181,6 +1224,30 @@ export function userQuestions(raw: unknown): UserQuestion[] | null {
     qs.push({ question: q.question.trim(), header: q.header ? String(q.header).slice(0, 20) : undefined, options: options.slice(0, 4), multiSelect: !!(q.multi_select ?? q.multiSelect) });
   }
   return qs;
+}
+
+type SearchHit = { title: string; url: string; snippet: string };
+
+/** Seçili arka uçla arar. SearXNG ve Brave JSON döner; hata durumunda nedeni modele söylenir. */
+export async function webSearch(q: string, s: SearchConfig, signal: AbortSignal): Promise<SearchHit[]> {
+  const qs = encodeURIComponent(q);
+  if (s.provider === 'searxng') {
+    if (!s.url?.trim()) throw new Error('SearXNG address is not set (Settings → Agent).');
+    const res = await fetch(`${s.url.trim().replace(/\/+$/, '')}/search?q=${qs}&format=json`, { signal });
+    if (!res.ok) throw new Error(`SearXNG HTTP ${res.status} (is the json format enabled in settings.yml?)`);
+    const j = await res.json() as { results?: { title?: string; url?: string; content?: string }[] };
+    return (j.results ?? []).slice(0, 6).map(r => ({ title: r.title ?? '', url: r.url ?? '', snippet: r.content ?? '' }));
+  }
+  if (s.provider === 'brave') {
+    if (!s.key?.trim()) throw new Error('Brave Search API key is not set (Settings → Agent).');
+    const res = await fetch(`https://api.search.brave.com/res/v1/web/search?q=${qs}&count=6`, { headers: { Accept: 'application/json', 'X-Subscription-Token': s.key.trim() }, signal });
+    if (!res.ok) throw new Error(`Brave Search HTTP ${res.status}`);
+    const j = await res.json() as { web?: { results?: { title?: string; url?: string; description?: string }[] } };
+    const clean = (t = '') => decodeEntities(t.replace(/<[^>]+>/g, ''));
+    return (j.web?.results ?? []).slice(0, 6).map(r => ({ title: clean(r.title), url: r.url ?? '', snippet: clean(r.description) }));
+  }
+  const res = await fetch(`https://html.duckduckgo.com/html/?q=${qs}`, { headers: { 'User-Agent': UA }, signal });
+  return parseDuckDuckGo(await res.text());
 }
 
 export function parseDuckDuckGo(html: string): { title: string; url: string; snippet: string }[] {
@@ -1305,7 +1372,7 @@ Deferred tools:
       const ranked = all.map(t => [t, score(t)] as const).filter(([, n]) => n > 0).sort((x, y) => y[1] - x[1]);
       hits = ranked.filter(([, n]) => n * 2 >= ranked[0][1]).slice(0, Math.min(Number(a.max_results) || 5, 20)).map(([t]) => t);
     }
-    if (!hits.length) return { content: `No deferred tool matched "${q}".`, meta: { summary: 'Eşleşme yok' } };
+    if (!hits.length) return { content: `No deferred tool matched "${q}".`, meta: { summary: t('Eşleşme yok') } };
     const loaded = ctx.chat.mcpLoaded ??= new Set();
     for (const t of hits) loaded.add(t.name);
     return {
@@ -1320,17 +1387,17 @@ export const toolSearchDef = (deferred: ToolDef[]): ToolDef =>
 
 /** MCP aracı: her çağrı onaylanır ("oturum boyunca" izni araç bazında); kaynak okuma araçları sormaz. */
 async function runMcp(call: ToolCall, ctx: ToolContext): Promise<ToolResult> {
-  const t = mcpTool(call.name);
-  if (!t) return err(`MCP server for "${call.name}" is not connected.`);
-  if (t.ask) {
+  const tool = mcpTool(call.name);
+  if (!tool) return err(`MCP server for "${call.name}" is not connected.`);
+  if (tool.ask) {
     const d = await ctx.permit({
       // Geri alınamaz diye işaretli araçta "oturum boyunca izin ver" sunulmaz.
-      kind: 'mcp', key: t.destructive ? undefined : call.name, readOnly: t.readOnly,
-      request: { tool: call.name, title: `MCP: ${t.server} → ${t.tool}${t.destructive ? ' (geri alınamaz)' : ''}`, command: JSON.stringify(call.args, null, 2) },
+      kind: 'mcp', key: tool.destructive ? undefined : call.name, readOnly: tool.readOnly,
+      request: { tool: call.name, title: `MCP: ${tool.server} → ${tool.tool}${tool.destructive ? t(' (geri alınamaz)') : ''}`, command: JSON.stringify(call.args, null, 2) },
     });
     if (!d.allow) return denied(d);
   }
-  const r = await t.run(call.args, ctx.signal, ctx.timeoutSec);
+  const r = await tool.run(call.args, ctx.signal, ctx.timeoutSec);
   const vision = !!ctx.browser?.vision && r.images.length > 0;
   const text = r.images.length && !vision ? `${r.text}\n[the images were not sent: vision is off for this model]` : r.text;
   const first = r.text.trim().split('\n')[0].slice(0, 80);

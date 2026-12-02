@@ -6,6 +6,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { enabledPlugins, pluginAgentFiles, pluginOutputStyleFiles, pluginSkillFiles, substitute, type Plugin } from './plugins.ts';
+import { t } from '../i18n.ts';
+import { SAGENT_GUIDE } from './guide.ts';
 
 export interface Skill {
   name: string;
@@ -18,7 +20,15 @@ export interface Skill {
   file: string;
   /** Plugin'den geldiyse: metindeki ${CLAUDE_PLUGIN_ROOT}/${CLAUDE_PLUGIN_DATA} için. */
   plugin?: Pick<Plugin, 'root' | 'dataDir'>;
+  /** Yerleşik skill: dosya yerine metin. */
+  text?: string;
 }
+
+/** Yerleşik: kullanıcı Sagent'ı sorunca model yükler; / menüsünde yok. Aynı adlı kullanıcı skill'i bunu ezer. */
+const BUILTIN_SKILLS: Skill[] = [{
+  name: 'sagent-guide', model: true, user: false, file: '', text: SAGENT_GUIDE,
+  description: 'How to use Sagent itself: layout, panels, keyboard shortcuts, slash commands, settings, permission modes and rules, which project files it reads, debugger, tests, git/GitHub, headless CLI. Load it whenever the user asks how to do something in Sagent or where a setting is. Not needed for coding tasks (writing code, simulations, previews): your instructions already cover those.',
+}];
 
 /** YAML ön bilgisinin skill'lerde kullanılan kısmı: `anahtar: değer`, tırnaklar, girintili devam satırları ve >/| blokları. */
 export function parseFrontmatter(text: string): { data: Record<string, string>; body: string } {
@@ -69,6 +79,7 @@ export async function loadSkills(root: string | null, home = os.homedir()): Prom
     for (const d of await entries(path.join(base, 'commands'))) if (d.name.endsWith('.md')) await add(path.join(base, 'commands', d.name), d.name.slice(0, -3));
   }
   for (const p of await enabledPlugins(root, home)) for (const s of await pluginSkillFiles(p)) await add(s.file, s.name, p);
+  for (const s of BUILTIN_SKILLS) if (!found.has(s.name)) found.set(s.name, s);
   return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -101,6 +112,7 @@ export function expandSkill(text: string, dir: string, args: string): string {
 }
 
 export const skillPrompt = async (s: Skill, args: string) => {
+  if (s.text) return args ? `${s.text}\n\nARGUMENTS: ${args}` : s.text;
   const text = await fs.readFile(s.file, 'utf8');
   return expandSkill(s.plugin ? substitute(text, s.plugin) : text, path.dirname(s.file), args);
 };
@@ -135,14 +147,14 @@ const BUILTIN_AGENTS: AgentDef[] = [
 /** Yeni alt ajan dosyası (Claude Code biçimi): <kapsam>/.claude/agents/<ad>.md. Varsa üzerine yazmaz. */
 export async function createAgent(dir: string, a: { name: string; description: string; tools?: string; model?: string; prompt: string }): Promise<string> {
   const name = a.name.trim();
-  if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) throw new Error('Ad küçük harf, rakam ve tire olmalı (ör. code-reviewer).');
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) throw new Error(t('Ad küçük harf, rakam ve tire olmalı (ör. code-reviewer).'));
   const line = (v?: string) => (v ?? '').replace(/\s+/g, ' ').trim();
-  if (!line(a.description)) throw new Error('Açıklama gerekli: ana ajan bu alt ajanı ne zaman kullanacağını buradan anlar.');
+  if (!line(a.description)) throw new Error(t('Açıklama gerekli: ana ajan bu alt ajanı ne zaman kullanacağını buradan anlar.'));
   const file = path.join(dir, `${name}.md`);
   const head = [`name: ${name}`, `description: ${line(a.description)}`, ...(line(a.tools) ? [`tools: ${line(a.tools)}`] : []), ...(line(a.model) ? [`model: ${line(a.model)}`] : [])];
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(file, `---\n${head.join('\n')}\n---\n\n${a.prompt.trim()}\n`, { flag: 'wx' }).catch((e: NodeJS.ErrnoException) => {
-    throw e.code === 'EEXIST' ? new Error(`${name} adında bir alt ajan zaten var.`) : e;
+    throw e.code === 'EEXIST' ? new Error(t('{0} adında bir alt ajan zaten var.', name)) : e;
   });
   return file;
 }
@@ -157,10 +169,10 @@ export interface OutputStyle {
   file?: string;
 }
 
-const BUILTIN_STYLES: OutputStyle[] = [
+const BUILTIN_STYLES = (): OutputStyle[] => [
   {
     name: 'Explanatory', keepCoding: true,
-    description: 'Görevi yaparken seçimlerini ve kod tabanındaki desenleri kısa öğretici notlarla açıklar.',
+    description: t('Görevi yaparken seçimlerini ve kod tabanındaki desenleri kısa öğretici notlarla açıklar.'),
     prompt: `Besides doing the task, help the user understand this codebase and your decisions. Before and after you write code, add short insights specific to this code (not general programming facts) in this form:
 "★ Insight ─────────────────────────────────────
 [2-3 key points]
@@ -169,7 +181,7 @@ Insights go in the conversation, never in the code. Being thorough is more impor
   },
   {
     name: 'Learning', keepCoding: true,
-    description: 'Birlikte yapar: tasarım kararı içeren küçük kod parçalarını (2-10 satır) sana yazdırır, kalanını kendisi yapar.',
+    description: t('Birlikte yapar: tasarım kararı içeren küçük kod parçalarını (2-10 satır) sana yazdırır, kalanını kendisi yapar.'),
     prompt: `The user wants to learn by doing. Do the routine work yourself, but when a piece of code involves a real design decision (business logic, error handling strategy, choosing between approaches) and is 2-10 lines, let the user write it:
 1. Prepare everything around it, then add a TODO(human) marker at that spot in the file (exactly one at a time).
 2. Stop and ask the user to write it, in this form:
@@ -197,7 +209,7 @@ export async function loadOutputStyles(root: string | null, home = os.homedir())
     for (const f of (await fs.readdir(dir).catch(() => [])).filter(f => f.endsWith('.md')).sort()) await add(path.join(dir, f), scope);
   }
   for (const p of await enabledPlugins(root, home)) for (const f of await pluginOutputStyleFiles(p)) await add(f, 'plugin', p);
-  for (const s of BUILTIN_STYLES) if (!found.has(s.name.toLowerCase())) found.set(s.name.toLowerCase(), s);
+  for (const s of BUILTIN_STYLES()) if (!found.has(s.name.toLowerCase())) found.set(s.name.toLowerCase(), s);
   return [...found.values()];
 }
 

@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { decode, isInside, killTree, toPosix } from './tools.ts';
+import { t } from '../i18n.ts';
 
 export interface LspServerConfig {
   command: string;
@@ -40,14 +41,14 @@ export const DEFAULT_SERVERS: Record<string, LspServerConfig> = {
   clangd: { command: 'clangd', extensionToLanguage: { '.c': 'c', '.h': 'c', '.cc': 'cpp', '.cpp': 'cpp', '.cxx': 'cpp', '.hpp': 'cpp', '.hh': 'cpp' } },
 };
 
-const INSTALL: Record<string, string> = {
+const INSTALL = (): Record<string, string> => ({
   typescript: 'npm i -g typescript-language-server',
   'typescript-native': 'npm i -g typescript (7+)',
   python: 'npm i -g pyright',
   go: 'go install golang.org/x/tools/gopls@latest',
   rust: 'rustup component add rust-analyzer',
-  clangd: 'LLVM (clangd) kur',
-};
+  clangd: t('LLVM (clangd) kur'),
+});
 
 export interface Diag {
   range: { start: { line: number; character: number }; end: { line: number; character: number } };
@@ -70,16 +71,16 @@ export function lspServers(custom = '', plugins: Record<string, any> = {}): { se
   if (!custom.trim()) return { servers: base };
   try {
     const j = JSON.parse(custom);
-    if (!j || typeof j !== 'object' || Array.isArray(j)) throw new Error('{ "ad": { "command": …, "extensionToLanguage": { ".uzantı": "dil" } } } biçiminde bir nesne olmalı');
+    if (!j || typeof j !== 'object' || Array.isArray(j)) throw new Error(t('{ "ad": { "command": …, "extensionToLanguage": { ".uzantı": "dil" } } } biçiminde bir nesne olmalı'));
     const servers = { ...base };
     for (const [name, c] of Object.entries(j as Record<string, any>)) {
       if (c?.disabled === true) { delete servers[name]; continue; }
-      if (typeof c?.command !== 'string' || !c.extensionToLanguage || typeof c.extensionToLanguage !== 'object') throw new Error(`${name}: "command" ve "extensionToLanguage" gerekli`);
+      if (typeof c?.command !== 'string' || !c.extensionToLanguage || typeof c.extensionToLanguage !== 'object') throw new Error(t('{0}: "command" ve "extensionToLanguage" gerekli', name));
       servers[name] = c;
     }
     return { servers };
   } catch (e) {
-    return { servers: base, error: `LSP yapılandırması okunamadı: ${(e as Error).message}` };
+    return { servers: base, error: t('LSP yapılandırması okunamadı: {0}', (e as Error).message) };
   }
 }
 
@@ -299,11 +300,16 @@ const clients = new Map<string, Client>();
 
 /** Dosyanın sunucusu (gerekirse başlatır). Aynı uzantıya birden çok sunucu varsa sırayla: kurulu olmayan ya da
  * başlatılamayan atlanır. Hiçbiri çalışmazsa açıklama; bu dosya türüne sunucu yoksa null. */
-async function clientFor(root: string, file: string, servers: Record<string, LspServerConfig>): Promise<Client | string | null> {
+/** Dosyayı içeren en derin çalışma alanı klasörü; iç içe eklenmiş klasör kendi sunucusunu alır. */
+export const rootOf = (roots: string[], file: string) => roots.filter(r => isInside(r, file)).sort((a, b) => b.length - a.length)[0];
+
+async function clientFor(roots: string[], file: string, servers: Record<string, LspServerConfig>): Promise<Client | string | null> {
+  const root = rootOf(roots, file);
+  if (!root) return null;
   const ext = path.extname(file).toLowerCase();
   const candidates = ext ? Object.entries(servers).filter(([, c]) => c.extensionToLanguage[ext]) : [];
   if (!candidates.length) return null;
-  for (const [k, c] of clients) if (norm(c.root) !== norm(root)) { c.kill(); clients.delete(k); } // proje değişti
+  for (const [k, c] of clients) if (!roots.some(r => norm(r) === norm(c.root))) { c.kill(); clients.delete(k); } // klasör çalışma alanından çıktı
   const errors: string[] = [];
   for (const [name, cfg] of candidates) {
     const key = `${norm(root)}|${name}`;
@@ -320,7 +326,7 @@ async function clientFor(root: string, file: string, servers: Record<string, Lsp
     errors.push(c.dead);
   }
   if (errors.length) return errors.join('\n');
-  return `No language server for ${ext} files is installed (${candidates.map(([n, c]) => `${c.command}${INSTALL[n] ? `: ${INSTALL[n]}` : ''}`).join('; ')}).`;
+  return `No language server for ${ext} files is installed (${candidates.map(([n, c]) => `${c.command}${INSTALL()[n] ? `: ${INSTALL()[n]}` : ''}`).join('; ')}).`;
 }
 
 export function closeLsp() {
@@ -335,13 +341,13 @@ export function closeLspDocs() {
 }
 
 /** Editördeki metin (kaydedilmemiş de olabilir); null = sekme kapandı. */
-export async function lspSync(root: string, file: string, text: string | null, servers: Record<string, LspServerConfig>) {
-  if (!isInside(root, file)) return;
+export async function lspSync(roots: string[], file: string, text: string | null, servers: Record<string, LspServerConfig>) {
+  if (!rootOf(roots, file)) return;
   if (text === null) {
     for (const c of clients.values()) c.close(file);
     return;
   }
-  const c = await clientFor(root, file, servers);
+  const c = await clientFor(roots, file, servers);
   if (!(c instanceof Client)) return;
   c.sync(file, text, false);
   if (c.pulls) await c.pull(file).catch(() => {});
@@ -349,9 +355,8 @@ export async function lspSync(root: string, file: string, text: string | null, s
 
 /** Editörden istek (hover, tanım, yeniden adlandırma…). text: son eşitlemeden beri değişen metin. params.textDocument
  * verilirse dosyanın sunucudaki URI'siyle doldurulur. Sunucu yoksa ya da hata verirse null. */
-export async function lspRequest(root: string, file: string, method: string, params: any, text: string | null, servers: Record<string, LspServerConfig>) {
-  if (!isInside(root, file)) return null;
-  const c = await clientFor(root, file, servers).catch(() => null);
+export async function lspRequest(roots: string[], file: string, method: string, params: any, text: string | null, servers: Record<string, LspServerConfig>) {
+  const c = await clientFor(roots, file, servers).catch(() => null);
   if (!(c instanceof Client)) return null;
   if (text !== null) c.sync(file, text, false);
   if (params?.textDocument) params = { ...params, textDocument: { uri: c.uri(file) } };
@@ -362,7 +367,7 @@ export function lspStatus(cfg: { servers: Record<string, LspServerConfig>; error
   return {
     error: cfg.error,
     servers: Object.entries(cfg.servers).map(([name, c]) => ({
-      name, command: [c.command, ...(c.args ?? [])].join(' '), found: !!which(c.command), install: INSTALL[name],
+      name, command: [c.command, ...(c.args ?? [])].join(' '), found: !!which(c.command), install: INSTALL()[name],
       error: [...clients.values()].find(x => x.name === name && x.dead)?.dead ?? undefined,
     })),
   };
@@ -407,15 +412,15 @@ const toLocs = (r: any): Loc[] => (r ? (Array.isArray(r) ? r : [r]) : [])
 
 export interface LspResult { text: string; summary?: string; isError?: boolean }
 
-async function query(root: string, servers: Record<string, LspServerConfig>, op: string, file: string, line: number, symbol: string, signal: AbortSignal): Promise<LspResult> {
+async function query(roots: string[], servers: Record<string, LspServerConfig>, op: string, file: string, line: number, symbol: string, signal: AbortSignal): Promise<LspResult> {
   const fail = (text: string): LspResult => ({ text, isError: true });
-  const c = await clientFor(root, file, servers);
+  const c = await clientFor(roots, file, servers);
   if (!c) return fail(`No language server is configured for ${path.extname(file) || 'files without an extension'}. Use grep instead.`);
   if (typeof c === 'string') return fail(c);
   const text = decode(await fs.promises.readFile(file)).text;
   if (!c.isOpen(file)) c.sync(file, text, true);
   const textDocument = { uri: c.uri(file) };
-  const rel = (f: string) => (isInside(root, f) ? toPosix(path.relative(root, f)) : f);
+  const rel = (f: string) => (isInside(roots[0], f) ? toPosix(path.relative(roots[0], f)) : f);
   const files = new Map<string, string[]>();
   const source = (f: string, l: number) => {
     if (!files.has(f)) { try { files.set(f, decode(fs.readFileSync(f)).text.split(/\r?\n/)); } catch { files.set(f, []); } }
@@ -457,7 +462,7 @@ async function query(root: string, servers: Record<string, LspServerConfig>, op:
   const locs = toLocs(op === 'definition'
     ? await c.request('textDocument/definition', { textDocument, position }, 20_000, signal)
     : await c.request('textDocument/references', { textDocument, position, context: { includeDeclaration: true } }, 20_000, signal));
-  if (!locs.length) return { text: `No ${op === 'definition' ? 'definition' : 'references'} found.`, summary: 'Sonuç yok' };
+  if (!locs.length) return { text: `No ${op === 'definition' ? 'definition' : 'references'} found.`, summary: t('Sonuç yok') };
   return { text: showLocs(locs), summary: `${locs.length} ${op === 'definition' ? 'konum' : 'referans'}` };
 }
 
@@ -468,19 +473,19 @@ export interface LspAccess {
   query(op: string, file: string, line: number, symbol: string, signal: AbortSignal): Promise<LspResult>;
 }
 
-export function lspAccess(root: string, servers: Record<string, LspServerConfig>, waitMs: number): LspAccess | undefined {
+/** roots: ilki proje (yollar ona göre gösterilir), gerisi çalışma alanına eklenen klasörler. */
+export function lspAccess(roots: string[], servers: Record<string, LspServerConfig>, waitMs: number): LspAccess | undefined {
   if (!Object.values(servers).some(c => which(c.command))) return undefined;
   return {
     async diagnose(file, text, signal) {
-      if (!isInside(root, file)) return '';
-      const c = await clientFor(root, file, servers).catch(() => null);
+      const c = await clientFor(roots, file, servers).catch(() => null);
       if (!(c instanceof Client)) return '';
       const before = c.diags.get(norm(file))?.n ?? 0;
       c.sync(file, text, true);
       const diags = c.pulls ? await c.pull(file, waitMs, signal).catch(() => null) : await c.waitDiagnostics(file, before, waitMs, signal);
-      return diags ? formatDiagnostics(toPosix(path.relative(root, file)), diags) : '';
+      return diags ? formatDiagnostics(isInside(roots[0], file) ? toPosix(path.relative(roots[0], file)) : file, diags) : '';
     },
-    query: (op, file, line, symbol, signal) => query(root, servers, op, file, line, symbol, signal)
+    query: (op, file, line, symbol, signal) => query(roots, servers, op, file, line, symbol, signal)
       .catch(e => ({ text: (e as Error).message, isError: true })),
   };
 }

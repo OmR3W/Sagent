@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import type { Goal, Message, SessionSummary, Worktree } from '../types';
+import { t } from '../i18n';
 
 /** Kenar çubuğu başlığı: en çok 40 karakter. */
 export const cutTitle = (s: string) => (s.length > 40 ? s.slice(0, 40) + '…' : s);
@@ -22,7 +23,7 @@ export function useSession() {
   const saveSession = async (id: string, messages: Message[], worktree?: Worktree, title?: string, goal?: Goal, project?: string | null) => {
     const existing = sessionsRef.current.find(s => s.id === id);
     if (!messages.length && !existing) return; // kayıtlı sohbet boşaltılabilir (ilk mesaja geri alma)
-    const firstUser = messages.find(m => m.role === 'user' && !m.summary)?.content ?? 'Yeni Sohbet';
+    const firstUser = messages.find(m => m.role === 'user' && !m.summary)?.content ?? t('Yeni Sohbet');
     const res = await window.sagentAPI.saveSession({
       id,
       title: existing?.title ?? title ?? cutTitle(firstUser),

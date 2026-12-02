@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import type { McpServerStatus } from '../types';
+import { t } from '../i18n';
 
 const STATE: Record<McpServerStatus['state'], [string, string]> = {
-  connected: ['●', 'bağlı'],
-  failed: ['●', 'bağlanamadı'],
-  pending: ['○', 'onay bekliyor'],
-  'needs-auth': ['○', 'giriş gerekli'],
-  disabled: ['○', 'kapalı'],
+  connected: ['●', t('bağlı')],
+  failed: ['●', t('bağlanamadı')],
+  pending: ['○', t('onay bekliyor')],
+  'needs-auth': ['○', t('giriş gerekli')],
+  disabled: ['○', t('kapalı')],
 };
 
 const EXAMPLE = `{
@@ -54,44 +55,44 @@ export const McpSettings: React.FC<{ root: string | null }> = ({ root }) => {
 
   return (
     <>
-      {servers === null ? <span className="settings-hint">Sunucular bağlanıyor…</span>
-        : servers.length === 0 ? <span className="settings-hint">Henüz MCP sunucusu yok.</span>
+      {servers === null ? <span className="settings-hint">{t('Sunucular bağlanıyor…')}</span>
+        : servers.length === 0 ? <span className="settings-hint">{t('Henüz MCP sunucusu yok.')}</span>
         : servers.map(s => (
           <div key={`${s.scope}:${s.name}`} className="mcp-row">
             <div className="mcp-head">
               <span className={`tool-dot tool-dot--${s.state === 'connected' ? 'ok' : s.state === 'failed' ? 'error' : 'running'}`}>{STATE[s.state][0]}</span>
               <strong>{s.name}</strong>
-              <span className="mcp-scope">{s.scope === 'project' ? 'proje' : 'kullanıcı'}</span>
-              <span className="mcp-state">{STATE[s.state][1]}{s.state === 'connected' ? ` · ${s.tools.length} araç` : ''}</span>
+              <span className="mcp-scope">{s.scope === 'project' ? t('proje') : t('kullanıcı')}</span>
+              <span className="mcp-state">{STATE[s.state][1]}{s.state === 'connected' ? t(' · {0} araç', s.tools.length) : ''}</span>
               {s.approvalKey && (
-                <button className="perm-btn perm-btn--primary" disabled={busy} onClick={() => run(window.sagentAPI.mcpApprove(root, s.approvalKey))}>Onayla</button>
+                <button className="perm-btn perm-btn--primary" disabled={busy} onClick={() => run(window.sagentAPI.mcpApprove(root, s.approvalKey))}>{t('Onayla')}</button>
               )}
               {s.state === 'needs-auth' && loggingIn !== s.name && (
-                <button className="perm-btn perm-btn--primary" disabled={busy || !!loggingIn} onClick={() => login(s.name)}>Giriş yap</button>
+                <button className="perm-btn perm-btn--primary" disabled={busy || !!loggingIn} onClick={() => login(s.name)}>{t('Giriş yap')}</button>
               )}
               {loggingIn === s.name && (
-                <button className="perm-btn" onClick={() => window.sagentAPI.mcpLoginCancel()}>İptal</button>
+                <button className="perm-btn" onClick={() => window.sagentAPI.mcpLoginCancel()}>{t('İptal')}</button>
               )}
               {s.signedIn && (
-                <button className="perm-btn" disabled={busy || !!loggingIn} onClick={() => run(window.sagentAPI.mcpLogout(root, s.name))}>Çıkış yap</button>
+                <button className="perm-btn" disabled={busy || !!loggingIn} onClick={() => run(window.sagentAPI.mcpLogout(root, s.name))}>{t('Çıkış yap')}</button>
               )}
               {(s.state === 'connected' || s.state === 'failed' || s.state === 'needs-auth') && (
-                <button className="perm-btn" disabled={busy} onClick={() => run(window.sagentAPI.mcpReconnect(root, s.name))}>Yeniden bağlan</button>
+                <button className="perm-btn" disabled={busy} onClick={() => run(window.sagentAPI.mcpReconnect(root, s.name))}>{t('Yeniden bağlan')}</button>
               )}
             </div>
             <code className="mcp-target">{s.target}</code>
-            {loggingIn === s.name && <span className="settings-hint">Tarayıcıda girişi tamamla…</span>}
+            {loggingIn === s.name && <span className="settings-hint">{t('Tarayıcıda girişi tamamla…')}</span>}
             {loginError[s.name] && <pre className="mcp-error">{loginError[s.name]}</pre>}
             {s.error && !loginError[s.name] && <pre className="mcp-error">{s.error}</pre>}
             {s.tools.length > 0 && (
               <details>
-                <summary className="settings-hint">Araçlar</summary>
+                <summary className="settings-hint">{t('Araçlar')}</summary>
                 <span className="settings-hint">{s.tools.join(', ')}</span>
               </details>
             )}
             {s.logs && (
               <details>
-                <summary className="settings-hint">Günlük ({s.logs.length})</summary>
+                <summary className="settings-hint">{t('Günlük (')}{s.logs.length})</summary>
                 <pre className="mcp-error mcp-log">{s.logs.join('\n')}</pre>
               </details>
             )}
@@ -99,12 +100,12 @@ export const McpSettings: React.FC<{ root: string | null }> = ({ root }) => {
         ))}
       {servers?.some(s => s.approvalKey) && (
         <span className="settings-hint">
-          Proje sunucuları (.mcp.json) bilgisayarında komut çalıştırır. Sadece güvendiğin projelerde onayla; yapılandırma değişirse yeniden onay istenir.
+          {t('Proje sunucuları (.mcp.json) bilgisayarında komut çalıştırır. Sadece güvendiğin projelerde onayla; yapılandırma değişirse yeniden onay istenir.')}
         </span>
       )}
 
       <div className="settings-group" style={{ marginTop: 16 }}>
-        <label>Kullanıcı sunucuları (mcp.json)</label>
+        <label>{t('Kullanıcı sunucuları (mcp.json)')}</label>
         <textarea
           className="settings-input mcp-config"
           value={config}
@@ -114,10 +115,9 @@ export const McpSettings: React.FC<{ root: string | null }> = ({ root }) => {
         />
         {error && <span className="settings-hint mcp-error">{error}</span>}
         <span className="settings-hint">
-          Claude Code / Cursor ile aynı biçim. Projeye özel sunucular proje kökündeki .mcp.json'a yazılır. Anahtarlar için {'${ORTAM_DEGISKENI}'} kullanılabilir.
-          Kullanmadığın sunucuya "disabled": true ekle; her araç modelin context'inden yer yer.
+          {t('Claude Code / Cursor ile aynı biçim. Projeye özel sunucular proje kökündeki .mcp.json\'a yazılır. Anahtarlar için')} {'${ORTAM_DEGISKENI}'} {t('kullanılabilir. Kullanmadığın sunucuya "disabled": true ekle; her araç modelin context\'inden yer yer.')}
         </span>
-        <button className="perm-btn perm-btn--primary" style={{ marginTop: 8 }} disabled={busy} onClick={save}>Kaydet ve bağlan</button>
+        <button className="perm-btn perm-btn--primary" style={{ marginTop: 8 }} disabled={busy} onClick={save}>{t('Kaydet ve bağlan')}</button>
       </div>
     </>
   );

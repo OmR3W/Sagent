@@ -1,6 +1,7 @@
 // Hata ayıklama: kesme noktaları (proje başına saklanır), oturum durumu, çağrı yığını, hata ayıklama konsolu.
 import { useEffect, useRef, useState } from 'react';
 import type { DebugConfig, DebugEvent, DebugFrame, DebugVar } from '../types';
+import { t } from '../i18n';
 
 export type Breakpoints = Record<string, number[]>;
 export type ConsoleEntry =
@@ -59,7 +60,7 @@ export function useDebug(root: string | null, onPaused: (f: DebugFrame) => void)
     } else {
       setStatus('idle');
       setFrames([]);
-      log({ kind: 'out', category: 'info', text: `Oturum bitti${ev.code != null ? ` (çıkış kodu ${ev.code})` : ''}.\n` });
+      log({ kind: 'out', category: 'info', text: t('Oturum bitti{0}.\n', ev.code != null ? t(' (çıkış kodu {0})', ev.code) : '') });
     }
   }), []);
 

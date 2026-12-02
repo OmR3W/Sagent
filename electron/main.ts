@@ -5,11 +5,11 @@ import fsSync from 'node:fs'
 import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 import crypto from 'node:crypto'
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { LMStudioClient } from '@lmstudio/sdk'
 import { DEFAULT_SETTINGS, type AgentEvent, type Goal, type McpServerStatus, type Message, type PermissionDecision, type PermissionMode, type PermissionRequest, type PluginOp, type PluginsState, type SagentSettings } from '../src/types.ts'
 import { chat as llmChat, ollama, roleModel, type LlmConfig } from './agent/llm.ts'
-import { cleanCompletion, COMMIT_SYSTEM, commitPrompt, COMPLETE_SYSTEM, cleanNextEdit, EDIT_SYSTEM, editPrompt, FIM_STOP, fimPrompt, NEXT_EDIT_SYSTEM, nextEditPrompt, stripFence, type InlineEditRequest, type NextEditRequest } from './agent/assist.ts'
+import { cleanCompletion, COMMIT_SYSTEM, commitPrompt, COMPLETE_SYSTEM, cleanNextEdit, EDIT_SYSTEM, editPrompt, FIM_STOP, fimMultiline, fimPrompt, NEXT_EDIT_SYSTEM, nextEditPrompt, stripFence, type InlineEditRequest, type NextEditRequest } from './agent/assist.ts'
 import { chatMarkdown, compactNow, contextReport, pastChatText, resultCapFor, reviewText, runAgent, runningCalls, sideQuestion } from './agent/loop.ts'
 import { fold, searchChat } from '../src/text.ts'
 import { activeMcpConfigs, closeMcp, type ElicitPrompt, loginMcp, logoutMcp, mcpComplete, mcpMentions, mcpPrompts, mcpResources, setMcpElicitHandler, setMcpSamplingHandler, syncMcp } from './agent/mcp.ts'
@@ -20,7 +20,8 @@ import { setMcpAuthStore } from './agent/mcpAuth.ts'
 import { editPermission, editSettings, loadHooks, runHooks, settingsPath as claudeSettings, type Hook, type SettingsScope } from './agent/hooks.ts'
 import { parseRules, type Rule } from './agent/rules.ts'
 import { appendNote, initText, memoryDir, noteFile, type NoteTarget } from './agent/memory.ts'
-import { browserAccess, cancelPick, pickElement, setupBrowser } from './browser.ts'
+import { specText } from './agent/spec.ts'
+import { browserAccess, cancelPick, openPreview, pickElement, registerPreviewScheme, setupBrowser } from './browser.ts'
 import { closeLsp, closeLspDocs, lspAccess, lspRequest, lspServers, lspStatus, lspSync, setApplyEditListener, setDiagnosticsListener } from './agent/lsp.ts'
 import { createAgent, loadAgents, loadOutputStyles, loadSkills } from './agent/skills.ts'
 import { addMarketplace, enabledPlugins, installedPlugins, installPlugin, listMarketplaces, pluginLspServers, pluginSummary, removeMarketplace, setPluginEnabled, uninstallPlugin, updateMarketplace } from './agent/plugins.ts'
@@ -28,6 +29,7 @@ import { dueJobs, intervalCron } from './agent/cron.ts'
 import { addCron, checkpointFiles, decode, encode, finishedNotes, isBinary, isInside, killAllBackground, listTasks, loadCheckpoints, newChat, resolveShell, rewind, saveCheckpoints, stopTask, toPosix, turnBase, type ChatState } from './agent/tools.ts'
 import { git, reviewDiff } from './git.ts'
 import { killTerminals, registerIde } from './ide.ts'
+import { t, setLang } from './i18n.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -45,8 +47,12 @@ const isLocalProvider = () => !settings.apiProvider || settings.apiProvider === 
 
 /** LM Studio, Ollama ve llama.cpp sunucusunun adresi. localPort 0 ise sağlayıcının varsayılan portu kullanılır. */
 function localBaseUrl(): string {
-  const port = settings.localPort || ({ ollama: 11434, llamacpp: 8080 } as Record<string, number>)[settings.apiProvider] || 1234
-  return `http://127.0.0.1:${port}`
+  let port = settings.localPort
+  // Eski sağlayıcının varsayılan portu kazara kalmışsa (örn. LM Studio 1234 Ollama'dayken) varsayılana dön
+  if (settings.apiProvider === 'ollama' && port === 1234) port = 0
+  if (settings.apiProvider === 'local' && port === 11434) port = 0
+  const effectivePort = port || ({ ollama: 11434, llamacpp: 8080 } as Record<string, number>)[settings.apiProvider] || 1234
+  return `http://127.0.0.1:${effectivePort}`
 }
 
 // ---------- LM Studio ----------
@@ -72,7 +78,7 @@ async function prepareLocalModel(status: (t: string) => void, role?: string): Pr
   const loaded = await client.llm.listLoaded()
   const want = role || settings.apiModel || loaded[0]?.modelKey
     || (await client.system.listDownloadedModels('llm'))[0]?.modelKey
-  if (!want) throw new Error('LM Studio\'da indirilmiş model yok. Önce LM Studio\'dan bir model indir.')
+  if (!want) throw new Error(t('LM Studio\'da indirilmiş model yok. Önce LM Studio\'dan bir model indir.'))
 
   let current = loaded.find(m => m.identifier === want || m.modelKey === want)
   const wantCtx = settings.contextLength || 0
@@ -87,7 +93,7 @@ async function prepareLocalModel(status: (t: string) => void, role?: string): Pr
     }
   }
   if (!current) {
-    status(`Model yükleniyor: ${want}…`)
+    status(t('Model yükleniyor: {0}…', want))
     const config: { contextLength?: number; gpu?: { ratio: number | 'max' | 'off' } } = {}
     if (wantCtx) config.contextLength = wantCtx
     const g = settings.gpuOffload
@@ -104,35 +110,87 @@ async function prepareLocalModel(status: (t: string) => void, role?: string): Pr
 
 // ---------- Ollama ----------
 
+function findMatchingOllamaModel(available: string[], want?: string): string | null {
+  if (!want?.trim()) return null
+  const clean = want.trim()
+  // 1. Tam eşleşme (ör. qwen27b:latest veya qwen27b)
+  const exact = available.find(m => m === clean || m === `${clean}:latest` || `${m}:latest` === clean)
+  if (exact) return exact
+  // 2. Büyük/küçük harf duyarsız
+  const lower = clean.toLowerCase()
+  const caseInsensitive = available.find(m => m.toLowerCase() === lower || m.toLowerCase() === `${lower}:latest` || `${m.toLowerCase()}:latest` === lower)
+  if (caseInsensitive) return caseInsensitive
+  // 3. Normalleştirilmiş eşleşme (boşluksuz, noktasız örn. "Qwen 3.8 27B" -> "qwen27b", "qwen" & "27b")
+  const norm = lower.replace(/[^a-z0-9]/g, '')
+  const tokens = lower.split(/[^a-z0-9]+/).filter(Boolean)
+  const tokenMatch = available.find(m => {
+    const mNorm = m.toLowerCase().replace(/[^a-z0-9]/g, '')
+    if (mNorm === norm || mNorm.startsWith(norm) || norm.startsWith(mNorm)) return true
+    const sigTokens = tokens.filter(t => t.length > 1)
+    return sigTokens.length > 0 && sigTokens.every(t => mNorm.includes(t))
+  })
+  if (tokenMatch) return tokenMatch
+  // 4. Kısmi eşleşme: tokenlardan en az biri
+  const partial = available.find(m => {
+    const mNorm = m.toLowerCase()
+    return tokens.some(t => t.length >= 3 && mNorm.includes(t))
+  })
+  if (partial) return partial
+  return null
+}
+
 /** Ollama kapalıysa `ollama serve`i arka planda başlatır (terminal gerekmesin) ve yanıt verene kadar bekler. */
 let ollamaStarting: Promise<void> | null = null
 function ensureOllama(status: (t: string) => void): Promise<void> {
   const base = localBaseUrl()
-  const up = () => fetch(`${base}/api/version`, { signal: AbortSignal.timeout(1500) }).then(r => r.ok, () => false)
+  const up = (url = base) => fetch(`${url}/api/version`, { signal: AbortSignal.timeout(1500) }).then(r => r.ok, () => false)
   return ollamaStarting ??= (async () => {
     if (await up()) return
-    status('Ollama başlatılıyor…')
+    // Varsayılan portta (11434) zaten açıksa ve yerel ayar kazara başka porta kaldıysa kontrol et
+    if (base !== 'http://127.0.0.1:11434' && await up('http://127.0.0.1:11434')) return
+    status(t('Ollama başlatılıyor…'))
     const exe = [path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'Ollama', 'ollama.exe'), '/Applications/Ollama.app/Contents/Resources/ollama']
       .find(f => fsSync.existsSync(f)) ?? 'ollama'
-    const env = settings.localPort ? { ...process.env, OLLAMA_HOST: `127.0.0.1:${settings.localPort}` } : process.env
+    const port = settings.localPort && settings.localPort !== 1234 ? settings.localPort : undefined
+    const env = port ? { ...process.env, OLLAMA_HOST: `127.0.0.1:${port}` } : process.env
     await new Promise<void>((ok, fail) => {
-      const p = spawn(exe, ['serve'], { detached: true, stdio: 'ignore', windowsHide: true, env })
+      // Windows'ta detached: true ayrı bir konsol penceresi açar; arka planda penceresiz çalıştırmak için Windows'ta detached false olmalı
+      const p = spawn(exe, ['serve'], { detached: process.platform !== 'win32', stdio: 'ignore', windowsHide: true, env })
       p.once('spawn', () => { p.unref(); ok() })
-      p.once('error', e => fail((e as NodeJS.ErrnoException).code === 'ENOENT' ? new Error('Ollama kurulu değil. https://ollama.com/download adresinden indirip kur.') : e))
+      p.once('error', e => fail((e as NodeJS.ErrnoException).code === 'ENOENT' ? new Error(t('Ollama kurulu değil. https://ollama.com/download adresinden indirip kur.')) : e))
     })
     for (let i = 0; i < 180; i++) { // ilk açılışta GPU taraması 20+ sn sürebiliyor
       await new Promise(r => setTimeout(r, 500))
       if (await up()) return
     }
-    throw new Error(`Ollama başlatıldı ama 90 sn içinde yanıt vermedi (${base}).`)
+    throw new Error(t('Ollama başlatıldı ama 90 sn içinde yanıt vermedi ({0}).', base))
   })().finally(() => { ollamaStarting = null })
 }
 
 async function prepareOllama(status: (t: string) => void, role?: string): Promise<{ model: string; ctx: number; options: Record<string, unknown> }> {
   const base = localBaseUrl()
   await ensureOllama(status)
-  const model = role || settings.apiModel || (await ollama.models(base))[0]
-  if (!model) throw new Error('Ollama\'da model yok. Önce `ollama pull <model>` ile bir model indir.')
+  const available = await ollama.models(base)
+  if (!available.length) throw new Error(t('Ollama\'da model yok. Ayarlar → Model\'deki "Model indir" ile bir model indir.'))
+
+  let model: string | null = null
+  const requested = role || settings.apiModel
+  if (requested) {
+    model = findMatchingOllamaModel(available, requested)
+    if (!model && role) {
+      throw new Error(t('Ollama\'da "{0}" modeli bulunamadı. Yüklü modeller: {1}', role, available.join(', ')))
+    }
+  }
+  if (!model) {
+    model = available[0]
+  }
+
+  // Ayarlardaki geçersiz model adını tespit edilen geçerli modelle güncelle
+  if (!role && settings.apiModel !== model) {
+    settings.apiModel = model
+    saveSettings()
+  }
+
   const same = (name: string) => name === model || name === `${model}:latest`
 
   const options: Record<string, unknown> = {}
@@ -150,7 +208,7 @@ async function prepareOllama(status: (t: string) => void, role?: string): Promis
     for (const m of loaded) if (!same(m.name) && !isKeptModel(m.name)) await ollama.load(base, m.name, {}, 0).catch(() => {})
   }
   // Aynı ayarlarla yüklüyse Ollama dokunmaz; ayar farklıysa yeniden yükler.
-  if (!loaded.some(m => same(m.name)) || localModelDirty) status(`Model yükleniyor: ${model}…`)
+  if (!loaded.some(m => same(m.name)) || localModelDirty) status(t('Model yükleniyor: {0}…', model))
   await ollama.load(base, model, options)
   if (!role) {
     localModelDirty = false
@@ -201,20 +259,20 @@ async function providerLlm(status: (t: string) => void, role?: string): Promise<
       const { model, ctx, options } = await prepareOllama(status, role)
       return {
         ctx,
-        llm: { kind: 'ollama', url: `${localBaseUrl()}/api/chat`, model, temperature, maxTokens: out(ctx), options, think: s.reasoningMode === 'off' ? false : undefined },
+        llm: { kind: 'ollama', url: `${localBaseUrl()}/api/chat`, model, temperature, maxTokens: out(ctx), options, think: s.reasoningMode === 'off' ? false : undefined, stepThinking: s.reasoningMode !== 'off' },
       }
     }
     case 'llamacpp': {
       // Context ve GPU ayarı llama-server başlatılırken verilir (-c, -ngl); burada yalnız okunur.
       const r = await fetch(`${localBaseUrl()}/props`, { signal: AbortSignal.timeout(5000) })
-      if (!r.ok) throw new Error(`${localBaseUrl()} bir llama.cpp sunucusu değil (/props: HTTP ${r.status}). Ayarlar'da portu kontrol et.`)
+      if (!r.ok) throw new Error(t('{0} bir llama.cpp sunucusu değil (/props: HTTP {1}). Ayarlar\'da portu kontrol et.', localBaseUrl(), r.status))
       const props = (await r.json()) as { model_alias?: string; default_generation_settings?: { n_ctx?: number } }
       const ctx = props.default_generation_settings?.n_ctx || 32_768
       return {
         ctx,
         llm: {
           kind: 'openai', url: `${localBaseUrl()}/v1/chat/completions`, model: s.apiModel || props.model_alias || 'default', temperature, maxTokens: out(ctx),
-          streamUsage: true, promptProgress: true, templateKwargs: s.reasoningMode === 'off' ? { enable_thinking: false } : undefined,
+          streamUsage: true, promptProgress: true, templateKwargs: s.reasoningMode === 'off' ? { enable_thinking: false } : undefined, stepThinking: s.reasoningMode !== 'off',
         },
       }
     }
@@ -244,7 +302,7 @@ async function providerLlm(status: (t: string) => void, role?: string): Promise<
     case 'custom_openai': {
       const ctx = s.contextLength || 32_768
       let url = (s.apiBaseUrl || '').trim().replace(/\/+$/, '')
-      if (!url) throw new Error('Özel sağlayıcı için Ayarlar\'dan API adresi gir.')
+      if (!url) throw new Error(t('Özel sağlayıcı için Ayarlar\'dan API adresi gir.'))
       if (!url.includes('/chat/completions')) url += url.endsWith('/v1') ? '/chat/completions' : '/v1/chat/completions'
       const promptProgress = await isLlamaCpp(url.replace(/\/v1\/chat\/completions$|\/chat\/completions$/, ''), s.apiKey)
       return { ctx, llm: { kind: 'openai', url, apiKey: s.apiKey || undefined, model: s.apiModel || 'default', temperature, maxTokens: out(ctx), promptProgress } }
@@ -269,21 +327,21 @@ function describeError(e: unknown): string {
   const msg = e instanceof Error ? e.message : String(e)
   const detail = `${msg} ${(e as { cause?: { code?: string } })?.cause?.code ?? ''}`
   if (/ECONNREFUSED|fetch failed|Failed to connect|connect ECONN/i.test(detail)) {
-    if (settings.apiProvider === 'ollama') return `Ollama'ya bağlanılamadı (${localBaseUrl()}). Alttaki "AI'ı başlat" ile yeniden dene.`
-    if (settings.apiProvider === 'llamacpp') return `llama.cpp sunucusuna bağlanılamadı (${localBaseUrl()}). llama-server'ı bu portla başlat (ör. llama-server -m model.gguf --port ${new URL(localBaseUrl()).port}).`
-    if (isLocalProvider()) return `LM Studio sunucusuna bağlanılamadı (${localBaseUrl()}). LM Studio'da Developer sekmesinden "Start Server" de.`
-    return `Sunucuya bağlanılamadı: ${msg}`
+    if (settings.apiProvider === 'ollama') return t('Ollama\'ya bağlanılamadı ({0}). Alttaki "AI\'ı başlat" ile yeniden dene.', localBaseUrl())
+    if (settings.apiProvider === 'llamacpp') return t('llama.cpp sunucusuna bağlanılamadı ({0}). llama-server\'ı bu portla başlat (ör. llama-server -m model.gguf --port {1}).', localBaseUrl(), new URL(localBaseUrl()).port)
+    if (isLocalProvider()) return t('LM Studio sunucusuna bağlanılamadı ({0}). LM Studio\'da Developer sekmesinden "Start Server" de.', localBaseUrl())
+    return t('Sunucuya bağlanılamadı: {0}', msg)
   }
   if (/does not support tools|tools? (is|are) not supported|tool.{0,20}not supported/i.test(msg)) {
-    return 'Bu model araç çağırmayı (tool calling) desteklemiyor. Ajan için araç destekli bir model seç (ör. Qwen 2.5/3 Coder, Llama 3.1+, Mistral, GPT-OSS).'
+    return t('Bu model araç çağırmayı (tool calling) desteklemiyor. Ajan için araç destekli bir model seç (ör. Qwen 2.5/3 Coder, Llama 3.1+, Mistral, GPT-OSS).')
   }
   // Ollama / llama.cpp: istem (sistem istemi + araçlar dahil) context'e sığmıyor; Ollama'nın varsayılanı 4096
   const over = /(\d+) tokens\) exceeds the available context size \((\d+) tokens/.exec(msg)
   if (over) {
-    return `İstem modelin context'ine sığmıyor (${over[1]} token, context ${over[2]}). ${settings.apiProvider === 'llamacpp'
-      ? 'llama-server\'ı daha büyük -c ile başlat' : 'Ayarlar → Donanım\'dan context uzunluğunu büyüt'} (ajan için en az 16K önerilir).`
+    return t('İstem modelin context\'ine sığmıyor ({0} token, context {1}). {2} (ajan için en az 16K önerilir).', over[1], over[2], settings.apiProvider === 'llamacpp'
+      ? t('llama-server\'ı daha büyük -c ile başlat') : t('Ayarlar → Donanım\'dan context uzunluğunu büyüt'))
   }
-  if (/HTTP 40[13]/.test(msg)) return `API anahtarı geçersiz ya da yetkisiz: ${msg}`
+  if (/HTTP 40[13]/.test(msg)) return t('API anahtarı geçersiz ya da yetkisiz: {0}', msg)
   return msg
 }
 
@@ -381,23 +439,30 @@ function createWindow() {
  *  stderr'e akar; onay gereken adım reddedilir. Borulanan girdi istemle birleşir (cat x | sagent -p "özetle"). Çıkış kodu: 0 tamam, 1 hata, 2 kullanım. */
 async function runHeadless(argv: string[]): Promise<number> {
   const flag = (...names: string[]) => {
+    const eq = argv.find(a => names.some(n => a.startsWith(`${n}=`))) // --ad=değer (bin/sagent.mjs URL'leri böyle geçirir)
+    if (eq) return eq.slice(eq.indexOf('=') + 1)
     const i = argv.findIndex(a => names.includes(a)), v = argv[i + 1] ?? ''
     return i < 0 ? undefined : v.startsWith('--') ? '' : v // "-p --cwd x": istem stdin'den
   }
   const err = (t: string) => process.stderr.write(`${t}\n`)
   const modes: PermissionMode[] = ['default', 'acceptEdits', 'auto', 'plan', 'bypass']
   let mode = (flag('--permission-mode') ?? settings.permissionMode ?? 'default') as PermissionMode
-  if (!modes.includes(mode)) { err(`Geçersiz izin modu: ${mode} (${modes.join(', ')})`); return 2 }
+  if (!modes.includes(mode)) { err(t('Geçersiz izin modu: {0} ({1})', mode, modes.join(', '))); return 2 }
   const root = path.resolve(flag('--cwd') || process.cwd())
   const model = flag('--model')
   const dirs = argv.flatMap((a, i) => (a === '--add-dir' && argv[i + 1] ? [path.resolve(root, argv[i + 1])] : []))
   if (model) settings.apiModel = model // yalnız bu çalıştırma; ayarlar diske yazılmaz
+  // CI için (ör. GitHub Action): sağlayıcı ve adres bayrakla, anahtar ortam değişkeniyle (bayrak günlüğe düşer)
+  const provider = flag('--provider'), baseUrl = flag('--base-url')
+  if (provider) settings.apiProvider = provider
+  if (baseUrl) settings.apiBaseUrl = baseUrl
+  if (process.env.SAGENT_API_KEY) settings.apiKey = process.env.SAGENT_API_KEY
   if (argv.includes('--sandbox')) settings.sandbox = true
   // borulanan girdi: bin/sagent.mjs geçici dosyaya yazar (Windows'ta Electron stdin okuyamıyor); istemle birleşir
   const stdinFile = flag('--stdin-file')
   const piped = stdinFile ? (await fs.readFile(stdinFile, 'utf8')).trim() : ''
   const prompt = [flag('-p', '--print')?.trim(), piped].filter(Boolean).join('\n\n')
-  if (!prompt) { err('Kullanım: sagent -p "istem" [--permission-mode default|acceptEdits|auto|plan|bypass] [--cwd klasör] [--add-dir klasör]… [--model ad] [--sandbox]'); return 2 }
+  if (!prompt) { err(t('Kullanım: sagent -p "istem" [--permission-mode default|acceptEdits|auto|plan|bypass] [--cwd klasör] [--add-dir klasör]… [--model ad] [--provider ad] [--base-url adres] [--sandbox]')); return 2 }
 
   const chatId = crypto.randomUUID()
   const shown = new Set<string>()
@@ -422,7 +487,7 @@ async function runHeadless(argv: string[]): Promise<number> {
       }
     }
   }, {
-    ask: async req => { err(`Onay gerekiyordu, reddedildi: ${req.title}${req.command ? ` — ${req.command}` : ''} (--permission-mode ile izin ver)`); return { allow: false } },
+    ask: async req => { err(t('Onay gerekiyordu, reddedildi: {0}{1} (--permission-mode ile izin ver)', req.title, req.command ? ` — ${req.command}` : '')); return { allow: false } },
     mode: { get: () => mode, set: m => { mode = m } },
   })
   if (!endsWithNewline) out('\n')
@@ -430,11 +495,14 @@ async function runHeadless(argv: string[]): Promise<number> {
   return failed ? 1 : 0
 }
 
+registerPreviewScheme() // ready'den önce olmalı
+
 app.whenReady().then(async () => {
+  setLang(app.getLocale())
   loadSettings()
   setMcpAuthStore({ file: path.join(app.getPath('userData'), 'mcp-auth.json'), encrypt: encryptString, decrypt: decryptString })
-  if (process.argv.includes('-p') || process.argv.includes('--print')) {
-    const code = await runHeadless(process.argv).catch(e => { process.stderr.write(`Hata: ${describeError(e)}\n`); return 1 })
+  if (process.argv.some(a => /^(-p|--print)(=|$)/.test(a))) {
+    const code = await runHeadless(process.argv).catch(e => { process.stderr.write(`${t('Hata: {0}', describeError(e))}\n`); return 1 })
     shutdown()
     app.exit(code)
     return
@@ -571,6 +639,8 @@ async function expandAttachments(msg: Message, chat: ChatState): Promise<Message
   }
   const init = /^\/init(?:\s+([\s\S]*))?$/.exec(msg.content.trim())
   if (init) out.push(await initText(chat.root, init[1]?.trim() ?? ''))
+  const spec = /^\/spec(?:\s+([\s\S]*))?$/.exec(msg.content.trim())
+  if (spec) out.push(await specText(chat.root, spec[1] ?? ''))
   const ide = msg.ide
   if (ide) {
     const file = rel(path.resolve(chat.root, ide.path))
@@ -605,7 +675,7 @@ async function postJson(url: string, body: unknown, signal: AbortSignal, headers
 async function fillInMiddle(prefix: string, suffix: string, signal: AbortSignal): Promise<string> {
   const s = settings
   const model = s.autocompleteModel || agentModel || s.apiModel
-  const sample = { temperature: 0.1, max: 128 }
+  const sample = { temperature: 0.1, max: fimMultiline(prefix) ? 256 : 64 }
   if (s.apiProvider === 'ollama') {
     if (!model) return ''
     const j = await postJson(`${localBaseUrl()}/api/generate`, {
@@ -643,7 +713,7 @@ ipcMain.handle('complete', async (_e, prefix: string, suffix: string) => {
   } catch (err) {
     if (ctl.signal.aborted) return { text: '' }
     const msg = describeError(err)
-    return { text: '', error: /does not support insert/i.test(msg) ? `Tamamlama: bu model FIM (insert) desteklemiyor. Ayarlar → Editör'den bir kod modeli seç.` : `Tamamlama: ${msg}` }
+    return { text: '', error: /does not support insert/i.test(msg) ? t('Tamamlama: bu model FIM (insert) desteklemiyor. Ayarlar → Editör\'den bir kod modeli seç.') : `Tamamlama: ${msg}` }
   } finally {
     if (completing === ctl) completing = null
   }
@@ -689,7 +759,7 @@ ipcMain.handle('git-commit-message', async (_e, root: string) => {
   const staged = (await git(root, ['diff', '--cached'])).out
   const diff = staged.trim() ? staged : (await git(root, ['diff'])).out
   const status = (await git(root, staged.trim() ? ['diff', '--cached', '--name-status'] : ['status', '--short'])).out
-  if (!status.trim()) return { error: 'Commit edilecek değişiklik yok.' }
+  if (!status.trim()) return { error: t('Commit edilecek değişiklik yok.') }
   try {
     const { llm } = (await roleLlm('commit', () => {})) ?? await resolveLlm(() => {})
     const r = await llmChat(llm, {
@@ -722,14 +792,14 @@ const hooksDenied = new Set<string>()
  */
 async function approvedSettings(root: string, ask: (req: PermissionRequest) => Promise<PermissionDecision>, emit: (ev: AgentEvent) => void): Promise<{ hooks: Hook[]; rules: Rule[] }> {
   const { hooks, rules, projectKey, errors } = await loadHooks(root)
-  if (errors.length) emit({ type: 'info', message: `Claude ayarları okunamadı:\n${errors.join('\n')}` })
+  if (errors.length) emit({ type: 'info', message: t('Claude ayarları okunamadı:\n{0}', errors.join('\n')) })
   if (!projectKey || settings.permissionMode === 'bypass' || (settings.hooksApproved ?? []).includes(projectKey)) return { hooks, rules }
   if (!hooksDenied.has(projectKey)) {
     const list = [
       ...hooks.filter(h => h.scope === 'project').map(h => `${h.event}${h.matcher ? ` [${h.matcher}]` : ''}: ${h.command}`),
-      ...rules.filter(r => r.scope === 'project' && r.kind === 'allow').map(r => `izin: ${r.text}`),
+      ...rules.filter(r => r.scope === 'project' && r.kind === 'allow').map(r => t('izin: {0}', r.text)),
     ]
-    const d = await ask({ id: crypto.randomUUID(), tool: 'hooks', title: 'Bu projenin hook\'ları ve izin kuralları uygulansın mı? (.claude/settings.json)', command: list.join('\n') })
+    const d = await ask({ id: crypto.randomUUID(), tool: 'hooks', title: t('Bu projenin hook\'ları ve izin kuralları uygulansın mı? (.claude/settings.json)'), command: list.join('\n') })
     if (d.allow) {
       settings.hooksApproved = [...(settings.hooksApproved ?? []), projectKey]
       saveSettings()
@@ -749,7 +819,7 @@ async function excludeLocal(project: string, rel: string) {
 
 /** "#" notu: seçilen hafıza dosyasının sonuna eklenir. */
 ipcMain.handle('memory-note', async (_e, root: string | null, target: NoteTarget, text: string) => {
-  if (!text.trim() || (target !== 'user' && !root)) return { error: 'Önce bir proje aç.' }
+  if (!text.trim() || (target !== 'user' && !root)) return { error: t('Önce bir proje aç.') }
   try {
     const file = await noteFile(root ?? '', target)
     const created = !fsSync.existsSync(file)
@@ -768,13 +838,13 @@ async function styleOf(project: string | null) {
 /** /output-style: stiller ve seçili olan. */
 ipcMain.handle('output-styles', async (_e, root: string | null) => ({
   current: (await styleOf(root))?.name ?? 'default',
-  styles: [{ name: 'default', description: "Sagent'ın normal kodlama talimatları" }, ...(await loadOutputStyles(root)).map(({ name, description, scope }) => ({ name, description, scope }))],
+  styles: [{ name: 'default', description: t('Sagent\'ın normal kodlama talimatları') }, ...(await loadOutputStyles(root)).map(({ name, description, scope }) => ({ name, description, scope }))],
 }))
 
 /** Seçim projenin yerel ayarına (settings.local.json), proje yoksa kullanıcı ayarına yazılır; yeni sohbet turunda geçerli. */
 ipcMain.handle('output-style-set', async (_e, root: string | null, name: string) => {
   const style = name.toLowerCase() === 'default' ? { name: 'default' } : (await loadOutputStyles(root)).find(s => s.name.toLowerCase() === name.trim().toLowerCase())
-  if (!style) return { error: `Böyle bir çıktı stili yok: ${name}` }
+  if (!style) return { error: t('Böyle bir çıktı stili yok: {0}', name) }
   try {
     const file = root ? claudeSettings('local', root) : claudeSettings('user', '')
     await editSettings(file, j => { j.outputStyle = style.name })
@@ -788,7 +858,7 @@ ipcMain.handle('subagents', async (_e, root: string | null) =>
   (await loadAgents(root)).map(({ name, description, tools, model, scope, file }) => ({ name, description, tools, model, scope, file })))
 
 ipcMain.handle('subagent-create', async (_e, root: string | null, scope: 'project' | 'user', def: { name: string; description: string; tools?: string; model?: string; prompt: string }) => {
-  if (scope === 'project' && !root) return { error: 'Önce bir proje aç.' }
+  if (scope === 'project' && !root) return { error: t('Önce bir proje aç.') }
   try {
     return { file: await createAgent(path.join(scope === 'user' ? os.homedir() : root!, '.claude', 'agents'), def) }
   } catch (e) { return { error: describeError(e) } }
@@ -797,13 +867,13 @@ ipcMain.handle('subagent-create', async (_e, root: string | null, scope: 'projec
 /** Silinen alt ajan çöp kutusuna gider; yalnız listedeki proje/kullanıcı dosyaları. */
 ipcMain.handle('subagent-delete', async (_e, root: string | null, file: string) => {
   const a = (await loadAgents(root)).find(x => x.file === file && x.scope !== 'plugin')
-  if (!a) return { error: 'Alt ajan bulunamadı.' }
+  if (!a) return { error: t('Alt ajan bulunamadı.') }
   try { await shell.trashItem(file); return {} } catch (e) { return { error: describeError(e) } }
 })
 
 /** /memory: hafıza dosyasının yolu (editörde açılır); yoksa boş oluşturulur. auto = otomatik hafızanın MEMORY.md'si. */
 ipcMain.handle('memory-file', async (_e, root: string | null, target: NoteTarget | 'auto') => {
-  if (target !== 'user' && !root) return { error: 'Önce bir proje aç.' }
+  if (target !== 'user' && !root) return { error: t('Önce bir proje aç.') }
   try {
     const file = target === 'auto' ? path.join(await memoryDir(root!), 'MEMORY.md') : await noteFile(root ?? '', target)
     const created = !fsSync.existsSync(file)
@@ -849,11 +919,11 @@ ipcMain.handle('permissions-get', async (_e, root: string | null) => {
 })
 
 ipcMain.handle('permissions-edit', async (_e, root: string | null, scope: SettingsScope, kind: Rule['kind'], text: string, add: boolean) => {
-  const t = text.trim()
-  if (add && !parseRules({ [kind]: [t] }, 'user').length) return { error: `Geçersiz kural: ${t} (örn. Bash(npm run test:*), Read(./.env), WebFetch(domain:github.com))` }
-  if (scope !== 'user' && !root) return { error: 'Önce bir proje aç.' }
+  const rule = text.trim()
+  if (add && !parseRules({ [kind]: [rule] }, 'user').length) return { error: t('Geçersiz kural: {0} (örn. Bash(npm run test:*), Read(./.env), WebFetch(domain:github.com))', rule) }
+  if (scope !== 'user' && !root) return { error: t('Önce bir proje aç.') }
   try {
-    await editRule(root ?? '', scope, kind, t, add)
+    await editRule(root ?? '', scope, kind, rule, add)
     return { ok: true }
   } catch (err) {
     return { error: describeError(err) }
@@ -875,7 +945,7 @@ function loadRegistry(force = false) {
       return { reg }
     } catch (err) {
       const reg = await fs.readFile(registryFile(), 'utf8').then(JSON.parse, () => null)
-      return { reg, error: reg ? undefined : `Ajan kayıt defteri alınamadı: ${describeError(err)}` }
+      return { reg, error: reg ? undefined : t('Ajan kayıt defteri alınamadı: {0}', describeError(err)) }
     }
   })()
   return registry
@@ -889,7 +959,7 @@ async function acpAgents(force = false): Promise<{ agents: AcpAgent[]; error?: s
 
 const findAgent = async (id: string) => {
   const a = (await acpAgents()).agents.find(x => x.id === id)
-  if (!a) throw new Error(`Ajan bulunamadı: ${id}`)
+  if (!a) throw new Error(t('Ajan bulunamadı: {0}', id))
   return a
 }
 
@@ -920,7 +990,7 @@ ipcMain.handle('acp-authenticate', async (_e, id: string, methodId: string) => {
   try {
     const c = await acpConnect(await findAgent(id), () => {})
     const m = acpAuthMethods(c).find(x => x.id === methodId)
-    if (!m) return { error: `Giriş yöntemi yok: ${methodId}` }
+    if (!m) return { error: t('Giriş yöntemi yok: {0}', methodId) }
     if (m.terminal) return { command: shellLine(m.terminal.cmd, m.terminal.args, m.terminal.env) }
     await acpAuthenticate(c, methodId)
     return { ok: true }
@@ -930,6 +1000,12 @@ ipcMain.handle('acp-authenticate', async (_e, id: string, methodId: string) => {
 /** dirs: ek çalışma klasörleri (verilmezse ayarlardaki çok köklü çalışma alanı). */
 /** Projenin çalışma alanına eklenmiş klasörler (Dosyalar sekmesi → +). */
 /** Ajan komutlarının kum havuzu (yalnız Windows). Git Bash orada çalışmadığı için kabuk PowerShell olur. */
+/** codebase_search: embedding modeli seçiliyse açık. Adres boşsa yerel sağlayıcının sunucusu, değilse Ollama'nın varsayılanı. */
+const semanticConfig = () => settings.embedModel?.trim() ? {
+  url: settings.embedUrl?.trim() || (['local', 'ollama', 'llamacpp'].includes(settings.apiProvider || 'local') ? localBaseUrl() : 'http://127.0.0.1:11434'),
+  model: settings.embedModel.trim(),
+  dir: path.join(app.getPath('userData'), 'semantic'),
+} : undefined
 const sandboxOn = () => !!settings.sandbox && process.platform === 'win32'
 const agentShell = () => sandboxOn() ? 'powershell' : resolveShell(settings.shell)
 const workspaceDirs = (project: string) => Object.entries(settings.workspaceFolders ?? {}).find(([k]) => path.relative(k, project) === '')?.[1] ?? []
@@ -964,12 +1040,14 @@ async function agentRun({ chatId, root, project = root, messages, userMessage, g
   // ponytail: sistem istemindeki klasör satırı sohbet başında kurulur; sonradan eklenen klasörü izinler hemen, istem yeni sohbette görür
   chat.dirs = (dirs ?? workspaceDirs(project)).filter(d => fsSync.existsSync(d) && path.relative(d, root) !== '')
   chat.sandbox = sandboxOn()
+  chat.project = path.relative(project, root) ? project : undefined
+  chat.headless = !!headless
   wakers.set(chatId, message => emit({ type: 'wake', root, project, message }))
   try {
     if (settings.chatAgent) { // dış ajan (ACP): model ve hook'lar ajanın kendisinde; Sagent'ın MCP sunucuları ajana verilir
       const agent = (await acpAgents()).agents.find(a => a.id === settings.chatAgent)
-      if (!agent) throw new Error(`Ajan bulunamadı: ${settings.chatAgent} (Ayarlar → Ajanlar)`)
-      if (goal) emit({ type: 'info', message: `/goal yalnız Sagent ajanında çalışır; ${agent.name} hedefi denetlemez.` })
+      if (!agent) throw new Error(t('Ajan bulunamadı: {0} (Ayarlar → Ajanlar)', settings.chatAgent))
+      if (goal) emit({ type: 'info', message: t('/goal yalnız Sagent ajanında çalışır; {0} hedefi denetlemez.', agent.name) })
       const result = await runAcp({
         agent, chatId, chat,
         transcript: messages,
@@ -986,16 +1064,16 @@ async function agentRun({ chatId, root, project = root, messages, userMessage, g
       })
       return { messages: result, queued: queue }
     }
-    emit({ type: 'status', text: 'MCP sunucuları hazırlanıyor…' })
+    emit({ type: 'status', text: t('MCP sunucuları hazırlanıyor…') })
     const problems = (await mcpSync(project)).filter(st => st.state === 'pending' || st.state === 'failed' || st.state === 'needs-auth')
-      .map(st => st.state === 'pending' ? `${st.name}: proje MCP sunucusu onay bekliyor (Ayarlar → MCP)`
-        : st.state === 'needs-auth' ? `${st.name}: MCP sunucusu giriş bekliyor (Ayarlar → MCP → Giriş yap)`
-        : `${st.name}: MCP sunucusu bağlanamadı (${st.error?.split('\n')[0]})`)
+      .map(st => st.state === 'pending' ? t('{0}: proje MCP sunucusu onay bekliyor (Ayarlar → MCP)', st.name)
+        : st.state === 'needs-auth' ? t('{0}: MCP sunucusu giriş bekliyor (Ayarlar → MCP → Giriş yap)', st.name)
+        : t('{0}: MCP sunucusu bağlanamadı ({1})', st.name, st.error?.split('\n')[0]))
       .filter(p => !mcpReported.has(p))
     problems.forEach(p => mcpReported.add(p))
     if (problems.length) emit({ type: 'info', message: problems.join('\n') })
     const user = await expandAttachments(userMessage, chat) // @sunucu:uri anmaları bağlı MCP sunucularından okunur
-    emit({ type: 'status', text: 'Model hazırlanıyor…' })
+    emit({ type: 'status', text: t('Model hazırlanıyor…') })
     const { llm, ctx } = await resolveLlm(text => emit({ type: 'status', text }))
     const { hooks, rules } = await approvedSettings(project, ask, emit)
     sessionHooks.set(chatId, { hooks, root })
@@ -1022,12 +1100,14 @@ async function agentRun({ chatId, root, project = root, messages, userMessage, g
       rules,
       allowRule: rule => editRule(project, 'local', 'allow', rule, true),
       sessionId: chatId,
-      lsp: settings.lsp === false ? undefined : lspAccess(root, (await lspConfig(project)).servers, (settings.lspWaitSec || 10) * 1000),
+      lsp: settings.lsp === false ? undefined : lspAccess([root, ...chat.dirs], (await lspConfig(project)).servers, (settings.lspWaitSec || 10) * 1000),
       drain: () => queue.splice(0),
       compact: settings.promptProfile === 'compact',
       roleLlm: (role, model) => roleLlm(role, text => emit({ type: 'status', text }), model),
       goal: goal && { ...goal, maxChecks: settings.goalMaxChecks || 10 },
-      browser: headless ? undefined : browserAccess(!!settings.vision),
+      browser: headless ? undefined : browserAccess(!!settings.vision, [root, ...chat.dirs]),
+      search: { provider: settings.searchProvider, url: settings.searchUrl, key: settings.searchKey },
+      semantic: semanticConfig(),
       memoryDir: settings.autoMemory === false ? undefined : await memoryDir(root),
       repoMapTokens: settings.repoMapTokens ?? 1024,
       style: await styleOf(project),
@@ -1049,6 +1129,8 @@ ipcMain.on('agent-stop-call', (_e, callId: string) => runningCalls.get(callId)?.
 /** Tasarım modu: tarayıcıda tıklanan öğe (Esc ya da iptal = null). */
 ipcMain.handle('browser-pick', () => pickElement(!!settings.vision))
 ipcMain.on('browser-pick-cancel', () => cancelPick())
+/** Dosyayı tarayıcı panelinde canlı önizler (editördeki Önizle, URL çubuğuna yazılan yol). */
+ipcMain.handle('browser-preview', (_e, file: string) => openPreview(file))
 
 /** Çalışırken yazılan mesaj sıraya girer; false = bu sohbette çalışan ajan yok. */
 ipcMain.handle('agent-queue', async (_e, chatId: string, root: string, msg: Message) => {
@@ -1070,7 +1152,7 @@ setInterval(() => {
 /** /loop: istemi aralıkla yeniden çalıştırır; ilk çalıştırmayı renderer hemen yapar. */
 ipcMain.handle('cron-loop', async (_e, chatId: string, root: string, spec: string, prompt: string) => {
   const iv = intervalCron(spec)
-  if (!iv) return { error: `Geçersiz aralık "${spec}" (ör. 30s, 5m, 2h, 1d).` }
+  if (!iv) return { error: t('Geçersiz aralık "{0}" (ör. 30s, 5m, 2h, 1d).', spec) }
   const job = addCron(await getChat(chatId, root), iv.cron, prompt, true)
   return typeof job === 'string' ? { error: job } : { id: job.id, every: iv.every }
 })
@@ -1129,6 +1211,7 @@ ipcMain.handle('agent-btw', async (e, { chatId, root, project = root, messages, 
       timeoutSec: settings.commandTimeoutSec || 120,
       lsp: settings.lsp !== false,
       browser: settings.vision ? 'vision' : 'text',
+      semantic: semanticConfig(),
       compact: settings.promptProfile === 'compact',
       rules: (await loadHooks(project)).rules, // araç listesini yalnız deny kuralları daraltır; onay gerekmez
       style: await styleOf(project),
@@ -1148,7 +1231,7 @@ ipcMain.on('agent-btw-stop', (_e, chatId: string) => btws.get(chatId)?.abort())
 
 /** /context: bağlamın dökümü. Model yüklenmez: ctx son turdan (yoksa ayardan) gelir. */
 ipcMain.handle('agent-context', async (_e, { chatId, root, project = root, messages, usage }: { chatId: string; root: string; project?: string; messages: Message[]; usage?: { contextTokens?: number; promptTokens?: number } | null }) => {
-  if (settings.chatAgent) return { error: 'Bu sohbeti dış ajan (ACP) yürütüyor; bağlamı onun içinde.' }
+  if (settings.chatAgent) return { error: t('Bu sohbeti dış ajan (ACP) yürütüyor; bağlamı onun içinde.') }
   try {
     const ctx = usage?.contextTokens || settings.contextLength || (settings.apiProvider === 'anthropic' ? 200_000 : 32_768)
     const text = await contextReport({
@@ -1157,6 +1240,7 @@ ipcMain.handle('agent-context', async (_e, { chatId, root, project = root, messa
       timeoutSec: settings.commandTimeoutSec || 120,
       lsp: settings.lsp !== false,
       browser: settings.vision ? 'vision' : 'text',
+      semantic: semanticConfig(),
       compact: settings.promptProfile === 'compact',
       rules: (await loadHooks(project)).rules,
       style: await styleOf(project),
@@ -1166,8 +1250,7 @@ ipcMain.handle('agent-context', async (_e, { chatId, root, project = root, messa
       memoryDir: settings.autoMemory === false ? undefined : await memoryDir(root),
       measured: usage?.promptTokens,
     })
-    return { text: usage?.contextTokens || settings.contextLength ? text : `${text}
-(Bağlam boyu tahmini: model henüz yüklenmedi ve ayarda bağlam boyu otomatik.)` }
+    return { text: usage?.contextTokens || settings.contextLength ? text : t('{0}\n(Bağlam boyu tahmini: model henüz yüklenmedi ve ayarda bağlam boyu otomatik.)', text) }
   } catch (e) { return { error: describeError(e) } }
 })
 
@@ -1178,7 +1261,7 @@ ipcMain.handle('chat-export', async (e, { root, messages, file }: { root: string
     let target = file ? path.resolve(root ?? app.getPath('documents'), file) : undefined
     if (!target) {
       const win = BrowserWindow.fromWebContents(e.sender)
-      const opts = { defaultPath: path.join(root ?? app.getPath('documents'), `sohbet-${stamp}.md`), filters: [{ name: 'Markdown', extensions: ['md'] }] }
+      const opts = { defaultPath: path.join(root ?? app.getPath('documents'), t('sohbet-{0}.md', stamp)), filters: [{ name: 'Markdown', extensions: ['md'] }] }
       const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
       if (r.canceled || !r.filePath) return {}
       target = r.filePath
@@ -1208,7 +1291,7 @@ ipcMain.handle('mcp-set-config', async (_e, text: string) => {
   try {
     if (text.trim()) {
       const servers = JSON.parse(text)?.mcpServers
-      if (servers !== undefined && (typeof servers !== 'object' || Array.isArray(servers))) throw new Error('"mcpServers" bir nesne olmalı')
+      if (servers !== undefined && (typeof servers !== 'object' || Array.isArray(servers))) throw new Error(t('"mcpServers" bir nesne olmalı'))
     }
     await fs.writeFile(mcpFile(), text, 'utf-8')
     mcpReported.clear()
@@ -1271,7 +1354,7 @@ setMcpElicitHandler((req, signal) => new Promise(resolve => {
   signal.addEventListener('abort', onAbort, { once: true })
   elicits.set(id, { req, done })
   toRenderer('mcp-elicit', { id, ...req })
-  if (Notification.isSupported() && !mainWindow.isFocused()) new Notification({ title: `${req.server} bir şey soruyor`, body: req.message.slice(0, 200) }).show()
+  if (Notification.isSupported() && !mainWindow.isFocused()) new Notification({ title: t('{0} bir şey soruyor', req.server), body: req.message.slice(0, 200) }).show()
 }))
 
 /** MCP sampling: sunucu, aracı çalışırken ana modelle üretir (yerel modelde ücretsiz). */
@@ -1326,7 +1409,7 @@ ipcMain.handle('plugin-op', async (_e, root: string | null, op: PluginOp, arg: s
     else if (op === 'install') await installPlugin(arg)
     else if (op === 'uninstall') await uninstallPlugin(arg)
     else if (op === 'enable' || op === 'disable') await setPluginEnabled(arg, op === 'enable')
-    else throw new Error(`Bilinmeyen işlem: ${op}`)
+    else throw new Error(t('Bilinmeyen işlem: {0}', op))
   } catch (err) {
     return { error: (err as Error).message }
   }
@@ -1362,7 +1445,19 @@ ipcMain.handle('check-connection', async () => {
     const response = await fetch(`${localBaseUrl()}/v1/models`, { signal: AbortSignal.timeout(3000) })
     if (!response.ok) return { connected: false }
     const data = (await response.json()) as ModelList
-    return { connected: true, model: settings.apiModel || data.data?.[0]?.id || 'Local Model' }
+    const ids = data.data?.map(d => d.id) ?? []
+    let model = settings.apiModel
+    if (settings.apiProvider === 'ollama' && ids.length) {
+      const match = findMatchingOllamaModel(ids, settings.apiModel) || ids[0]
+      if (match) {
+        model = match
+        if (settings.apiModel !== match) {
+          settings.apiModel = match
+          saveSettings()
+        }
+      }
+    }
+    return { connected: true, model: model || ids[0] || 'Local Model' }
   } catch {
     return { connected: false }
   }
@@ -1382,6 +1477,7 @@ ipcMain.handle('stop-ai', () => new Promise<void>(done => {
 }))
 
 ipcMain.handle('get-settings', () => settings)
+ipcMain.on('set-lang', (_e, l: string) => setLang(l))
 
 ipcMain.handle('set-setting', (_e, key: string, value: unknown) => {
   if (key in DEFAULT_SETTINGS) {
@@ -1398,8 +1494,34 @@ ipcMain.handle('set-setting', (_e, key: string, value: unknown) => {
   return { success: true }
 })
 
+let pullAbort: AbortController | null = null
+ipcMain.handle('ollama-pull', async (_e, name: string) => {
+  pullAbort?.abort()
+  const ac = pullAbort = new AbortController()
+  const send = (p: { status: string; total?: number; completed?: number }) => mainWindow?.webContents.send('ollama-pull-progress', p)
+  try {
+    await ensureOllama(t => send({ status: t }))
+    await ollama.pull(localBaseUrl(), name.trim(), send, ac.signal)
+    return { ok: true }
+  } catch (e) {
+    return { error: ac.signal.aborted ? t('İndirme durduruldu (Ollama kaldığı yerden sürdürür).') : (e as Error).message }
+  } finally { if (pullAbort === ac) pullAbort = null }
+})
+ipcMain.on('ollama-pull-stop', () => pullAbort?.abort())
+
+/** Model önerisi için bellek: NVIDIA ekran kartı varsa VRAM, yoksa sistem RAM'i (GB). */
+ipcMain.handle('model-memory', async () => {
+  const vram = await new Promise<number>(ok => execFile('nvidia-smi', ['--query-gpu=memory.total', '--format=csv,noheader,nounits'], { windowsHide: true, timeout: 5000 },
+    (err, out) => ok(err ? 0 : Math.max(0, ...out.split('\n').map(Number).filter(n => n > 0)) / 1024)))
+  return { vram, ram: os.totalmem() / 1024 ** 3 }
+})
+
 ipcMain.handle('get-local-models', async () => {
   try {
+    if (settings.apiProvider === 'ollama') {
+      const names = await ollama.models(localBaseUrl()).catch(() => [])
+      if (names.length) return names.map(id => ({ id }))
+    }
     const res = await fetch(`${localBaseUrl()}/v1/models`, { signal: AbortSignal.timeout(3000) })
     if (res.ok) return ((await res.json()) as ModelList).data ?? []
   } catch { /* sunucu kapalı */ }
@@ -1441,7 +1563,7 @@ ipcMain.handle('list-dir', async (_e, dir: string) => {
 ipcMain.handle('read-file', async (_e, file: string) => {
   try {
     const buf = await fs.readFile(file)
-    if (isBinary(buf)) return { error: 'İkili dosya; editörde açılamaz.' }
+    if (isBinary(buf)) return { error: t('İkili dosya; editörde açılamaz.') }
     return { content: decode(buf).text }
   } catch (error) {
     return { error: String(error) }
@@ -1477,12 +1599,13 @@ function lspConfig(root: string | null) {
   }
   return pluginLsp.servers.then(extra => lspServers(settings.lspServers, extra))
 }
-ipcMain.on('lsp-sync', (_e, root: string | null, file: string, text: string | null) => {
-  if (root && settings.lsp !== false) lspConfig(root).then(c => lspSync(root, file, text, c.servers)).catch(() => {})
+// roots: editörün çalışma alanı klasörleri, ilki proje (plugin sunucuları ondan).
+ipcMain.on('lsp-sync', (_e, roots: string[], file: string, text: string | null) => {
+  if (roots[0] && settings.lsp !== false) lspConfig(roots[0]).then(c => lspSync(roots, file, text, c.servers)).catch(() => {})
 })
 ipcMain.handle('lsp-status', async () => lspStatus(await lspConfig(pluginLsp?.root ?? null)))
-ipcMain.handle('lsp-request', async (_e, root: string | null, file: string, method: string, params: unknown, text: string | null) =>
-  root && settings.lsp !== false ? lspRequest(root, file, method, params, text, (await lspConfig(root)).servers) : null)
+ipcMain.handle('lsp-request', async (_e, roots: string[], file: string, method: string, params: unknown, text: string | null) =>
+  roots[0] && settings.lsp !== false ? lspRequest(roots, file, method, params, text, (await lspConfig(roots[0])).servers) : null)
 
 // ---------- Oturumlar ----------
 

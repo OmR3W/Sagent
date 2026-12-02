@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import type { EditDiff, Message, ToolCall } from '../types';
 import { colorizeDiff } from '../monaco';
+import { t } from '../i18n';
 
 type DiffLine = { type: 'same' | 'add' | 'del'; text: string; n?: number } | null;
 
@@ -51,7 +52,7 @@ export const DiffView: React.FC<{ lines: DiffLine[]; path?: string }> = ({ lines
   }, [unified, path]);
   return (
     <div className="diff-view">
-      {lines.length === 0 && <div className="diff-line diff-line--same">(değişiklik yok)</div>}
+      {lines.length === 0 && <div className="diff-line diff-line--same">{t('(değişiklik yok)')}</div>}
       {shown.map((l, k) => l === null
         ? <div key={k} className="diff-line diff-line--gap">⋯</div>
         : (
@@ -61,7 +62,7 @@ export const DiffView: React.FC<{ lines: DiffLine[]; path?: string }> = ({ lines
             {html[k] ? <span className="diff-line-text" dangerouslySetInnerHTML={{ __html: html[k] }} /> : <span className="diff-line-text">{l.text}</span>}
           </div>
         ))}
-      {lines.length > 600 && <div className="diff-line diff-line--gap">… {lines.length - 600} satır daha</div>}
+      {lines.length > 600 && <div className="diff-line diff-line--gap">… {lines.length - 600} {t('satır daha')}</div>}
     </div>
   );
 };
@@ -83,18 +84,19 @@ export function toolLabel(call: ToolCall): [string, string] {
     case 'read_file': return ['Read', clip(a.path) + (a.offset ? `:${a.offset}` : '')];
     case 'edit_file': return ['Update', clip(a.path)];
     case 'write_file': return ['Write', clip(a.path)];
-    case 'bash': return [a.run_in_background ? 'Bash (arka plan)' : 'Bash', clip(a.command, 120)];
+    case 'bash': return [a.run_in_background ? t('Bash (arka plan)') : 'Bash', clip(a.command, 120)];
     case 'browser': return ['Browser', a.action + (a.url ? ` ${clip(a.url, 80)}` : a.ref !== undefined ? ` [${a.ref}]` : '') + (a.text ? ` "${clip(a.text, 40)}"` : '') + (a.script ? ` ${clip(a.script, 60)}` : '')];
-    case 'bash_output': return [a.wait_for || a.timeout ? 'Await' : 'BashOutput', clip(a.id) + (a.wait_for ? ` · /${clip(a.wait_for, 60)}/` : '') + (a.timeout ? ` · ${a.timeout} sn` : '')];
+    case 'bash_output': return [a.wait_for || a.timeout ? 'Await' : 'BashOutput', clip(a.id) + (a.wait_for ? ` · /${clip(a.wait_for, 60)}/` : '') + (a.timeout ? t(' · {0} sn', a.timeout) : '')];
     case 'kill_shell': return ['KillShell', clip(a.id)];
     case 'glob': return ['Glob', clip(a.pattern) + (a.path ? ` · ${clip(a.path, 40)}` : '')];
     case 'grep': return ['Search', clip(a.pattern, 60) + (a.glob ? ` · ${a.glob}` : '') + (a.path ? ` · ${clip(a.path, 40)}` : '')];
+    case 'codebase_search': return ['CodebaseSearch', clip(a.query, 80)];
     case 'todo_write': return ['Update Todos', ''];
     case 'web_fetch': return ['Fetch', clip(a.url)];
     case 'web_search': return ['WebSearch', clip(a.query)];
     case 'exit_plan_mode': return ['Plan', ''];
     case 'notebook_edit': return ['NotebookEdit', `${clip(a.path)}${a.cell_id ? ` · ${a.cell_id}` : ''}`];
-    case 'ask_user': return ['Soru', clip(Array.isArray(a.questions) ? a.questions.map((q: any) => q?.question).join(' / ') : '', 120)];
+    case 'ask_user': return [t('Soru'), clip(Array.isArray(a.questions) ? a.questions.map((q: any) => q?.question).join(' / ') : '', 120)];
     case 'agent': return [`Agent · ${a.subagent_type || 'general-purpose'}`, clip(a.description)];
     case 'skill': return ['Skill', `${clip(a.name, 60)}${a.arguments ? ` ${clip(a.arguments, 60)}` : ''}`];
     case 'legacy': return [a.verb, clip(a.arg)]; // eski oturum çıktısı (src/legacy.ts)
@@ -108,8 +110,6 @@ export function toolLabel(call: ToolCall): [string, string] {
 
 /** Tek başına durdurulabilen (iptal sinyaline uyan) araçlar. */
 const STOPPABLE = new Set(['bash', 'bash_output']);
-
-const TODO_ICON = { completed: '☑', in_progress: '◐', pending: '☐' } as const;
 
 interface Props {
   call: ToolCall;
@@ -145,28 +145,21 @@ export const ToolBlock: React.FC<Props> = ({ call, result, pending }) => {
   const running = state === 'running';
   const secs = useSeconds(running);
   const live = useContext(LiveOutput)[call.id];
-  const summary = !result ? (pending ? `Çalışıyor… ${secs} sn` : 'Kesildi') : meta?.summary ?? '';
+  const summary = !result ? (pending ? t('Çalışıyor… {0} sn', secs) : t('Kesildi')) : meta?.summary ?? '';
 
   return (
     <div className="tool-block">
-      <div className="tool-head" onClick={() => (result || live) && setOpen(!open)} title={result || live ? 'Çıktıyı göster/gizle' : undefined}>
+      <div className="tool-head" onClick={() => (result || live) && setOpen(!open)} title={result || live ? t('Çıktıyı göster/gizle') : undefined}>
         <span className={`tool-dot tool-dot--${state}`}>●</span>
         <span className="tool-verb">{verb}</span>
         {arg && <span className="tool-arg">({arg})</span>}
       </div>
       {summary && (
         <div className="tool-sub">⎿ {summary}
-          {running && STOPPABLE.has(call.name) && <button className="b xs tool-stop" onClick={() => window.sagentAPI.agentStopCall(call.id)} title="Yalnız bu komutu durdur; ajan sonucu görüp devam eder">Durdur</button>}
+          {running && STOPPABLE.has(call.name) && <button className="b xs tool-stop" onClick={() => window.sagentAPI.agentStopCall(call.id)} title={t('Yalnız bu komutu durdur; ajan sonucu görüp devam eder')}>{t('Durdur')}</button>}
         </div>
       )}
       {meta?.diff && <DiffView lines={editDiffLines(meta.diff)} path={meta.diff.path} />}
-      {meta?.todos && (
-        <ul className="todo-list">
-          {meta.todos.map((t, k) => (
-            <li key={k} className={`todo-item todo-item--${t.status}`}>{TODO_ICON[t.status]} {t.content}</li>
-          ))}
-        </ul>
-      )}
       {running && live?.trim() && <pre className="tool-output tool-output--live">{open ? live.trimEnd() : live.trimEnd().split('\n').slice(-5).join('\n')}</pre>}
       {open && result && <pre className="tool-output">{result.content}</pre>}
     </div>

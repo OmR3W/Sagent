@@ -1,7 +1,78 @@
 // Gömülü tarayıcı: renderer'daki <webview> misafiri main'de sürülür (ajanın browser aracı + tasarım modu öğe seçici).
-import { nativeImage, type BrowserWindow, type WebContents } from 'electron'
+import { nativeImage, protocol, session, type BrowserWindow, type WebContents } from 'electron'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { PickedElement } from '../src/types.ts'
-import type { BrowserAccess } from './agent/tools.ts'
+import { isInside, type BrowserAccess } from './agent/tools.ts'
+import { t } from './i18n.ts'
+import { PREVIEW_SCHEME, previewPath, previewUrl } from './preview.ts'
+
+const PARTITION = 'persist:sagent-browser'
+
+// ---------- Canlı HTML önizleme (sagent-preview://) ----------
+
+const previewRoots = new Set<string>()
+/** Önizleme adresinin servis edebileceği klasörler: açık proje kökleri, ajan sohbetinin klasörleri. ponytail: oturum boyunca yalnız büyür. */
+export const allowPreview = (roots: string[]) => { for (const r of roots) previewRoots.add(path.resolve(r)) }
+
+/** app ready'den önce çağrılmalı: standart+güvenli şema olunca ES modülleri, fetch ve göreli yollar http'deki gibi çalışır. */
+export function registerPreviewScheme() {
+  protocol.registerSchemesAsPrivileged([{ scheme: PREVIEW_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }])
+}
+
+const MIME: Record<string, string> = {
+  '.html': 'text/html', '.htm': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.ico': 'image/x-icon',
+  '.wasm': 'application/wasm', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.mp4': 'video/mp4', '.webm': 'video/webm',
+  '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.txt': 'text/plain', '.csv': 'text/csv', '.woff2': 'font/woff2', '.ttf': 'font/ttf',
+}
+
+async function servePreview(req: Request): Promise<Response> {
+  let p = previewPath(req.url)
+  const ref = req.headers.get('referer')
+  // İnternetteki bir sayfa bu adresle diskteki dosyaları yükleyemesin; yalnız izinli klasörler.
+  if (!p || (ref && !ref.startsWith(`${PREVIEW_SCHEME}:`)) || ![...previewRoots].some(r => isInside(r, p!))) return new Response('Forbidden', { status: 403 })
+  try {
+    if ((await fs.promises.stat(p)).isDirectory()) p = path.join(p, 'index.html')
+    const body = await fs.promises.readFile(p)
+    const type = MIME[path.extname(p).toLowerCase()] ?? 'application/octet-stream'
+    return new Response(body, { headers: { 'content-type': /^text\/|json|svg/.test(type) ? `${type}; charset=utf-8` : type, 'cache-control': 'no-store' } })
+  } catch {
+    return new Response(`Not found: ${p}`, { status: 404 })
+  }
+}
+
+/** Açık önizleme sayfasının klasörü değişince panel yenilenir (ajan ya da kullanıcı düzenlemesi; worktree sohbetleri dahil). */
+let pageWatch: { dir: string; w: fs.FSWatcher } | null = null
+function watchPage(g: WebContents) {
+  const p = previewPath(g.getURL())
+  const dir = p && (fs.statSync(p, { throwIfNoEntry: false })?.isDirectory() ? p : path.dirname(p))
+  if (pageWatch && pageWatch.dir === dir) return
+  pageWatch?.w.close()
+  pageWatch = null
+  if (!dir) return
+  let timer: NodeJS.Timeout | undefined
+  try {
+    const w = fs.watch(dir, { recursive: true }, (_ev, f) => {
+      if (f && /(^|[\\/])(node_modules|\.git)([\\/]|$)/.test(f)) return
+      clearTimeout(timer)
+      timer = setTimeout(() => { if (!g.isDestroyed() && previewPath(g.getURL())) g.reload() }, 200)
+    })
+    w.on('error', () => { w.close(); if (pageWatch?.w === w) pageWatch = null })
+    pageWatch = { dir, w }
+  } catch { /* izlenemeyen klasör: elle yenilenir */ }
+}
+
+/** Dosyayı tarayıcı panelinde önizleme adresiyle açar (kullanıcı: editördeki Önizle, URL çubuğuna yol, sohbetteki bağlantı).
+ *  http(s) adresi doğrudan açılır; file: ve sagent-preview: adresi dosya yoluna çevrilir. */
+export async function openPreview(target: string) {
+  if (/^https?:/i.test(target)) { const g = await show(); await g.loadURL(target).catch(() => {}); return }
+  const abs = path.resolve(/^file:/i.test(target) ? fileURLToPath(target) : previewPath(target) ?? target)
+  if (![...previewRoots].some(r => isInside(r, abs))) allowPreview([path.dirname(abs)]) // kullanıcı bu dosyayı kendisi seçti
+  const g = await show()
+  await g.loadURL(previewUrl(abs)).catch(() => {}) // hata sayfası panelde görünür
+}
 
 let win: BrowserWindow | null = null
 let guest: WebContents | null = null
@@ -19,10 +90,12 @@ function pushLog(line: string) {
 
 export function setupBrowser(w: BrowserWindow) {
   win = w
+  const ses = session.fromPartition(PARTITION)
+  if (!ses.protocol.isProtocolHandled(PREVIEW_SCHEME)) ses.protocol.handle(PREVIEW_SCHEME, servePreview)
   w.webContents.on('will-attach-webview', (e, prefs, params) => {
     delete prefs.preload
     Object.assign(prefs, { nodeIntegration: false, contextIsolation: true, sandbox: true })
-    params.partition = 'persist:sagent-browser' // uygulamanın oturumundan ayrı çerezler
+    params.partition = PARTITION // uygulamanın oturumundan ayrı çerezler
     if (params.src && !/^(https?:|about:blank)/.test(params.src)) e.preventDefault()
   })
   w.webContents.on('did-attach-webview', (_e, g) => {
@@ -31,20 +104,21 @@ export function setupBrowser(w: BrowserWindow) {
     logRead = 0
     g.on('console-message', m => pushLog(`[${m.level}] ${m.message}${m.sourceId ? ` (${m.sourceId}:${m.lineNumber})` : ''}`))
     g.on('did-fail-load', (_e, code, desc, url, isMain) => { if (isMain && code !== -3) pushLog(`[load-error] ${desc} (${code}) ${url}`) })
-    g.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) void g.loadURL(url); return { action: 'deny' } }) // açılır pencere yok: aynı panelde
-    g.once('destroyed', () => { if (guest === g) guest = null })
+    g.setWindowOpenHandler(({ url }) => { if (/^(https?|sagent-preview):/.test(url)) void g.loadURL(url); return { action: 'deny' } }) // açılır pencere yok: aynı panelde
+    g.on('did-navigate', () => watchPage(g))
+    g.once('destroyed', () => { if (guest === g) guest = null; pageWatch?.w.close(); pageWatch = null })
     for (const f of waiters.splice(0)) f(g)
   })
 }
 
 /** Paneli gösterir (kullanıcı ajanın ne yaptığını görsün) ve misafiri döndürür; panel hiç açılmadıysa bağlanmasını bekler. */
 async function show(): Promise<WebContents> {
-  if (!win || win.isDestroyed()) throw new Error('Uygulama penceresi yok.')
+  if (!win || win.isDestroyed()) throw new Error(t('Uygulama penceresi yok.'))
   win.webContents.send('browser-show')
   if (guest && !guest.isDestroyed()) return guest
   return new Promise((res, rej) => {
-    const t = setTimeout(() => rej(new Error('Tarayıcı paneli açılamadı.')), 10_000)
-    waiters.push(g => { clearTimeout(t); res(g) })
+    const timer = setTimeout(() => rej(new Error(t('Tarayıcı paneli açılamadı.'))), 10_000)
+    waiters.push(g => { clearTimeout(timer); res(g) })
   })
 }
 
@@ -64,6 +138,7 @@ const call = (fn: string, ...args: unknown[]) => `(${fn})(${args.map(a => JSON.s
 // Sayfada çalışan betikler: String.raw (kaçışlar olduğu gibi kalsın); içlerinde ${ kullanılmaz.
 const SNAPSHOT = String.raw`() => {
   document.querySelectorAll('[data-sagent-ref]').forEach(e => e.removeAttribute('data-sagent-ref'));
+
   const sel = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[contenteditable=""],[contenteditable=true],[onclick]';
   const clean = s => String(s || '').replace(/\s+/g, ' ').trim();
   const items = [];
@@ -174,10 +249,12 @@ async function run(a: Record<string, any>, signal: AbortSignal, cap: number, vis
   const fail = (text: string) => ({ text, isError: true, summary: text.split('\n')[0].slice(0, 80) })
   switch (a.action) {
     case 'open': {
-      try { await withTimeout(g.loadURL(String(a.url)), signal) } catch (e) {
-        return fail(`Could not load ${a.url}: ${(e as Error).message}. If it is your dev server, check that it is running (bash_output).`)
+      const url = a.path ? previewUrl(String(a.path)) : String(a.url)
+      try { await withTimeout(g.loadURL(url), signal) } catch (e) {
+        return fail(`Could not load ${a.path ?? a.url}: ${(e as Error).message}.${a.path ? '' : ' If it is your dev server, check that it is running (bash_output).'}`)
       }
-      return { text: await snapshot(g, cap), summary: g.getTitle() || String(a.url) }
+      const live = a.path ? '\n(Live preview: the panel reloads by itself when files in this folder change. Check console for errors.)' : ''
+      return { text: await snapshot(g, cap) + live, summary: g.getTitle() || String(a.path ?? a.url) }
     }
     case 'snapshot':
       return { text: await snapshot(g, cap), summary: g.getTitle() || g.getURL() }
@@ -202,7 +279,7 @@ async function run(a: Record<string, any>, signal: AbortSignal, cap: number, vis
         }
       }
       await settle(g)
-      return { text: await snapshot(g, cap), summary: a.action === 'click' ? `[${a.ref}] tıklandı` : `[${a.ref}] yazıldı${a.submit ? ' + Enter' : ''}` }
+      return { text: await snapshot(g, cap), summary: a.action === 'click' ? t('[{0}] tıklandı', a.ref) : t('[{0}] yazıldı{1}', a.ref, a.submit ? ' + Enter' : '') }
     }
     case 'console': {
       const fresh = logs.slice(logRead)
@@ -212,7 +289,11 @@ async function run(a: Record<string, any>, signal: AbortSignal, cap: number, vis
     case 'eval': {
       if (!a.script) return fail('eval needs script.')
       try {
-        const v = await withTimeout(g.executeJavaScript(String(a.script), true), signal)
+        // Dolaylı eval: const/let her çağrıya özel kalır (ikinci "const set" çakışmaz), sayfanın globalleri görünür,
+        // hata gerçek mesajıyla döner (Electron yalnız "Script failed to execute" der).
+        const r = await withTimeout(g.executeJavaScript(`(async () => { try { return { v: await (0, eval)(${JSON.stringify(String(a.script))}) } } catch (e) { return { err: e instanceof Error ? e.name + ': ' + e.message : String(e) } } })()`, true), signal) as { v?: unknown; err?: string }
+        if (r.err) return fail(`${r.err}\n(The page itself is unchanged; fix the script and try again.)`)
+        const v = r.v
         const text = v === undefined ? 'undefined' : typeof v === 'string' ? v : JSON.stringify(v, null, 2) ?? String(v)
         return { text: text.length > cap ? `${text.slice(0, cap)}\n… [truncated]` : text, summary: text.split('\n')[0].slice(0, 80) }
       } catch (e) { return fail((e as Error).message) }
@@ -220,13 +301,17 @@ async function run(a: Record<string, any>, signal: AbortSignal, cap: number, vis
     case 'screenshot':
       if (!vision) return fail('Screenshots are off (the model is not set up for images); use snapshot.')
       await sleep(200) // panel gizliyken yeni gösterildiyse önce boyansın
-      return { text: `Screenshot of ${g.getURL()}`, image: await shot(g), summary: 'ekran görüntüsü' }
+      return { text: `Screenshot of ${g.getURL()}`, image: await shot(g), summary: t('ekran görüntüsü') }
     default:
       return fail(`Unknown action "${a.action}".`)
   }
 }
 
-export const browserAccess = (vision: boolean): BrowserAccess => ({ vision, run: (a, signal, cap) => run(a, signal, cap, vision) })
+/** roots: sohbetin kök + ek klasörleri; önizleme adresi bunların içini servis eder. */
+export const browserAccess = (vision: boolean, roots: string[]): BrowserAccess => ({
+  vision,
+  run: (a, signal, cap) => { if (a.path) allowPreview(roots); return run(a, signal, cap, vision) },
+})
 
 /** Tasarım modu: kullanıcı sayfada bir öğeye tıklayana (Esc/iptal = null) kadar bekler. */
 export async function pickElement(vision: boolean): Promise<PickedElement | null> {

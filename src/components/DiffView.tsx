@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { monaco } from '../monaco';
 import { baseName } from '../paths';
+import { t } from '../i18n';
 
 export interface DiffSpec { path: string; title: string; original: string; modified: string }
 
@@ -32,8 +33,8 @@ export const DiffView: React.FC<{ spec: DiffSpec; onOpen: () => void; onClose: (
       <div className="editor-breadcrumb">
         <span className="editor-breadcrumb-path">{spec.title}</span>
         <span className="editor-diffbar">
-          <button onClick={onOpen}>Dosyayı aç</button>
-          <button onClick={onClose} title="Kapat">✕</button>
+          <button onClick={onOpen}>{t('Dosyayı aç')}</button>
+          <button onClick={onClose} title={t('Kapat')}>✕</button>
         </span>
       </div>
       <div className="editor-body" ref={box} />

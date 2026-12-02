@@ -532,6 +532,7 @@ kbd { font: 500 10.5px var(--code); padding: 0 4px; border: 1px solid currentCol
 .settings-rows > .settings-group > .settings-hint { grid-row: 2; grid-column: 1; }
 .settings-rows > .settings-group > :is(input, select, .settings-range, .seg, .settings-zoom) { grid-row: 1; grid-column: 2; }
 .settings-rows > .settings-group > .seg { justify-self: start; }
+.settings-rows > .settings-group > .settings-stack { grid-row: 1; grid-column: 2; display: flex; flex-direction: column; gap: 8px; }
 .settings-zoom { display: flex; align-items: center; gap: 8px; }
 .settings-zoom output { min-width: 5ch; text-align: center; font-variant-numeric: tabular-nums; }
 .settings-range { display: flex; align-items: center; gap: 12px; }
@@ -669,10 +670,22 @@ kbd { font: 500 10.5px var(--code); padding: 0 4px; border: 1px solid currentCol
 .diff-line-no { flex: 0 0 36px; text-align: right; opacity: 0.45; user-select: none; }
 .diff-line-marker { flex: 0 0 10px; opacity: 0.7; user-select: none; }
 
-.todo-list { list-style: none; margin: 4px 0 0 16px; padding: 0; }
-.todo-item { padding: 1px 0; }
-.todo-item--completed { color: var(--text-secondary); text-decoration: line-through; }
-.todo-item--in_progress { color: var(--accent); font-weight: 600; }
+/* sohbetin altındaki görev kartı */
+.tcard { margin-top: 8px; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: var(--raised); font-size: 13px; }
+.tch { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 14px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.tch b { font-weight: 600; }
+.tcn { color: var(--faint); font-variant-numeric: tabular-nums; }
+.tcnow { overflow: hidden; color: var(--faint); white-space: nowrap; text-overflow: ellipsis; }
+.tchev { color: var(--faint); }
+.tcl { margin: 0; padding: 0 0 8px; list-style: none; }
+.tci { display: flex; align-items: flex-start; gap: 10px; padding: 4px 14px; line-height: 18px; }
+.tco { position: relative; width: 14px; height: 14px; margin-top: 2px; flex: none; border: 1.5px solid var(--line2); border-radius: 50%; }
+.tci--completed { color: var(--faint); }
+.tci--completed .tco { border-color: var(--add); background: var(--add); }
+.tci--completed .tco::after { content: ""; position: absolute; left: 3.5px; top: 1px; width: 3px; height: 7px; border: solid var(--raised); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+.tci--in_progress { font-weight: 600; }
+.tci--in_progress .tco { border: 2px solid var(--run-bg); border-top-color: var(--run); }
+.tcard--run .tci--in_progress .tco { animation: spin .9s linear infinite; }
 
 .permission-card {
   border: 1px solid color-mix(in srgb, var(--wait) 45%, transparent); background: var(--raised);
@@ -708,7 +721,6 @@ kbd { font: 500 10.5px var(--code); padding: 0 4px; border: 1px solid currentCol
 @keyframes blink { 50% { opacity: 0.3; } }
 .status-hint { color: var(--text-secondary); }
 .status-quiet { color: var(--wait); }
-.status-step { color: var(--text-secondary); padding-left: 18px; margin-top: 2px; }
 .tool-output--live { max-height: none; }
 .tool-stop { margin-left: 8px; }
 
@@ -792,6 +804,7 @@ kbd { font: 500 10.5px var(--code); padding: 0 4px; border: 1px solid currentCol
 .git-bar { display: flex; align-items: center; gap: 4px; }
 .git-branch-icon { color: var(--text-secondary); font-size: 13px; }
 .git-select { flex: 1; min-width: 0; background: var(--bg-input); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: 10px; padding: 4px 6px; font: 12.5px var(--font-body); outline: none; }
+.git-root { flex: none; width: 100%; margin-bottom: 8px; }
 .git-select:focus, .git-message:focus { border-color: var(--accent-border); }
 .git-icon-btn { background: none; border: 1px solid transparent; color: var(--text-secondary); cursor: pointer; font-size: 12.5px; padding: 2px 6px; border-radius: 999px; white-space: nowrap; }
 .git-icon-btn:hover:not(:disabled) { color: var(--text-primary); background: var(--bg-input); }
@@ -816,6 +829,12 @@ kbd { font: 500 10.5px var(--code); padding: 0 4px; border: 1px solid currentCol
 .git-letter--D, .git-letter--C { color: var(--danger); }
 .git-letter--R { color: var(--run); }
 .git-more { padding: 2px 20px; font-size: 11.5px; color: var(--text-secondary); }
+.git-group-head--btn { cursor: pointer; user-select: none; }
+.gh-pr { text-decoration: none; color: inherit; }
+.gh-check { width: 14px; flex: none; text-align: center; font-size: 11px; }
+.gh-check--ok { color: var(--success); } .gh-check--fail { color: var(--danger); } .gh-check--pending { color: var(--warning); } .gh-check--skip { color: var(--faint); }
+.git-file-actions.gh-always { display: flex; }
+.gh-row { padding: 4px 12px; flex-wrap: wrap; }
 
 /* Editör kenar çubuğu: git index'ine göre eklenen / değişen / silinen satırlar */
 .git-added, .git-modified { border-left: 3px solid; margin-left: 3px; }

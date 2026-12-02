@@ -2,6 +2,7 @@
 // türlenip doğrulanır. Renderer sadece alanları çizer, kuralların hepsi burada.
 import type { ElicitRequestFormParams } from '@modelcontextprotocol/sdk/types.js';
 import type { ElicitField, ElicitValue } from '../../src/types.ts';
+import { t } from '../i18n.ts';
 
 export function elicitFields(schema: ElicitRequestFormParams['requestedSchema']): ElicitField[] {
   const required = new Set(schema.required ?? []);
@@ -19,12 +20,12 @@ export function elicitFields(schema: ElicitRequestFormParams['requestedSchema'])
   });
 }
 
-const FORMAT: Record<NonNullable<ElicitField['format']>, [(s: string) => boolean, string]> = {
-  email: [s => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s), 'geçerli bir e-posta olmalı'],
-  uri: [s => URL.canParse(s), 'geçerli bir adres (URL) olmalı'],
-  date: [s => /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s)), 'YYYY-AA-GG biçiminde tarih olmalı'],
-  'date-time': [s => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(s) && !isNaN(Date.parse(s)), 'saat dilimli tarih-saat olmalı (ör. 2026-01-31T09:00:00+03:00)'],
-};
+const FORMAT = (): Record<NonNullable<ElicitField['format']>, [(s: string) => boolean, string]> => ({
+  email: [s => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s), t('geçerli bir e-posta olmalı')],
+  uri: [s => URL.canParse(s), t('geçerli bir adres (URL) olmalı')],
+  date: [s => /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s)), t('YYYY-AA-GG biçiminde tarih olmalı')],
+  'date-time': [s => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(s) && !isNaN(Date.parse(s)), t('saat dilimli tarih-saat olmalı (ör. 2026-01-31T09:00:00+03:00)')],
+});
 
 /** Formdan gelen ham değerler (metin kutuları string, onay kutuları boolean, çoklu seçim string[]). */
 export function elicitContent(fields: ElicitField[], raw: Record<string, unknown>): { content: Record<string, ElicitValue> } | { error: string } {
@@ -34,30 +35,30 @@ export function elicitContent(fields: ElicitField[], raw: Record<string, unknown
     const bad = (why: string) => ({ error: `"${f.title}" ${why}` });
     if (f.kind === 'boolean') { content[f.key] = v === true; continue; }
     if (v === undefined || v === '' || (Array.isArray(v) && !v.length)) {
-      if (f.required && f.kind !== 'multi') return bad('gerekli');
+      if (f.required && f.kind !== 'multi') return bad(t('gerekli'));
       if (f.kind !== 'multi' || (!f.required && !f.min)) continue; // boş çoklu seçim: zorunluysa [] gider, min kontrol edilir
     }
     if (f.kind === 'number' || f.kind === 'integer') {
       const n = typeof v === 'number' ? v : Number(String(v).trim().replace(',', '.'));
-      if (!Number.isFinite(n)) return bad('sayı olmalı');
-      if (f.kind === 'integer' && !Number.isInteger(n)) return bad('tam sayı olmalı');
-      if (f.min !== undefined && n < f.min) return bad(`en az ${f.min} olmalı`);
-      if (f.max !== undefined && n > f.max) return bad(`en fazla ${f.max} olmalı`);
+      if (!Number.isFinite(n)) return bad(t('sayı olmalı'));
+      if (f.kind === 'integer' && !Number.isInteger(n)) return bad(t('tam sayı olmalı'));
+      if (f.min !== undefined && n < f.min) return bad(t('en az {0} olmalı', f.min));
+      if (f.max !== undefined && n > f.max) return bad(t('en fazla {0} olmalı', f.max));
       content[f.key] = n;
     } else if (f.kind === 'multi') {
       const list = Array.isArray(v) ? v.map(String) : [];
-      if (list.some(x => !f.options!.some(o => o.value === x))) return bad('listede olmayan bir seçim içeriyor');
-      if (f.min !== undefined && list.length < f.min) return bad(`için en az ${f.min} seçim gerekli`);
-      if (f.max !== undefined && list.length > f.max) return bad(`için en fazla ${f.max} seçim yapılabilir`);
+      if (list.some(x => !f.options!.some(o => o.value === x))) return bad(t('listede olmayan bir seçim içeriyor'));
+      if (f.min !== undefined && list.length < f.min) return bad(t('için en az {0} seçim gerekli', f.min));
+      if (f.max !== undefined && list.length > f.max) return bad(t('için en fazla {0} seçim yapılabilir', f.max));
       content[f.key] = list;
     } else {
       const s = String(v);
       if (f.kind === 'select') {
-        if (!f.options!.some(o => o.value === s)) return bad('listeden seçilmeli');
+        if (!f.options!.some(o => o.value === s)) return bad(t('listeden seçilmeli'));
       } else {
-        if (f.min !== undefined && s.length < f.min) return bad(`en az ${f.min} karakter olmalı`);
-        if (f.max !== undefined && s.length > f.max) return bad(`en fazla ${f.max} karakter olmalı`);
-        if (f.format && !FORMAT[f.format][0](s)) return bad(FORMAT[f.format][1]);
+        if (f.min !== undefined && s.length < f.min) return bad(t('en az {0} karakter olmalı', f.min));
+        if (f.max !== undefined && s.length > f.max) return bad(t('en fazla {0} karakter olmalı', f.max));
+        if (f.format && !FORMAT()[f.format][0](s)) return bad(FORMAT()[f.format][1]);
       }
       content[f.key] = s;
     }

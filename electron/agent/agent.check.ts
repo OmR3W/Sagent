@@ -2,20 +2,22 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import type { AgentEvent, Message } from '../../src/types.ts';
-import { actionSchema, extractTextToolCalls, parseAction, partialString, roleModel, splitThink, toAnthropic, toOllama, toOpenAI, type LlmConfig } from './llm.ts';
+import { actionSchema, extractTextToolCalls, parseAction, partialString, roleModel, ollama, splitThink, toAnthropic, toOllama, toOpenAI, withoutThinking, type LlmConfig } from './llm.ts';
 import { cronMatches, dueJobs, intervalCron, nextRun, parseCron, type CronJob } from './cron.ts';
-import { addCron, applyEdit, bashKey, checkpointFiles, finishedNotes, htmlToText, killAllBackground, listProjectFiles, listTasks, loadCheckpoints, newChat, parseDuckDuckGo, rewind, runCommand, runTool, saveCheckpoints, skillText, startAgentTask, stopTask, toolDefs, turnBase, userQuestions } from './tools.ts';
+import { addCron, applyEdit, bashKey, checkpointFiles, finishedNotes, htmlToText, killAllBackground, listProjectFiles, listTasks, loadCheckpoints, newChat, parseDuckDuckGo, rewind, webSearch, runCommand, runTool, saveCheckpoints, skillText, startAgentTask, stopTask, toolDefs, turnBase, userQuestions } from './tools.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import http from 'node:http';
 import { decide, parseRules, toolDenied } from './rules.ts';
-import { alwaysRule, autoAllowed, chatMarkdown, contextReport, cutIndex, modelView, pastChatText, repeatGuard, reviewText, runAgent, sideQuestion, timing, type RunOptions } from './loop.ts';
+import { afterCheck, alwaysRule, autoAllowed, environment, projectFacts, toolGuide, chatMarkdown, contextReport, cutIndex, modelView, pastChatText, repeatGuard, reviewText, runAgent, sideQuestion, timing, type RunOptions } from './loop.ts';
 import { createAgent, loadAgents, loadOutputStyles, loadSkills, parseFrontmatter, skillList, skillPrompt } from './skills.ts';
-import { cleanCompletion, cleanNextEdit, fimPrompt, stripFence } from './assist.ts';
+import { cleanCompletion, cleanNextEdit, fimMultiline, fimPrompt, stripFence } from './assist.ts';
 import { editPermission, editSettings, hookToolName, interpret, loadHooks, matches, runHooks, settingsPath, type HookOutcome } from './hooks.ts';
-import { closeLsp, lspAccess, lspServers, lspStatus } from './lsp.ts';
+import { closeLsp, lspAccess, rootOf, lspServers, lspStatus } from './lsp.ts';
 import { definitions, repoMap } from './repomap.ts';
 import { appendNote, importedDocs, initText, instructionDocs, loadRules, memoryDir, memorySection, noteFile, patternList, scopedInstructions } from './memory.ts';
+import { specSlug, specText } from './spec.ts';
+import { SAGENT_GUIDE } from './guide.ts';
 
 // Gerçek ~/.claude'daki ajan/plugin'ler sonuçlara karışmasın (os.homedir() çağrı anında okunur).
 process.env.USERPROFILE = process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'sagent-home-'));
@@ -202,6 +204,36 @@ assert.equal(bashKey('echo $(whoami)'), null);
 assert.equal(htmlToText('<script>x</script><h2>Başlık</h2><p>a &amp; b <a href="/d">link</a></p>', 'https://e.com/'), '## Başlık\na & b link (https://e.com/d)');
 const ddg = parseDuckDuckGo('<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fex.com%2F">Ex <b>ample</b></a><a class="result__snippet">snip &amp; more</a>');
 assert.deepEqual(ddg, [{ title: 'Ex ample', url: 'https://ex.com/', snippet: 'snip & more' }]);
+{ // SearXNG JSON ve eksik ayar hataları
+  const srv = http.createServer((req, res) => {
+    assert.match(req.url!, /^\/search\?q=a%20b&format=json$/);
+    res.end(JSON.stringify({ results: [{ title: 'T', url: 'https://t.com', content: 'c' }] }));
+  });
+  await new Promise<void>(ok => srv.listen(0, '127.0.0.1', ok));
+  const url = `http://127.0.0.1:${(srv.address() as { port: number }).port}/`;
+  assert.deepEqual(await webSearch('a b', { provider: 'searxng', url }, AbortSignal.timeout(5000)), [{ title: 'T', url: 'https://t.com', snippet: 'c' }]);
+  srv.close();
+  await assert.rejects(webSearch('x', { provider: 'searxng' }, AbortSignal.timeout(5000)), /SearXNG address/);
+  await assert.rejects(webSearch('x', { provider: 'brave', key: ' ' }, AbortSignal.timeout(5000)), /Brave Search API key/);
+}
+{ // Ollama model indirme: satir satir JSON, parcali gelse de; hata satiri firlatir
+  const srv = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', c => body += c).on('end', () => {
+      const { model } = JSON.parse(body);
+      if (model === 'yok') return res.end('{"status":"pulling manifest"}\n{"error":"file does not exist"}\n');
+      res.write('{"status":"pulling a","total":10,"comp');
+      setTimeout(() => res.end('leted":4}\n{"status":"success"}\n'), 20);
+    });
+  });
+  await new Promise<void>(ok => srv.listen(0, '127.0.0.1', ok));
+  const base = `http://127.0.0.1:${(srv.address() as { port: number }).port}`;
+  const seen: unknown[] = [];
+  await ollama.pull(base, 'm', p => seen.push(p), AbortSignal.timeout(5000));
+  assert.deepEqual(seen, [{ status: 'pulling a', total: 10, completed: 4 }, { status: 'success' }]);
+  await assert.rejects(ollama.pull(base, 'yok', () => {}, AbortSignal.timeout(5000)), /file does not exist/);
+  srv.close();
+}
 
 // .gitignore: kökteki ve alt klasördekiler (kendi klasörüne göre)
 const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'sagent-ig-'));
@@ -246,6 +278,12 @@ assert.equal(cleanCompletion('if (a) {\n  b();\n}', '\n}\n'), 'if (a) {\n  b();\
 assert.equal(cleanCompletion('abc<|endoftext|>zzz  ', ''), 'abc');
 assert.equal(cleanCompletion('  a + b', ';\n}', '  return '), 'a + b', 'imleçten önceki boşluk tekrarlanmaz');
 assert.equal(cleanCompletion('  a + b', ';\n}', '  return'), '  a + b', 'önce boşluk yoksa dokunulmaz');
+assert.equal(cleanCompletion('a + b;\n  next();', '', '  return '), 'a + b;', 'satır ortasında tek satır');
+assert.equal(cleanCompletion('x = 1\n    return x\n\ndef g():\n    pass', '', 'def f():\n    '), 'x = 1\n    return x', 'boş satır: girintinin dışına çıkınca biter');
+assert.equal(cleanCompletion('\n  return 1;\n}\nfunction g() {}', '', 'function f() {'), '\n  return 1;\n}', '{ sonrası: kapanan } dahil, sonrası kesilir');
+assert.equal(cleanCompletion('\n  return 1;\n}\nfunction g() {}', '\n}\n', 'function f() {'), '\n  return 1;', 'editörün eklediği } tekrarlanmaz');
+assert.equal(cleanCompletion('\n    return 1\ndef g(): pass', '', 'def f():'), '\n    return 1', ': sonrası: blok dışı satır kesilir');
+assert.ok(fimMultiline('a\n  ') && fimMultiline('f(x => ') && fimMultiline('const f = () =>') && !fimMultiline('  return a'));
 assert.equal(stripFence('```ts\n  const a = 1;\n```'), '  const a = 1;', 'çit soyulur, girinti kalır');
 assert.equal(stripFence('\n  x()\n\n'), '  x()');
 assert.equal(stripFence('<selection>\nx\n</selection>'), 'x');
@@ -337,7 +375,9 @@ const lspCfg = lspServers(JSON.stringify({
 }));
 assert.ok(!lspCfg.error && !lspCfg.servers.typescript && lspCfg.servers.python, 'ekleme, ezme, kapatma');
 assert.match(lspServers('{"x":{"command":"y"}}').error!, /extensionToLanguage/);
-const lsp = lspAccess(lp, lspCfg.servers, 5000)!;
+assert.equal(rootOf([lp, path.join(lp, 'ic')], path.join(lp, 'ic', 'x.fk')), path.join(lp, 'ic'), 'iç içe klasörde en derini');
+assert.equal(rootOf([lp], path.join(path.dirname(lp), 'baska.fk')), undefined);
+const lsp = lspAccess([lp], lspCfg.servers, 5000)!;
 const src = path.join(lp, 'a.fk');
 fs.writeFileSync(src, 'function foo() {\n  let x = bad;\n}\n');
 assert.match(await lsp.diagnose(src, fs.readFileSync(src, 'utf8'), sig), /a\.fk \(1 error, 0 warnings\):\n {2}2:11 error: bad thing details \[fake 7\]/, 'ilk (boş) yayından sonra gelen tanılar beklenir');
@@ -814,6 +854,21 @@ fs.rmSync(ap, { recursive: true });
   assert.equal(out.at(-1)!.content, 'kısa cevap');
   assert.deepEqual(errors(), []);
 
+  // Adım adım düşünme: yalnız kendi değişikliğini kontrol eden komut/tarayıcı sonucundan sonra açık; ilk yanıt,
+  // değişiklikten önceki keşif (ls), okuma ve yazma sonrası kapalı.
+  const tm = (...names: string[]): Message[] => [{ role: 'user', content: 'x' }, ...names.map((name): Message => name === '|' ? { role: 'assistant', content: '' } : { role: 'tool', toolCallId: name, name, content: '' })];
+  assert.equal(afterCheck(tm()), false, 'kullanıcı mesajı');
+  assert.equal(afterCheck(tm('bash')), false, 'değişiklikten önce keşif');
+  assert.equal(afterCheck(tm('write_file')), false);
+  assert.equal(afterCheck(tm('write_file', '|', 'browser')), true);
+  assert.equal(afterCheck(tm('edit_file', 'bash')), true, 'aynı yanıtta düzenle + çalıştır');
+  assert.equal(afterCheck(tm('write_file', '|', 'read_file')), false);
+  assert.equal(afterCheck([...tm('write_file'), { role: 'user', content: 'y' }, { role: 'tool', toolCallId: 'b', name: 'bash', content: '' }]), false, 'yeni mesajla görev baştan');
+  assert.deepEqual([withoutThinking({ kind: 'ollama', url: '', model: '', maxTokens: 1 }).think, withoutThinking({ kind: 'openai', url: '', model: '', maxTokens: 1, templateKwargs: { a: 1 } }).templateKwargs], [false, { a: 1, enable_thinking: false }]);
+  lreqs.length = 0;
+  out = await run2('prefix', { stepThinking: true }, { maxTurns: 4 });
+  assert.deepEqual(lreqs.map(r => r.chat_template_kwargs?.enable_thinking), [false, false, false], 'glob/read_file kontrol değil: düşünme kapalı');
+
   // KV önbelleği: sistem + araçlar turlar arasında aynı, her istek bir öncekinin mesajlarıyla başlar (sunucu önceki
   // hesabı kullanabilsin). İlk token süresi ilk parçaya kadar ölçülür; önbellek sayısı sağlayıcıdan geçer.
   lreqs.length = 0;
@@ -954,6 +1009,24 @@ fs.rmSync(ap, { recursive: true });
   fs.writeFileSync(path.join(repo, 'CLAUDE.local.md'), 'YEREL');
   assert.match(await initText(repo, 'testlere odaklan'), /improve the existing \.claude\/CLAUDE\.md[\s\S]*Do not remove[\s\S]*The user also asked: testlere odaklan[\s\S]*edit_file/);
   assert.match(await initText(tmp, ''), /create CLAUDE\.md[\s\S]*write_file/);
+
+  // /spec: aşama dosyalardan anlaşılır; gereksinim → tasarım → görevler → sıradaki görev → doğrulama.
+  const sp = fs.mkdtempSync(path.join(os.tmpdir(), 'sagent-spec-'));
+  await assert.rejects(specText(sp, ''), /\/spec/);
+  assert.equal(specSlug('Kullanıcı girişi ekle (OAuth)'), 'kullanici-girisi-ekle-oauth');
+  assert.match(await specText(sp, 'Kullanıcı girişi ekle'), /Step 1 of 3: write \.sagent\/specs\/kullanici-girisi-ekle\/requirements\.md for this feature: Kullanıcı girişi ekle[\s\S]*WHEN/);
+  const sd = path.join(sp, '.sagent', 'specs', 'kullanici-girisi-ekle');
+  fs.mkdirSync(sd, { recursive: true });
+  fs.writeFileSync(path.join(sd, 'requirements.md'), 'GEREKSİNİM');
+  assert.match(await specText(sp, ''), /Step 2 of 3[\s\S]*<requirements>\nGEREKSİNİM/, 'boş /spec en son spec\'i sürdürür');
+  assert.match(await specText(sp, 'Kullanıcı girişi ekle'), /specs\/kullanici-girisi-ekle-2\/requirements/, 'aynı adda yeni spec');
+  fs.writeFileSync(path.join(sd, 'design.md'), 'TASARIM');
+  assert.match(await specText(sp, 'kullanici-girisi-ekle redis kullan'), /Step 3 of 3[\s\S]*The user also said: redis kullan[\s\S]*TASARIM/);
+  fs.writeFileSync(path.join(sd, 'tasks.md'), '- [x] 1. Şema\n- [ ] 2. Uç nokta\n  - [ ] 2.1 Test\n- [ ] 3. Arayüz\n');
+  assert.match(await specText(sp, ''), /Implement only this task[^\n]*: 2\. Uç nokta[\s\S]*\(2 left after this one\)/);
+  assert.match(await specText(sp, 'all'), /remaining tasks[^\n]*starting with: 2\. Uç nokta/);
+  fs.writeFileSync(path.join(sd, 'tasks.md'), '- [x] 1. Şema\n');
+  assert.match(await specText(sp, ''), /Every task[\s\S]*acceptance criteria/);
 
   assert.match(await memorySection(dir), /## MEMORY\.md\n\(empty\)$/);
   fs.mkdirSync(dir, { recursive: true });
@@ -1154,6 +1227,19 @@ fs.rmSync(ap, { recursive: true });
   assert.deepEqual((await tool({ action: 'screenshot' })).images, [IMG]);
   assert.deepEqual(calls, ['open http://localhost:5173/x', 'open http://127.0.0.1:3000', 'open https://example.com/a', 'screenshot']);
   assert.match((await tool({ action: 'snapshot' }, { ...bctx, browser: undefined })).content, /not available/);
+  // Canlı önizleme: çalışma alanındaki dosya mutlak yolla geçer, izin sorulmaz; olmayan ya da dışarıdaki dosya hata.
+  const pdir = fs.mkdtempSync(path.join(os.tmpdir(), 'prev-'));
+  fs.writeFileSync(path.join(pdir, 'sim.html'), '<canvas></canvas>');
+  const seen: any[] = [];
+  const pctx = { ...bctx, chat: newChat(pdir), browser: { vision: false, run: async (a: any) => { seen.push(a); return { text: 'URL: x' }; } } };
+  assert.ok(!(await tool({ action: 'open', path: 'sim.html' }, pctx)).content.startsWith('Error'));
+  assert.equal(seen[0].path, path.join(pdir, 'sim.html'));
+  assert.equal(seen[0].url, undefined);
+  assert.match((await tool({ action: 'open', path: 'yok.html' }, pctx)).content, /does not exist/);
+  assert.match((await tool({ action: 'open', path: path.join(os.tmpdir(), 'x.html') }, pctx)).content, /outside the workspace/);
+  assert.equal(seen.length, 1);
+  assert.deepEqual(asks, ['fetch:example.com'], 'önizlemede izin sorulmaz');
+  fs.rmSync(pdir, { recursive: true, force: true });
 
   // Sağlayıcı eşlemesi: OpenAI/Ollama'da görseller son araç sonucundan sonra kullanıcı mesajı; Anthropic'te tool_result içinde.
   const tc = (id: string) => ({ id, name: 'browser', args: { action: 'screenshot' } });
@@ -1485,6 +1571,49 @@ fs.rmSync(ap, { recursive: true });
   r = await ctool('cron_delete', { id: cid });
   assert.equal(r.content, `Deleted ${cid}.`);
   assert.ok((await ctool('cron_list', {})).content.endsWith('.\nNo scheduled prompts.'));
+}
+
+// Ajana verilen bilgi: proje gerçekleri, araç rehberi, yerleşik Sagent rehberi
+{
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'facts-'));
+  fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ scripts: { test: 'node --test', build: 'tsc -b' } }));
+  fs.writeFileSync(path.join(d, 'pnpm-lock.yaml'), '');
+  fs.writeFileSync(path.join(d, 'Makefile'), 'X := 1\nall: build\nbuild:\n\tcc x.c\n.PHONY: all\n');
+  fs.writeFileSync(path.join(d, 'pyproject.toml'), '[tool.pytest.ini_options]\n');
+  const f = await projectFacts(d, c => c === 'git');
+  assert.match(f, /Node package manager: pnpm\npackage\.json scripts:\n  pnpm run test: node --test\n  pnpm run build: tsc -b/);
+  assert.match(f, /Makefile targets: all, build\n/, 'değişken ataması ve .PHONY hedef değil');
+  assert.match(f, /Other manifests: pyproject\.toml\nPython tests: pytest\nCommands on PATH: git$/);
+  assert.equal(await projectFacts(fs.mkdtempSync(path.join(os.tmpdir(), 'facts-')), () => false), '# Project facts (detected)\nCommands on PATH: none of the common ones');
+  const g = toolGuide(new Set(['lsp', 'skill']));
+  assert.ok(g.includes('prefer lsp') && g.includes('sagent-guide') && !g.includes('browser tool') && !g.includes('codebase_search'), g);
+  const sg = (await loadSkills(null, fs.mkdtempSync(path.join(os.tmpdir(), 'home-')))).find(s => s.name === 'sagent-guide')!;
+  assert.ok(sg.model && !sg.user, 'model yükler, / menüsünde yok');
+  assert.equal(await skillPrompt(sg, ''), SAGENT_GUIDE);
+  // Arayüze eklenen her / komutu rehberde de anlatılmalı.
+  const src = fs.readFileSync(path.join(import.meta.dirname, '../../src/components/ChatInput.tsx'), 'utf8');
+  const cmds = [...src.slice(src.indexOf('export const BUILTIN'), src.indexOf('];', src.indexOf('export const BUILTIN'))).matchAll(/name: '([\w-]+)'/g)].map(m => m[1]);
+  assert.ok(cmds.length > 15, cmds.join());
+  for (const c of cmds) assert.ok(SAGENT_GUIDE.includes(`/${c}`), `rehberde /${c} yok`);
+  // Her ayar sekmesi (İngilizce adıyla) ve her atanabilir kısayol da.
+  const block = (file: string, start: string) => { const s = fs.readFileSync(path.join(import.meta.dirname, '../../src', file), 'utf8'), i = s.indexOf(start); return s.slice(i, s.indexOf('] as const', i)); };
+  const en = fs.readFileSync(path.join(import.meta.dirname, '../../src/i18n.en.ts'), 'utf8');
+  const tabs = [...block('components/SettingsModal.tsx', 'export const SETTINGS_TABS').matchAll(/\['[\w-]+', (?:t\()?(["'])(.+?)\1\)?\]/g)].map(m => m[2]);
+  assert.ok(tabs.length >= 11, tabs.join());
+  for (const tr of tabs) {
+    const name = (new RegExp(`^  ${JSON.stringify(tr).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: "(.*)",$`, 'm').exec(en)?.[1] ?? tr).replace(/ \(.*\)$/, '');
+    assert.ok(SAGENT_GUIDE.toLowerCase().includes(name.toLowerCase()), `rehberde "${name}" ayar sekmesi yok`);
+  }
+  const keys = [...block('App.tsx', 'const BINDABLE').matchAll(/'(Ctrl\+[\w+]+)'/g)].map(m => m[1].replace(/(Key|Digit)(\w)/, '$2').replace('Backslash', '\\').replace('Backquote', '`').replace('Slash', '/'));
+  assert.ok(keys.length >= 13, keys.join());
+  for (const k of keys) assert.ok(SAGENT_GUIDE.includes(k), `rehberde ${k} kısayolu yok`);
+  // Worktree ve headless çalışma ortamda söylenir; headless'ta soru/plan onayı araçları yok.
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'env-'));
+  const plain = await environment({ root: tmp }, 'powershell');
+  assert.ok(!plain.includes('worktree') && !plain.includes('Headless'), plain);
+  const wt = await environment({ root: tmp, project: 'C:\\proj', headless: true }, 'powershell');
+  assert.match(wt, /separate git worktree of the project at C:\\proj/);
+  assert.match(wt, /Headless run \(sagent -p\)/);
 }
 
 console.log('agent.check: tamam');

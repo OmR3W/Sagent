@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { TestFile, TestItem, TestResult } from '../types';
 import { baseName, dirName, pathKey, samePath } from '../paths';
+import { t } from '../i18n';
 
 interface Props {
   /** Çalışma alanının kökleri (ilki ana klasör). */
@@ -15,7 +16,7 @@ interface Props {
 type Status = TestResult['status'] | 'run';
 const keyOf = (file: string, path: string[]) => [pathKey(file), ...path].join('\0');
 const ICON: Record<Status, string> = { pass: '✓', fail: '✕', skip: '○', run: '◌' };
-const LABEL: Record<Status, string> = { pass: 'geçti', fail: 'kaldı', skip: 'atlandı', run: 'çalışıyor' };
+const LABEL: Record<Status, string> = { pass: t('geçti'), fail: t('kaldı'), skip: t('atlandı'), run: t('çalışıyor') };
 /** -t için düzenli ifade; tırnak yerine "." (kabuktan bağımsız tek tırnakla verilir). */
 const pattern = (path: string[]) => `'^${path.join(' ').replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/'/g, '.')}'`;
 
@@ -84,7 +85,7 @@ export const TestPanel: React.FC<Props> = ({ roots, visible, onOpen, runInTermin
   };
 
   const toggle = (k: string) => setClosed(c => { const n = new Set(c); if (!n.delete(k)) n.add(k); return n; });
-  const icon = (s?: Status) => <span className={`test-st test-st--${s ?? 'none'}`} title={s ? LABEL[s] : 'çalıştırılmadı'}>{s ? ICON[s] : '·'}</span>;
+  const icon = (s?: Status) => <span className={`test-st test-st--${s ?? 'none'}`} title={s ? LABEL[s] : t('çalıştırılmadı')}>{s ? ICON[s] : '·'}</span>;
   const play = (label: string, act: () => void) => (
     <button className="test-run" title={label} aria-label={label} disabled={!!running.length} onClick={e => { e.stopPropagation(); act(); }}>▶</button>
   );
@@ -97,8 +98,8 @@ export const TestPanel: React.FC<Props> = ({ roots, visible, onOpen, runInTermin
           {item.children ? <span className="search-caret" onClick={e => { e.stopPropagation(); toggle(k); }}>{closed.has(k) ? '▸' : '▾'}</span> : <span className="search-caret" />}
           {icon(s)}
           <span className="test-name">{item.name}</span>
-          {res && res.ms > 0 && <span className="test-ms">{res.ms} ms</span>}
-          {play(`${item.name} çalıştır`, () => run([f], p))}
+          {res && res.ms > 0 && <span className="test-ms">{res.ms} {t('ms')}</span>}
+          {play(t('{0} çalıştır', item.name), () => run([f], p))}
         </div>
         {res?.status === 'fail' && res.message && <pre className="test-msg" style={{ marginLeft: 30 + depth * 12 }}>{res.message}</pre>}
         {item.children && !closed.has(k) && item.children.map(c => node(f, c, p, depth + 1))}
@@ -114,30 +115,30 @@ export const TestPanel: React.FC<Props> = ({ roots, visible, onOpen, runInTermin
     <div className="search-panel test-panel">
       <div className="test-bar">
         <span className="search-summary">
-          {files === null ? 'Taranıyor…' : `${files.length} test dosyası`}
-          {counts.pass + counts.fail + counts.skip > 0 && <> · <span className="test-st--pass">{counts.pass} geçti</span>{counts.fail > 0 && <> · <span className="test-st--fail">{counts.fail} kaldı</span></>}{counts.skip > 0 && ` · ${counts.skip} atlandı`}</>}
+          {files === null ? t('Taranıyor…') : t('{0} test dosyası', files.length)}
+          {counts.pass + counts.fail + counts.skip > 0 && <> · <span className="test-st--pass">{counts.pass} {t('geçti')}</span>{counts.fail > 0 && <> · <span className="test-st--fail">{counts.fail} {t('kaldı')}</span></>}{counts.skip > 0 && t(' · {0} atlandı', counts.skip)}</>}
         </span>
-        {running.length ? <button className="ib" title="Durdur" aria-label="Testleri durdur" onClick={() => window.sagentAPI.stopTests()}>■</button>
-          : <button className="ib" title="Tümünü çalıştır" aria-label="Tüm testleri çalıştır" disabled={!files?.length} onClick={() => run(files ?? [])}>▶</button>}
-        <button className="ib" title="Yeniden tara" aria-label="Testleri yeniden tara" onClick={() => setScan(n => n + 1)}>↻</button>
-        <button className="ib" title="Son çalıştırmanın çıktısı" aria-label="Çıktıyı göster" aria-pressed={showOutput} disabled={!output} onClick={() => setShowOutput(o => !o)}>≡</button>
+        {running.length ? <button className="ib" title={t('Durdur')} aria-label={t('Testleri durdur')} onClick={() => window.sagentAPI.stopTests()}>■</button>
+          : <button className="ib" title={t('Tümünü çalıştır')} aria-label={t('Tüm testleri çalıştır')} disabled={!files?.length} onClick={() => run(files ?? [])}>▶</button>}
+        <button className="ib" title={t('Yeniden tara')} aria-label={t('Testleri yeniden tara')} onClick={() => setScan(n => n + 1)}>↻</button>
+        <button className="ib" title={t('Son çalıştırmanın çıktısı')} aria-label={t('Çıktıyı göster')} aria-pressed={showOutput} disabled={!output} onClick={() => setShowOutput(o => !o)}>≡</button>
       </div>
       {error && <div className="search-summary search-error">{error}</div>}
       {showOutput && output && <pre className="test-msg test-out">{output}</pre>}
       <div className="search-results">
-        {files?.length === 0 && <p className="lempty">Test bulunamadı. *.test.js, *.spec.ts, test_*.py gibi dosyalar taranır.</p>}
+        {files?.length === 0 && <p className="lempty">{t('Test bulunamadı. *.test.js, *.spec.ts, test_*.py gibi dosyalar taranır.')}</p>}
         {files?.map(f => {
           const s = statusOf(f.path, [], { name: '', line: 1, children: f.items }), open = !closed.has(f.path);
           const rootName = multi ? roots.find(r => samePath(r, f.root)) : undefined;
           return (
             <div key={f.path}>
-              <div className="search-file" onClick={() => toggle(f.path)} title={`${f.rel} · ${f.runner === 'node' ? 'node:test' : f.runner}`}>
+              <div className="search-file" onClick={() => toggle(f.path)} title={`${f.rel} · ${f.runner === 'node' ? t('node:test') : f.runner}`}>
                 <span className="search-caret">{open ? '▾' : '▸'}</span>
                 {icon(s)}
                 <span className="search-file-name">{baseName(f.rel)}</span>
                 <span className="search-file-dir">{rootName ? `${baseName(rootName)}/` : ''}{dirName(f.rel)}</span>
                 {f.runner !== 'node' && <span className="search-count">{f.runner}</span>}
-                {play(`${baseName(f.rel)} dosyasını çalıştır`, () => run([f]))}
+                {play(t('{0} dosyasını çalıştır', baseName(f.rel)), () => run([f]))}
               </div>
               {open && f.items.map(i => node(f, i, [], 1))}
             </div>

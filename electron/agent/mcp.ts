@@ -16,6 +16,7 @@ import { enabledPlugins, pluginMcpServers } from './plugins.ts';
 import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 import { elicitFields } from './elicit.ts';
 import { authKey, authProvider, hasOAuthTokens, loginOAuth, logoutOAuth, NeedsAuthError, type OAuthConfig } from './mcpAuth.ts';
+import { t } from '../i18n.ts';
 
 export interface McpServerConfig {
   command?: string;
@@ -135,7 +136,7 @@ async function readServers(file: string): Promise<Record<string, McpServerConfig
   const text = await fs.readFile(file, 'utf8').catch(() => '');
   if (!text.trim()) return {};
   const servers = JSON.parse(text)?.mcpServers ?? {};
-  if (typeof servers !== 'object' || Array.isArray(servers)) throw new Error('"mcpServers" bir nesne olmalı');
+  if (typeof servers !== 'object' || Array.isArray(servers)) throw new Error(t('"mcpServers" bir nesne olmalı'));
   return servers;
 }
 
@@ -193,7 +194,7 @@ async function connect(e: Entry, config: McpServerConfig, root: string | null) {
       const opts = { requestInit: { headers: c.headers }, authProvider: staticAuth ? undefined : authProvider(authKey(e.name, c.url), c.oauth) };
       transport = c.type === 'sse' ? new SSEClientTransport(new URL(c.url), opts) : new StreamableHTTPClientTransport(new URL(c.url), opts);
     } else {
-      if (!c.command) throw new Error('"command" ya da "url" gerekli');
+      if (!c.command) throw new Error(t('"command" ya da "url" gerekli'));
       const cwd = c.cwd ? path.resolve(root ?? '.', c.cwd) : e.scope === 'project' ? root ?? undefined : undefined;
       transport = new StdioClientTransport({ command: c.command, args: c.args, env: c.env, cwd, stderr: 'pipe' });
       transport.stderr?.on('data', (d: Buffer) => { stderr = (stderr + d.toString()).slice(-2000); });
@@ -223,7 +224,7 @@ async function connect(e: Entry, config: McpServerConfig, root: string | null) {
       if (e.client !== client) return; // closeMcp kapattı
       e.client = undefined;
       e.state = 'failed';
-      e.error = `Bağlantı kapandı.${stderr.trim() ? '\n' + stderr.trim().slice(-600) : ''}`;
+      e.error = t('Bağlantı kapandı.{0}', stderr.trim() ? '\n' + stderr.trim().slice(-600) : '');
       // Hemen çöken sunucu sonsuz döngüye girmesin: yalnız bir dakikadan uzun ayakta kaldıysa sayaç sıfırlanır.
       if (Date.now() - since > 60_000) e.retries = 0;
       reconnect(e, config, root);
@@ -240,8 +241,7 @@ const MAX_RETRIES = 5;
 /** Kopan bağlantıyı 1, 2, 4, 8, 16 sn arayla yeniden dener; yapılandırma değişir/kapanırsa vazgeçer. */
 function reconnect(e: Entry, config: McpServerConfig, root: string | null) {
   const n = e.retries ?? 0;
-  if (n >= MAX_RETRIES) { e.error += `
-${MAX_RETRIES} yeniden bağlanma denemesi başarısız.`; return; }
+  if (n >= MAX_RETRIES) { e.error += t('\n{0} yeniden bağlanma denemesi başarısız.', MAX_RETRIES); return; }
   e.retries = n + 1;
   setTimeout(() => {
     if (servers.get(e.name) !== e) return;
@@ -270,7 +270,7 @@ async function configured(root: string | null, userFile: string, isApproved: (ke
     try {
       for (const [name, config] of Object.entries(await readServers(file))) desired.set(name, { scope, config });
     } catch (e) {
-      problems.push({ name: path.basename(file), scope, state: 'failed', error: `Yapılandırma okunamadı: ${(e as Error).message}`, tools: [], target: file });
+      problems.push({ name: path.basename(file), scope, state: 'failed', error: t('Yapılandırma okunamadı: {0}', (e as Error).message), tools: [], target: file });
     }
   };
   await load(userFile, 'user');
@@ -340,7 +340,7 @@ export async function syncMcp(root: string | null, userFile: string, isApproved:
 /** Uzak sunucuya tarayıcıda giriş; ardından sunucu kapanır, bir sonraki syncMcp token'la bağlanır. */
 export async function loginMcp(name: string, openUrl: (url: string) => unknown, signal?: AbortSignal) {
   const e = servers.get(name);
-  if (!e?.url) throw new Error(`"${name}" bağlanmaya çalışılan bir HTTP/SSE MCP sunucusu değil.`);
+  if (!e?.url) throw new Error(t('"{0}" bağlanmaya çalışılan bir HTTP/SSE MCP sunucusu değil.', name));
   await loginOAuth(authKey(name, e.url), e.url, e.oauth, openUrl, signal);
   closeMcp(name);
 }
@@ -430,25 +430,25 @@ export function mcpTool(name: string): { server: string; tool: string; ask: bool
     };
   }
   for (const e of servers.values()) {
-    const t = e.tools.find(x => x.def.name === name);
+    const entry = e.tools.find(x => x.def.name === name);
     const client = e.client;
-    if (!t || !client) continue;
+    if (!entry || !client) continue;
     return {
       server: e.name,
-      tool: t.tool,
+      tool: entry.tool,
       ask: true,
-      destructive: t.destructive,
-      readOnly: t.readOnly,
+      destructive: entry.destructive,
+      readOnly: entry.readOnly,
       async run(args, signal, timeoutSec) {
         // Süre kendi sayacımızla: ilerleme bildirimi sıfırlar, kullanıcıya soru açıkken (elicitation) dolmaz.
         const ac = new AbortController();
         let timer: NodeJS.Timeout;
-        const arm = () => { clearTimeout(timer); timer = setTimeout(() => (e.elicits.size ? arm() : ac.abort(new Error(`MCP aracı ${timeoutSec} sn içinde yanıt vermedi.`))), timeoutSec * 1000); };
+        const arm = () => { clearTimeout(timer); timer = setTimeout(() => (e.elicits.size ? arm() : ac.abort(new Error(t('MCP aracı {0} sn içinde yanıt vermedi.', timeoutSec)))), timeoutSec * 1000); };
         arm();
         e.calls++;
         let res: { content?: any[]; structuredContent?: unknown; isError?: boolean; toolResult?: unknown };
         try {
-          res = await client.callTool({ name: t.tool, arguments: args }, undefined, {
+          res = await client.callTool({ name: entry.tool, arguments: args }, undefined, {
             signal: AbortSignal.any([signal, ac.signal]), timeout: 2 ** 31 - 1, onprogress: arm,
           }) as typeof res;
         } finally {
@@ -512,7 +512,7 @@ export async function mcpPrompt(name: string, args: string, signal?: AbortSignal
     const values: Record<string, string> = {};
     defs.forEach((a, i) => { const v = i === defs.length - 1 ? words.slice(i).join(' ') : words[i]; if (v) values[a.name] = v; });
     const missing = defs.filter(a => a.required && !values[a.name]).map(a => a.name);
-    if (missing.length) throw new Error(`/${name}: eksik argüman: ${missing.join(', ')} (kullanım: /${name} ${defs.map(a => `<${a.name}>`).join(' ')})`);
+    if (missing.length) throw new Error(t('/{0}: eksik argüman: {1} (kullanım: /{2} {3})', name, missing.join(', '), name, defs.map(a => `<${a.name}>`).join(' ')));
     const r = await e.client!.getPrompt({ name: p.name, arguments: values }, { signal, timeout: 60_000 });
     return r.messages.map(m => `${r.messages.length > 1 ? `[${m.role}]\n` : ''}${contentText([m.content])}`).join('\n\n');
   }

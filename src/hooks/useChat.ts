@@ -2,12 +2,14 @@ import { useState, useRef, useEffect, useReducer } from 'react';
 import { cutTitle } from './useSession';
 import type { AgentEvent, ChatRef, Checkpoint, Goal, IdeContext, Message, PermissionDecision, PermissionMode, PermissionRequest, PickedElement, Worktree } from '../types';
 
+import { t } from '../i18n';
+
 export const MODES: { value: PermissionMode; label: string; hint: string }[] = [
-  { value: 'default', label: 'Onay iste', hint: 'Düzenleme ve komutlarda onay ister' },
-  { value: 'acceptEdits', label: 'Düzenlemeleri kabul et', hint: 'Proje içindeki dosya düzenlemeleri onaysız; komutlar onaylı' },
-  { value: 'auto', label: 'Otomatik', hint: 'Güvenli görünen işler onaysız; silme, ağ, git push, paket kurma, proje dışı ve gizli dosyalar onaylı' },
-  { value: 'plan', label: 'Plan', hint: 'Sadece araştırır ve plan sunar, hiçbir şeyi değiştirmez' },
-  { value: 'bypass', label: 'Tümüne izin ver', hint: 'Hiçbir şey için onay istemez. Dikkatli kullan' },
+  { value: 'default', label: t('Onay iste'), hint: t('Düzenleme ve komutlarda onay ister') },
+  { value: 'acceptEdits', label: t('Düzenlemeleri kabul et'), hint: t('Proje içindeki dosya düzenlemeleri onaysız; komutlar onaylı') },
+  { value: 'auto', label: t('Otomatik'), hint: t('Güvenli görünen işler onaysız; silme, ağ, git push, paket kurma, proje dışı ve gizli dosyalar onaylı') },
+  { value: 'plan', label: 'Plan', hint: t('Sadece araştırır ve plan sunar, hiçbir şeyi değiştirmez') },
+  { value: 'bypass', label: t('Tümüne izin ver'), hint: t('Hiçbir şey için onay istemez. Dikkatli kullan') },
 ];
 
 export interface Usage { promptTokens?: number; cachedTokens?: number; contextTokens: number; ttftMs?: number; outputTokens?: number; tps?: number }
@@ -21,9 +23,9 @@ export interface BestOf { id: string; prompt: string; origin: string; attempts: 
 /** Geri alma: konuşma + kod, yalnız konuşma ya da yalnız kod. */
 export type RewindMode = 'both' | 'conversation' | 'code';
 const REWIND_ASK: Record<RewindMode, string> = {
-  both: 'Bu mesaja geri dönülsün mü?\n\nSonraki konuşma silinir ve ajanın bu mesajdan sonra dosyalarda yaptığı değişiklikler geri alınır (komutlarla yapılanlar hariç).',
-  conversation: 'Konuşma bu mesaja geri alınsın mı?\n\nSonraki konuşma silinir; dosyalar olduğu gibi kalır.',
-  code: 'Kod bu mesajdan önceki haline döndürülsün mü?\n\nAjanın bu mesajdan sonra dosyalarda yaptığı değişiklikler geri alınır (komutlarla yapılanlar hariç); konuşma kalır.',
+  both: t('Bu mesaja geri dönülsün mü?\n\nSonraki konuşma silinir ve ajanın bu mesajdan sonra dosyalarda yaptığı değişiklikler geri alınır (komutlarla yapılanlar hariç).'),
+  conversation: t('Konuşma bu mesaja geri alınsın mı?\n\nSonraki konuşma silinir; dosyalar olduğu gibi kalır.'),
+  code: t('Kod bu mesajdan önceki haline döndürülsün mü?\n\nAjanın bu mesajdan sonra dosyalarda yaptığı değişiklikler geri alınır (komutlarla yapılanlar hariç); konuşma kalır.'),
 };
 
 interface Options {
@@ -140,14 +142,14 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
         case 'tool_output': patch(id, v => ({ live: { ...v.live, [ev.id]: ((v.live[ev.id] ?? '') + ev.text).slice(-4000) }, beat: Date.now() })); break;
         case 'permission':
           patch(id, v => ({ asks: [...v.asks, ev.request] }));
-          notify(`Onay bekleniyor: ${ev.request.title}`, id !== chatIdRef.current);
+          notify(t('Onay bekleniyor: {0}', ev.request.title), id !== chatIdRef.current);
           break;
         // Token sayısını bildirmeyen sunucuda son bilinen doluluk kalır; önbellek sayısı yalnız bu isteğe aittir.
         case 'usage': patch(id, v => ({ usage: { contextTokens: ev.contextTokens, ttftMs: ev.ttftMs, cachedTokens: ev.cachedTokens, promptTokens: ev.promptTokens ?? v.usage?.promptTokens, outputTokens: ev.outputTokens, tps: ev.tps } })); break;
         case 'btw': patch(id, v => (v.btw && !v.btw.done ? { btw: { ...v.btw, text: ev.text } } : {})); break;
         case 'error': patch(id, () => ({ notice: { kind: 'error', text: ev.message } })); break;
         case 'info': patch(id, () => ({ notice: { kind: 'info', text: ev.message } })); break;
-        case 'goal_met': patch(id, () => ({ goal: undefined, notice: { kind: 'info', text: '🎯 Hedef tamamlandı.' } })); break;
+        case 'goal_met': patch(id, () => ({ goal: undefined, notice: { kind: 'info', text: t('🎯 Hedef tamamlandı.') } })); break;
         case 'ask_cancel': patch(id, v => ({ asks: v.asks.filter(a => a.id !== ev.id) })); break;
         case 'wake': void wakeRef.current(id, ev); break;
       }
@@ -184,12 +186,12 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
 
   /** Projenin ayrı bir kopyasında (git worktree, sagent/<id> dalı) yeni sohbet: paralel ajanlar birbirinin dosyasına dokunmaz. */
   const newWorktreeChat = async () => {
-    if (!currentPath) { setNotice({ kind: 'error', text: 'Önce soldan bir proje klasörü seç.' }); return; }
+    if (!currentPath) { setNotice({ kind: 'error', text: t('Önce soldan bir proje klasörü seç.') }); return; }
     const id = crypto.randomUUID();
     const wt = await window.sagentAPI.worktreeAdd(currentPath, id.slice(0, 8));
-    if (wt.error) { setNotice({ kind: 'error', text: `Worktree açılamadı: ${wt.error}` }); return; }
+    if (wt.error) { setNotice({ kind: 'error', text: t('Worktree açılamadı: {0}', wt.error) }); return; }
     loadChat(id, [], wt);
-    patch(id, () => ({ fresh: true, notice: { kind: 'info', text: `Bu sohbet ${wt.branch} dalındaki ayrı bir kopyada çalışır; proje klasörüne dokunmaz. Bitince "Birleştir" ile değişiklikleri projeye al.` } }));
+    patch(id, () => ({ fresh: true, notice: { kind: 'info', text: t('Bu sohbet {0} dalındaki ayrı bir kopyada çalışır; proje klasörüne dokunmaz. Bitince "Birleştir" ile değişiklikleri projeye al.', wt.branch) } }));
   };
 
   const mergeWorktree = async () => {
@@ -199,31 +201,31 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     const r = await window.sagentAPI.worktreeMerge(v.worktree, title);
     patch(id, () => ({
       notice: r.error
-        ? { kind: 'error', text: `Birleştirilemedi: ${r.error}` }
-        : { kind: 'info', text: 'Değişiklikler projeye alındı ve hazırlandı (staged). Git panelinden gözden geçirip commit edebilirsin.' },
+        ? { kind: 'error', text: t('Birleştirilemedi: {0}', r.error) }
+        : { kind: 'info', text: t('Değişiklikler projeye alındı ve hazırlandı (staged). Git panelinden gözden geçirip commit edebilirsin.') },
     }));
   };
 
   const removeWorktree = async () => {
     const id = chatIdRef.current, v = get(id), wt = v.worktree;
     if (!wt || v.running) return;
-    if (!window.confirm(`${wt.branch} worktree'si ve dalı silinsin mi?\n\nProjeye birleştirilmemiş değişiklikler kaybolur.`)) return;
+    if (!window.confirm(t('{0} worktree\'si ve dalı silinsin mi?\n\nProjeye birleştirilmemiş değişiklikler kaybolur.', wt.branch))) return;
     const r = await window.sagentAPI.worktreeRemove(wt);
-    if (r.error) { setNotice({ kind: 'error', text: `Silinemedi: ${r.error}` }); return; }
-    patch(id, () => ({ worktree: undefined, notice: { kind: 'info', text: 'Worktree silindi; bu sohbet artık proje klasöründe çalışır.' } }));
+    if (r.error) { setNotice({ kind: 'error', text: t('Silinemedi: {0}', r.error) }); return; }
+    patch(id, () => ({ worktree: undefined, notice: { kind: 'info', text: t('Worktree silindi; bu sohbet artık proje klasöründe çalışır.') } }));
     save(id, v.messages);
   };
 
   const compact = async (focus: string) => {
     const id = chatIdRef.current, v = get(id);
     if (!currentPath || !v.messages.length) return;
-    patch(id, () => ({ running: true, status: 'Konuşma özetleniyor…' }));
+    patch(id, () => ({ running: true, status: t('Konuşma özetleniyor…') }));
     const res = await window.sagentAPI.agentCompact(id, v.worktree?.path ?? currentPath, v.messages, focus || undefined);
     if (!views.current.has(id)) return;
     finish(id);
     if (res.error) patch(id, () => ({ notice: { kind: 'error', text: res.error } }));
     else {
-      patch(id, () => ({ messages: res.messages, notice: { kind: 'info', text: ['Konuşma özetlendi; model bundan sonra özeti ve yeni mesajları görecek.', ...res.notices ?? []].join('\n') } }));
+      patch(id, () => ({ messages: res.messages, notice: { kind: 'info', text: [t('Konuşma özetlendi; model bundan sonra özeti ve yeni mesajları görecek.'), ...res.notices ?? []].join('\n') } }));
       save(id, res.messages);
     }
   };
@@ -232,8 +234,8 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
   const askBtw = async (question: string) => {
     const id = chatIdRef.current, v = get(id);
     const project = v.worktree?.project ?? currentPath;
-    if (!question) { setNotice({ kind: 'info', text: 'Kullanım: /btw <soru> — konuşmaya eklenmeden ve araç kullanılmadan yanıtlanır.' }); return; }
-    if (!project) { setNotice({ kind: 'error', text: 'Önce soldan bir proje klasörü seç.' }); return; }
+    if (!question) { setNotice({ kind: 'info', text: t('Kullanım: /btw <soru> — konuşmaya eklenmeden ve araç kullanılmadan yanıtlanır.') }); return; }
+    if (!project) { setNotice({ kind: 'error', text: t('Önce soldan bir proje klasörü seç.') }); return; }
     const btw: Btw = { id: crypto.randomUUID(), question, text: '', done: false };
     patch(id, () => ({ btw }));
     const res = await window.sagentAPI.agentBtw({ chatId: id, root: v.worktree?.path ?? project, project, messages: v.messages, question });
@@ -257,7 +259,7 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     if (mem) {
       const target = ({ proje: 'project', project: 'project', yerel: 'local', local: 'local', kullanıcı: 'user', user: 'user', oto: 'auto', auto: 'auto' } as const)[mem[1] ?? 'project'];
       setInput('');
-      if (!target) { setNotice({ kind: 'info', text: 'Kullanım: /memory [proje|yerel|kullanıcı|oto] — CLAUDE.md, CLAUDE.local.md, ~/.claude/CLAUDE.md ya da otomatik hafızanın MEMORY.md dosyasını editörde açar.' }); return; }
+      if (!target) { setNotice({ kind: 'info', text: t('Kullanım: /memory [proje|yerel|kullanıcı|oto] — CLAUDE.md, CLAUDE.local.md, ~/.claude/CLAUDE.md ya da otomatik hafızanın MEMORY.md dosyasını editörde açar.') }); return; }
       const res = await window.sagentAPI.memoryFile(get(chatIdRef.current).worktree?.path ?? currentPath, target);
       if (res.error) setNotice({ kind: 'error', text: res.error });
       else openFile(res.file);
@@ -268,17 +270,17 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
       setInput('');
       const ids: string[] = localModels ? (await window.sagentAPI.getLocalModels()).map((m: { id: string }) => m.id) : [];
       const q = mdl[1];
-      if (!q) { setNotice({ kind: 'info', text: `Model: ${model || '(seçilmedi)'}${ids.length ? `\nYüklü modeller:\n${ids.map(i => `  ${i}`).join('\n')}` : ''}\n/model <ad> ile değiştir.` }); return; }
+      if (!q) { setNotice({ kind: 'info', text: t('Model: {0}{1}\n/model <ad> ile değiştir.', model || t('(seçilmedi)'), ids.length ? t('\nYüklü modeller:\n{0}', ids.map(i => `  ${i}`).join('\n')) : '') }); return; }
       const hits = ids.includes(q) ? [q] : ids.filter(i => i.toLowerCase().includes(q.toLowerCase()));
-      if (ids.length && hits.length !== 1) { setNotice({ kind: 'error', text: hits.length ? `Birden çok model eşleşti: ${hits.join(', ')}` : `"${q}" bulunamadı. Yüklü modeller: ${ids.join(', ')}` }); return; }
+      if (ids.length && hits.length !== 1) { setNotice({ kind: 'error', text: hits.length ? t('Birden çok model eşleşti: {0}', hits.join(', ')) : t('"{0}" bulunamadı. Yüklü modeller: {1}', q, ids.join(', ')) }); return; }
       onModelChange(hits[0] ?? q);
-      setNotice({ kind: 'info', text: `Model: ${hits[0] ?? q} (sonraki mesajdan itibaren)` });
+      setNotice({ kind: 'info', text: t('Model: {0} (sonraki mesajdan itibaren)', hits[0] ?? q) });
       return;
     }
     if (text === '/context') {
       setInput('');
       const c = get(chatIdRef.current), proj = c.worktree?.project ?? currentPath;
-      if (!proj) { setNotice({ kind: 'error', text: 'Önce soldan bir proje klasörü seç.' }); return; }
+      if (!proj) { setNotice({ kind: 'error', text: t('Önce soldan bir proje klasörü seç.') }); return; }
       const res = await window.sagentAPI.agentContext({ chatId: chatIdRef.current, root: c.worktree?.path ?? proj, project: proj, messages: c.messages, usage: c.usage });
       setNotice(res.error ? { kind: 'error', text: res.error } : { kind: 'info', text: res.text });
       return;
@@ -289,21 +291,21 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
       const proj = get(chatIdRef.current).worktree?.project ?? currentPath;
       if (!sty[1]) {
         const r = await window.sagentAPI.outputStyles(proj);
-        setNotice({ kind: 'info', text: `Çıktı stili: ${r.current}\n${r.styles.map((s: { name: string; description: string }) => `  ${s.name === r.current ? '●' : '○'} ${s.name}${s.description ? ` — ${s.description}` : ''}`).join('\n')}\n/output-style <ad> ile değiştir; kendi stillerin: .claude/output-styles/*.md` });
+        setNotice({ kind: 'info', text: t('Çıktı stili: {0}\n{1}\n/output-style <ad> ile değiştir; kendi stillerin: .claude/output-styles/*.md', r.current, r.styles.map((s: { name: string; description: string }) => `  ${s.name === r.current ? '●' : '○'} ${s.name}${s.description ? ` — ${s.description}` : ''}`).join('\n')) });
         return;
       }
       const r = await window.sagentAPI.outputStyleSet(proj, sty[1].trim());
-      setNotice(r.error ? { kind: 'error', text: r.error } : { kind: 'info', text: `Çıktı stili: ${r.name} (sonraki mesajdan itibaren${proj ? '; .claude/settings.local.json' : ''})` });
+      setNotice(r.error ? { kind: 'error', text: r.error } : { kind: 'info', text: t('Çıktı stili: {0} (sonraki mesajdan itibaren{1})', r.name, proj ? '; .claude/settings.local.json' : '') });
       return;
     }
     const exp = /^\/export(?:\s+([\s\S]+))?$/.exec(text);
     if (exp) {
       setInput('');
       const c = get(chatIdRef.current);
-      if (!c.messages.length) { setNotice({ kind: 'info', text: 'Dışa aktarılacak mesaj yok.' }); return; }
+      if (!c.messages.length) { setNotice({ kind: 'info', text: t('Dışa aktarılacak mesaj yok.') }); return; }
       const res = await window.sagentAPI.chatExport({ root: c.worktree?.path ?? currentPath, messages: c.messages, file: exp[1]?.trim() });
-      if (res.error) setNotice({ kind: 'error', text: `Dışa aktarılamadı: ${res.error}` });
-      else if (res.file) { openFile(res.file); setNotice({ kind: 'info', text: `Sohbet kaydedildi: ${res.file}` }); }
+      if (res.error) setNotice({ kind: 'error', text: t('Dışa aktarılamadı: {0}', res.error) });
+      else if (res.file) { openFile(res.file); setNotice({ kind: 'info', text: t('Sohbet kaydedildi: {0}', res.file) }); }
       return;
     }
     if (text === '/btw' || text.startsWith('/btw ')) { setInput(''); askBtw(text.slice(4).trim()); return; }
@@ -311,15 +313,15 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     if (tasks) {
       setInput('');
       const c = get(chatIdRef.current), root = c.worktree?.path ?? currentPath;
-      if (tasks[1]) setNotice((root && await window.sagentAPI.agentTaskStop(chatIdRef.current, root, tasks[1])) ? { kind: 'info', text: `${tasks[1]} durduruldu.` } : { kind: 'error', text: `${tasks[1]} diye bir görev yok.` });
+      if (tasks[1]) setNotice((root && await window.sagentAPI.agentTaskStop(chatIdRef.current, root, tasks[1])) ? { kind: 'info', text: t('{0} durduruldu.', tasks[1]) } : { kind: 'error', text: t('{0} diye bir görev yok.', tasks[1]) });
       else {
         const list: { id: string; kind: string; label: string; running: boolean }[] = root ? await window.sagentAPI.agentTasks(chatIdRef.current, root) : [];
-        setNotice({ kind: 'info', text: list.length ? `${list.map(t => `${t.kind === 'cron' ? '⏰ zamanlanmış' : t.running ? '▶ çalışıyor' : '■ bitti'} · ${t.id} · ${t.label}`).join('\n')}\n/tasks stop <id> ile durdur.` : 'Bu sohbette arka plan görevi yok.' });
+        setNotice({ kind: 'info', text: list.length ? t('{0}\n/tasks stop <id> ile durdur.', list.map(x => `${x.kind === 'cron' ? t('⏰ zamanlanmış') : x.running ? t('▶ çalışıyor') : t('■ bitti')} · ${x.id} · ${x.label}`).join('\n')) : t('Bu sohbette arka plan görevi yok.') });
       }
       return;
     }
     const id = chatIdRef.current, v = get(id);
-    if (v.running && /^\/[\w:-]+(\s|$)/.test(text)) { setNotice({ kind: 'info', text: 'Komutlar ajan çalışırken kullanılamaz; bitmesini bekle ya da durdur.' }); return; }
+    if (v.running && /^\/[\w:-]+(\s|$)/.test(text)) { setNotice({ kind: 'info', text: t('Komutlar ajan çalışırken kullanılamaz; bitmesini bekle ya da durdur.') }); return; }
     if (text === '/clear') { setInput(''); window.sagentAPI.agentEnd(id, 'clear'); loadChat(null, []); return; }
     if (text === '/compact' || text.startsWith('/compact ')) { setInput(''); compact(text.slice(8).trim()); return; }
     const bo = /^\/best-of-n(?:\s+(\d+))?(?:\s+([\s\S]*))?$/.exec(text);
@@ -328,20 +330,20 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     if (goal && (!goalText || /^(clear|kapat|kaldır|sil)$/i.test(goalText))) {
       setInput('');
       if (goalText) clearGoal();
-      else setNotice({ kind: 'info', text: v.goal ? `🎯 Hedef: ${v.goal.text}` : 'Kullanım: /goal <hedef> — ajan hedef sağlanana kadar sürer. `komut` yazarsan (ör. /goal `npm test` geçsin) o komut 0 ile bitince tamam sayılır; yoksa model denetler. /goal clear kaldırır.' });
+      else setNotice({ kind: 'info', text: v.goal ? t('🎯 Hedef: {0}', v.goal.text) : t('Kullanım: /goal <hedef> — ajan hedef sağlanana kadar sürer. `komut` yazarsan (ör. /goal `npm test` geçsin) o komut 0 ile bitince tamam sayılır; yoksa model denetler. /goal clear kaldırır.') });
       return;
     }
     const loop = /^\/loop(?:\s+(\d+\s*[smhd])(?=\s|$))?\s*([\s\S]*)$/i.exec(text), loopText = loop?.[2].trim() ?? '';
-    if (loop && !loopText) { setInput(''); setNotice({ kind: 'info', text: 'Kullanım: /loop [5m|2h|1d] <istem> — istemi şimdi ve sonra her aralıkta çalıştırır (varsayılan 10m, en çok 7 gün). /tasks listeler, /tasks stop <id> durdurur.' }); return; }
+    if (loop && !loopText) { setInput(''); setNotice({ kind: 'info', text: t('Kullanım: /loop [5m|2h|1d] <istem> — istemi şimdi ve sonra her aralıkta çalıştırır (varsayılan 10m, en çok 7 gün). /tasks listeler, /tasks stop <id> durdurur.') }); return; }
     const project = v.worktree?.project ?? currentPath;
-    if (!project) { setNotice({ kind: 'error', text: 'Önce soldan bir proje klasörü seç.' }); return; }
+    if (!project) { setNotice({ kind: 'error', text: t('Önce soldan bir proje klasörü seç.') }); return; }
     const root = v.worktree?.path ?? project;
     if (goal) patch(id, () => ({ goal: { text: goalText, check: /`([^`\n]+)`/.exec(goalText)?.[1].trim() || undefined } }));
     let loopNote: { kind: 'info'; text: string } | null = null;
     if (loop) {
       const res = await window.sagentAPI.cronLoop(id, root, loop[1]?.replace(/\s/g, '') ?? '10m', loopText);
       if (res.error) { setNotice({ kind: 'error', text: res.error }); return; }
-      loopNote = { kind: 'info', text: `🔁 Her ${res.every} tekrarlanacak (${res.id}). /tasks stop ${res.id} ile durdur.` };
+      loopNote = { kind: 'info', text: t('🔁 Her {0} tekrarlanacak ({1}). /tasks stop {2} ile durdur.', res.every, res.id, res.id) };
     }
 
     const userMessage: Message = {
@@ -378,10 +380,10 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     const text = input.replace(/^#\s*/, '').trim();
     if (!text) return;
     const res = await window.sagentAPI.memoryNote(currentPath, target, text);
-    if (res.error) { setNotice({ kind: 'error', text: `Not eklenemedi: ${res.error}` }); return; }
+    if (res.error) { setNotice({ kind: 'error', text: t('Not eklenemedi: {0}', res.error) }); return; }
     notes.current = [...notes.current, `${res.label}: ${text}`];
     setInput('');
-    setNotice({ kind: 'info', text: `Not eklendi → ${res.label}` });
+    setNotice({ kind: 'info', text: t('Not eklendi → {0}', res.label) });
   };
 
   /** Ajanı bir sohbette çalıştırır (görünen sohbet olmak zorunda değil); bitince son hali kaydedilir. */
@@ -396,8 +398,8 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
       // Eklenemeden kalan sıradaki mesajlar (durdurma vb.) giriş kutusuna döner.
       const left = (res.queued ?? []).map((m: Message) => m.content).join('\n\n');
       if (left && id === chatIdRef.current) setInput(i => [left, i].filter(Boolean).join('\n\n'));
-      else if (left) patch(id, () => ({ notice: { kind: 'info', text: `Ajana ulaşmayan mesaj:\n${left}` } }));
-      notify('Görev tamamlandı.', id !== chatIdRef.current);
+      else if (left) patch(id, () => ({ notice: { kind: 'info', text: t('Ajana ulaşmayan mesaj:\n{0}', left) } }));
+      notify(t('Görev tamamlandı.'), id !== chatIdRef.current);
     } catch (e) {
       if (views.current.has(id)) patch(id, () => ({ notice: { kind: 'error', text: String(e) } }));
     } finally {
@@ -423,7 +425,7 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
 
   const clearGoal = () => {
     const id = chatIdRef.current;
-    patch(id, () => ({ goal: undefined, notice: { kind: 'info', text: 'Hedef kaldırıldı.' } }));
+    patch(id, () => ({ goal: undefined, notice: { kind: 'info', text: t('Hedef kaldırıldı.') } }));
     if (get(id).messages.length) save(id, get(id).messages);
   };
 
@@ -448,11 +450,11 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     if (!window.confirm(REWIND_ASK[how])) return;
     const root = v.worktree?.path ?? currentPath;
     const restored: string[] = how !== 'conversation' && root ? (await window.sagentAPI.agentRewind(id, root, messageId)).restored : [];
-    const files = restored.length ? `Geri alınan dosyalar: ${restored.join(', ')}` : 'Geri alınacak dosya değişikliği bulunamadı.';
+    const files = restored.length ? t('Geri alınan dosyalar: {0}', restored.join(', ')) : t('Geri alınacak dosya değişikliği bulunamadı.');
     if (how === 'code') { patch(id, () => ({ notice: { kind: 'info', text: files } })); return; }
     const next = messages.slice(0, idx);
     setInput(messages[idx].content);
-    patch(id, () => ({ messages: next, notice: { kind: 'info', text: how === 'both' ? files : 'Konuşma geri alındı; dosyalar değişmedi.' } }));
+    patch(id, () => ({ messages: next, notice: { kind: 'info', text: how === 'both' ? files : t('Konuşma geri alındı; dosyalar değişmedi.') } }));
     save(id, next);
   };
 
@@ -463,8 +465,8 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     if (idx < 0) return;
     const next = crypto.randomUUID(), history = v.messages.slice(0, idx);
     loadChat(next, history, v.worktree);
-    const first = v.messages.find(m => m.role === 'user' && !m.summary)?.content ?? 'Yeni Sohbet';
-    patch(next, () => ({ title: `↳ ${v.title ?? cutTitle(first)}`, notice: { kind: 'info', text: 'Yeni dal: mesajı düzenleyip gönderebilirsin. Asıl sohbet ve dosyalar değişmedi.' } }));
+    const first = v.messages.find(m => m.role === 'user' && !m.summary)?.content ?? t('Yeni Sohbet');
+    patch(next, () => ({ title: `↳ ${v.title ?? cutTitle(first)}`, notice: { kind: 'info', text: t('Yeni dal: mesajı düzenleyip gönderebilirsin. Asıl sohbet ve dosyalar değişmedi.') } }));
     setInput(v.messages[idx].content);
     if (history.length) save(next, history);
   };
@@ -487,12 +489,12 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
   /** Aynı görevi N ayrı worktree'de paralel dener; bitenlerin değişiklik özeti ve son yanıtı karşılaştırılır. */
   const bestOfN = async (n: number, prompt: string) => {
     const origin = chatIdRef.current, project = get(origin).worktree?.project ?? currentPath;
-    if (!(n >= 2 && n <= 8) || !prompt) { setNotice({ kind: 'info', text: "Kullanım: /best-of-n <2-8> <görev> — görev N ayrı worktree'de denenir; sonuçları karşılaştırıp birini projeye alırsın." }); return; }
-    if (!project) { setNotice({ kind: 'error', text: 'Önce soldan bir proje klasörü seç.' }); return; }
+    if (!(n >= 2 && n <= 8) || !prompt) { setNotice({ kind: 'info', text: t('Kullanım: /best-of-n <2-8> <görev> — görev N ayrı worktree\'de denenir; sonuçları karşılaştırıp birini projeye alırsın.') }); return; }
+    if (!project) { setNotice({ kind: 'error', text: t('Önce soldan bir proje klasörü seç.') }); return; }
     const g: BestOf = { id: crypto.randomUUID(), prompt, origin, attempts: [] };
     for (let i = 1; i <= n; i++) {
       const id = crypto.randomUUID(), wt = await window.sagentAPI.worktreeAdd(project, id.slice(0, 8));
-      if (wt.error) { setNotice({ kind: 'error', text: `Worktree açılamadı: ${wt.error}` }); break; }
+      if (wt.error) { setNotice({ kind: 'error', text: t('Worktree açılamadı: {0}', wt.error) }); break; }
       views.current.set(id, { ...blank([], wt), title: `⚖ ${i}/${n} · ${cutTitle(prompt)}` });
       g.attempts.push({ id, worktree: wt, state: 'run' });
     }
@@ -523,9 +525,9 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     const g = bestOf.find(x => x.id === gid), chosen = g?.attempts.find(a => a.id === aid);
     if (!g || !chosen || g.attempts.some(a => a.state === 'run')) return;
     const n = g.attempts.indexOf(chosen) + 1;
-    if (!window.confirm(`${n}. deneme projeye alınsın mı?\n\nDeğişiklikler hazırlanmış (staged) olarak projeye gelir; diğer ${g.attempts.length - 1} denemenin worktree'si ve sohbeti silinir.`)) return;
+    if (!window.confirm(t('{0}. deneme projeye alınsın mı?\n\nDeğişiklikler hazırlanmış (staged) olarak projeye gelir; diğer {1} denemenin worktree\'si ve sohbeti silinir.', n, g.attempts.length - 1))) return;
     const r = await window.sagentAPI.worktreeMerge(chosen.worktree, g.prompt.split('\n')[0].slice(0, 72));
-    if (r.error) { setNotice({ kind: 'error', text: `Birleştirilemedi: ${r.error}` }); return; }
+    if (r.error) { setNotice({ kind: 'error', text: t('Birleştirilemedi: {0}', r.error) }); return; }
     await dropAttempts(g.attempts.filter(a => a !== chosen));
     const msgs: Message[] = views.current.get(aid)?.messages ?? (await window.sagentAPI.getSession(aid))?.messages ?? [];
     await window.sagentAPI.worktreeRemove(chosen.worktree);
@@ -533,12 +535,12 @@ export function useChat({ currentPath, contextFiles, clearContextFiles, mode, on
     saveSession(aid, msgs);
     setBestOf(gs => gs.filter(x => x.id !== gid));
     loadChat(aid, msgs);
-    patch(aid, () => ({ notice: { kind: 'info', text: `${n}. deneme projeye alındı ve hazırlandı (staged); sohbet artık proje klasöründe sürer. Git panelinden gözden geçirip commit edebilirsin.` } }));
+    patch(aid, () => ({ notice: { kind: 'info', text: t('{0}. deneme projeye alındı ve hazırlandı (staged); sohbet artık proje klasöründe sürer. Git panelinden gözden geçirip commit edebilirsin.', n) } }));
   };
 
   const cancelBestOf = async (gid: string) => {
     const g = bestOf.find(x => x.id === gid);
-    if (!g || !window.confirm(`Best-of-N iptal edilsin mi?\n\n${g.attempts.length} denemenin worktree'si ve sohbeti silinir.`)) return;
+    if (!g || !window.confirm(t('Best-of-N iptal edilsin mi?\n\n{0} denemenin worktree\'si ve sohbeti silinir.', g.attempts.length))) return;
     await dropAttempts(g.attempts);
     setBestOf(gs => gs.filter(x => x.id !== gid));
   };

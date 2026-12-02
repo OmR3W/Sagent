@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { Checkpoint, Message } from '../types';
 import type { RewindMode } from '../hooks/useChat';
+import { t } from '../i18n';
 
 interface Props {
   messages: Message[];
@@ -42,13 +43,13 @@ export const Timeline: React.FC<Props> = ({ messages, files, running, onGo, onFo
 
   return (
     <div className="timeline-anchor">
-    <div className="timeline" ref={ref} tabIndex={-1} onKeyDown={onKeyDown} role="dialog" aria-label="Zaman çizelgesi">
+    <div className="timeline" ref={ref} tabIndex={-1} onKeyDown={onKeyDown} role="dialog" aria-label={t('Zaman çizelgesi')}>
       <div className="timeline-head">
-        <span>Zaman çizelgesi</span>
-        <span className="timeline-hint">↑↓ seç · Enter git · Esc kapat</span>
-        <button onClick={onClose} title="Kapat (Esc)" aria-label="Kapat">✕</button>
+        <span>{t('Zaman çizelgesi')}</span>
+        <span className="timeline-hint">{t('↑↓ seç · Enter git · Esc kapat')}</span>
+        <button onClick={onClose} title={t('Kapat (Esc)')} aria-label={t('Kapat')}>✕</button>
       </div>
-      {!prompts.length && <div className="timeline-empty">Bu sohbette henüz mesaj yok.</div>}
+      {!prompts.length && <div className="timeline-empty">{t('Bu sohbette henüz mesaj yok.')}</div>}
       <div className="timeline-list">
         {prompts.map(({ m, index }, i) => {
           const changed = files?.[at(m.id!)]?.files ?? [];
@@ -63,20 +64,20 @@ export const Timeline: React.FC<Props> = ({ messages, files, running, onGo, onFo
               <div className="timeline-row">
                 <span className="timeline-n">{i + 1}</span>
                 <span className="timeline-text">{m.content}</span>
-                {changed.length > 0 && <span className="timeline-files" title={changed.join('\n')}>{changed.length} dosya</span>}
+                {changed.length > 0 && <span className="timeline-files" title={changed.join('\n')}>{changed.length} {t('dosya')}</span>}
               </div>
               {i === sel && (
                 <div className="timeline-actions">
-                  <button onClick={() => onGo(index)}>Buraya git</button>
-                  <button onClick={() => onFork(m.id!)} title="Bu mesajdan öncesiyle yeni sohbet; mesaj düzenlenmek üzere giriş kutusuna gelir. Asıl sohbet ve dosyalar değişmez.">Buradan dallandır</button>
-                  <button disabled={running} onClick={() => onRewind(m.id!, 'both')} title="Sonraki konuşmayı sil ve ajanın bu mesajdan sonraki dosya değişikliklerini geri al">Konuşma + kodu geri al</button>
-                  <button disabled={running} onClick={() => onRewind(m.id!, 'conversation')} title="Sonraki konuşmayı sil; dosyalar kalır">Yalnız konuşma</button>
+                  <button onClick={() => onGo(index)}>{t('Buraya git')}</button>
+                  <button onClick={() => onFork(m.id!)} title={t('Bu mesajdan öncesiyle yeni sohbet; mesaj düzenlenmek üzere giriş kutusuna gelir. Asıl sohbet ve dosyalar değişmez.')}>{t('Buradan dallandır')}</button>
+                  <button disabled={running} onClick={() => onRewind(m.id!, 'both')} title={t('Sonraki konuşmayı sil ve ajanın bu mesajdan sonraki dosya değişikliklerini geri al')}>{t('Konuşma + kodu geri al')}</button>
+                  <button disabled={running} onClick={() => onRewind(m.id!, 'conversation')} title={t('Sonraki konuşmayı sil; dosyalar kalır')}>{t('Yalnız konuşma')}</button>
                   <button
                     disabled={running || !restorable.length}
                     onClick={() => onRewind(m.id!, 'code')}
-                    title={restorable.length ? `Konuşma kalır; geri alınacak dosyalar:\n${restorable.join('\n')}` : 'Bu mesajdan sonra ajanın değiştirdiği dosya yok'}
+                    title={restorable.length ? t('Konuşma kalır; geri alınacak dosyalar:\n{0}', restorable.join('\n')) : t('Bu mesajdan sonra ajanın değiştirdiği dosya yok')}
                   >
-                    Yalnız kod{restorable.length ? ` (${restorable.length})` : ''}
+                    {t('Yalnız kod')}{restorable.length ? ` (${restorable.length})` : ''}
                   </button>
                 </div>
               )}

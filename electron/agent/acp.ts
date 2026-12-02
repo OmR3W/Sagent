@@ -9,9 +9,11 @@ import { Readable, Writable } from 'node:stream';
 import { spawn, type ChildProcess } from 'node:child_process';
 import * as acp from '@agentclientprotocol/sdk';
 import type { AgentEvent, EditDiff, Message, PermissionDecision, PermissionMode, PermissionRequest, ToolCall, ToolMeta } from '../../src/types.ts';
-import { decode, encode, isInside, killTree, spawnShell, toPosix, type ChatState, type Shell } from './tools.ts';
+import { decode, encode, isInside, killTree, sandboxDirs, spawnShell, toPosix, type ChatState, type Shell } from './tools.ts';
+import { sandboxed } from '../sandbox.ts';
 import type { McpServerConfig } from './mcp.ts';
 import { spawnExe, which } from './lsp.ts';
+import { t } from '../i18n.ts';
 
 export const REGISTRY_URL = 'https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json';
 
@@ -49,13 +51,13 @@ export function registryAgents(reg: any, installRoot: string, platform = `${proc
 export function customAgents(text: string | undefined): { agents: AcpAgent[]; error?: string } {
   if (!text?.trim()) return { agents: [] };
   let j: any;
-  try { j = JSON.parse(text); } catch (e) { return { agents: [], error: `Özel ajanlar okunamadı: ${(e as Error).message}` }; }
-  if (!j || typeof j !== 'object' || Array.isArray(j)) return { agents: [], error: 'Özel ajanlar bir nesne olmalı: { "Ad": { "command": "...", "args": [] } }' };
+  try { j = JSON.parse(text); } catch (e) { return { agents: [], error: t('Özel ajanlar okunamadı: {0}', (e as Error).message) }; }
+  if (!j || typeof j !== 'object' || Array.isArray(j)) return { agents: [], error: t('Özel ajanlar bir nesne olmalı: { "Ad": { "command": "...", "args": [] } }') };
   const agents: AcpAgent[] = [];
   for (const [name, v] of Object.entries<any>(j)) {
-    if (typeof v?.command !== 'string' || !v.command.trim()) return { agents, error: `"${name}": command gerekli` };
-    if (v.args !== undefined && !(Array.isArray(v.args) && v.args.every((x: unknown) => typeof x === 'string'))) return { agents, error: `"${name}": args metin listesi olmalı` };
-    if (v.env !== undefined && !(v.env && typeof v.env === 'object' && Object.values(v.env).every(x => typeof x === 'string'))) return { agents, error: `"${name}": env metin değerli bir nesne olmalı` };
+    if (typeof v?.command !== 'string' || !v.command.trim()) return { agents, error: t('"{0}": command gerekli', name) };
+    if (v.args !== undefined && !(Array.isArray(v.args) && v.args.every((x: unknown) => typeof x === 'string'))) return { agents, error: t('"{0}": args metin listesi olmalı', name) };
+    if (v.env !== undefined && !(v.env && typeof v.env === 'object' && Object.values(v.env).every(x => typeof x === 'string'))) return { agents, error: t('"{0}": env metin değerli bir nesne olmalı', name) };
     agents.push({ id: `custom:${name}`, name, cmd: v.command, args: v.args ?? [], env: v.env });
   }
   return { agents };
@@ -74,28 +76,28 @@ export async function ensureInstalled(a: AcpAgent, status: (t: string) => void, 
   const res = await fetch(d.url, { signal });
   if (!res.ok) throw new Error(`${a.name} indirilemedi: HTTP ${res.status} (${d.url})`);
   const buf = Buffer.from(await res.arrayBuffer());
-  if (d.sha256 && createHash('sha256').update(buf).digest('hex') !== d.sha256.toLowerCase()) throw new Error(`${a.name}: indirilen dosyanın sha256 özeti tutmuyor; kurulmadı.`);
+  if (d.sha256 && createHash('sha256').update(buf).digest('hex') !== d.sha256.toLowerCase()) throw new Error(t('{0}: indirilen dosyanın sha256 özeti tutmuyor; kurulmadı.', a.name));
   const tmp = `${d.dir}.part`;
   await fs.rm(tmp, { recursive: true, force: true });
   await fs.mkdir(tmp, { recursive: true });
   const file = path.join(tmp, decodeURIComponent(path.basename(new URL(d.url).pathname)));
   await fs.writeFile(file, buf);
   if (/\.(zip|tar|tgz|tar\.gz|tar\.bz2|tar\.xz)$/i.test(file)) {
-    status(`${a.name} açılıyor…`);
+    status(t('{0} açılıyor…', a.name));
     // ponytail: Windows ve macOS'un tar'ı (bsdtar) zip de açar; GNU tar'lı Linux'ta zip için unzip gerekir.
     await new Promise<void>((ok, fail) => {
       const p = spawn(TAR, ['-xf', file, '-C', tmp], { windowsHide: true });
       let err = '';
       p.stderr.on('data', x => { err += x; });
-      p.on('error', e => fail(new Error(`${a.name} açılamadı: ${e.message}`)));
-      p.on('exit', c => (c === 0 ? ok() : fail(new Error(`${a.name} açılamadı (tar ${c}): ${err.trim()}`))));
+      p.on('error', e => fail(new Error(t('{0} açılamadı: {1}', a.name, e.message))));
+      p.on('exit', c => (c === 0 ? ok() : fail(new Error(t('{0} açılamadı (tar {1}): {2}', a.name, c, err.trim())))));
     });
     await fs.rm(file);
   } else await fs.rename(file, path.join(tmp, path.relative(d.dir, a.cmd))); // arşiv değil: doğrudan çalıştırılabilir dosya
   await fs.rm(d.dir, { recursive: true, force: true });
   await fs.rename(tmp, d.dir);
   if (process.platform !== 'win32') await fs.chmod(a.cmd, 0o755);
-  if (!fsSync.existsSync(a.cmd)) throw new Error(`${a.name}: arşivde ${path.relative(d.dir, a.cmd)} yok.`);
+  if (!fsSync.existsSync(a.cmd)) throw new Error(t('{0}: arşivde {1} yok.', a.name, path.relative(d.dir, a.cmd)));
 }
 
 // ---------- Bağlantılar ----------
@@ -144,35 +146,35 @@ class SagentClient implements acp.Client {
   c!: Conn;
   private session(id: string) {
     const s = this.c.sessions.get(id);
-    if (!s) throw acp.RequestError.invalidParams(undefined, `Bilinmeyen oturum: ${id}`);
+    if (!s) throw acp.RequestError.invalidParams(undefined, t('Bilinmeyen oturum: {0}', id));
     return s;
   }
 
   async requestPermission(p: acp.RequestPermissionRequest): Promise<acp.RequestPermissionResponse> {
-    const s = this.session(p.sessionId), t = s.turn;
-    if (!t || t.signal.aborted) return { outcome: { outcome: 'cancelled' } };
+    const s = this.session(p.sessionId), turn = s.turn;
+    if (!turn || turn.signal.aborted) return { outcome: { outcome: 'cancelled' } };
     const pick = (...kinds: acp.PermissionOptionKind[]) => {
       for (const k of kinds) { const o = p.options.find(x => x.kind === k); if (o) return { outcome: { outcome: 'selected' as const, optionId: o.optionId } }; }
       return { outcome: { outcome: 'cancelled' as const } };
     };
-    const known = t.call(p.toolCall.toolCallId);
+    const known = turn.call(p.toolCall.toolCallId);
     const kind = p.toolCall.kind ?? known?.args.kind;
-    const mode = t.getMode();
+    const mode = turn.getMode();
     if (mode === 'bypass' || ((mode === 'acceptEdits' || mode === 'auto') && kind === 'edit')) return pick('allow_once', 'allow_always');
     const raw: any = p.toolCall.rawInput ?? known?.args.input;
     const always = p.options.find(o => o.kind === 'allow_always');
     const plan = kind === 'switch_mode' ? p.toolCall.content?.map(c => (c.type === 'content' ? blockText(c.content) : '')).join('\n').trim() || raw?.plan : undefined;
-    const aborted = new Promise<PermissionDecision>(res => t.signal.addEventListener('abort', () => res({ allow: false }), { once: true }));
-    const d = await Promise.race([aborted, t.ask({
+    const aborted = new Promise<PermissionDecision>(res => turn.signal.addEventListener('abort', () => res({ allow: false }), { once: true }));
+    const d = await Promise.race([aborted, turn.ask({
       id: crypto.randomUUID(),
       tool: kind ?? 'acp',
-      title: p.toolCall.title ?? known?.args.title ?? 'Ajan izin istiyor',
+      title: p.toolCall.title ?? known?.args.title ?? t('Ajan izin istiyor'),
       command: typeof raw?.command === 'string' ? raw.command : undefined,
       diff: diffOf(p.toolCall.content, s.chat.root),
       plan: typeof plan === 'string' && plan ? plan : undefined,
       alwaysLabel: always?.name,
     })]);
-    if (t.signal.aborted) return { outcome: { outcome: 'cancelled' } };
+    if (turn.signal.aborted) return { outcome: { outcome: 'cancelled' } };
     return d.allow ? (d.always ? pick('allow_always', 'allow_once') : pick('allow_once', 'allow_always')) : pick('reject_once', 'reject_always');
   }
 
@@ -186,7 +188,7 @@ class SagentClient implements acp.Client {
 
   async readTextFile(p: acp.ReadTextFileRequest): Promise<acp.ReadTextFileResponse> {
     this.session(p.sessionId);
-    if (!path.isAbsolute(p.path)) throw acp.RequestError.invalidParams(undefined, `Yol mutlak olmalı: ${p.path}`);
+    if (!path.isAbsolute(p.path)) throw acp.RequestError.invalidParams(undefined, t('Yol mutlak olmalı: {0}', p.path));
     let buf: Buffer;
     try { buf = await fs.readFile(p.path); } catch { throw acp.RequestError.resourceNotFound(p.path); }
     const text = decode(buf).text;
@@ -197,7 +199,7 @@ class SagentClient implements acp.Client {
 
   async writeTextFile(p: acp.WriteTextFileRequest): Promise<acp.WriteTextFileResponse> {
     const s = this.session(p.sessionId);
-    if (!path.isAbsolute(p.path)) throw acp.RequestError.invalidParams(undefined, `Yol mutlak olmalı: ${p.path}`);
+    if (!path.isAbsolute(p.path)) throw acp.RequestError.invalidParams(undefined, t('Yol mutlak olmalı: {0}', p.path));
     const old = await fs.readFile(p.path).catch(() => null);
     const cp = s.chat.checkpoints[s.chat.checkpoints.length - 1];
     if (cp && !cp.files.has(p.path)) cp.files.set(p.path, old);
@@ -212,27 +214,31 @@ class SagentClient implements acp.Client {
   async createTerminal(p: acp.CreateTerminalRequest): Promise<acp.CreateTerminalResponse> {
     const s = this.session(p.sessionId);
     const cwd = p.cwd ?? s.chat.root;
-    if (!path.isAbsolute(cwd)) throw acp.RequestError.invalidParams(undefined, `Yol mutlak olmalı: ${cwd}`);
+    if (!path.isAbsolute(cwd)) throw acp.RequestError.invalidParams(undefined, t('Yol mutlak olmalı: {0}', cwd));
     const env = Object.fromEntries((p.env ?? []).map(e => [e.name, e.value]));
     // Argümansız, boşluklu komut ("npm test") kabuk satırıdır: Sagent'ın kabuğunda; değilse program doğrudan.
+    // Kum havuzu açıksa ajanın kendi araçlarıyla aynı kısıt (yardımcı .cmd/.bat'ı da başlatır).
+    const dirs = sandboxDirs(s.chat), exe = which(p.command) ?? p.command;
+    const opts = { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] as ('ignore' | 'pipe')[], windowsHide: true, detached: process.platform !== 'win32' };
+    const sb = dirs && sandboxed(exe, p.args ?? [], opts.env, dirs);
     const proc = !p.args?.length && /\s/.test(p.command.trim())
-      ? spawnShell(p.command, cwd, s.shell, 'ignore', env)
-      : spawnExe(which(p.command) ?? p.command, p.args ?? [], { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
-    const t = { sessionId: p.sessionId, proc, out: '', truncated: false, limit: p.outputByteLimit ?? 1_000_000 } as Term;
+      ? spawnShell(p.command, cwd, s.shell, 'ignore', env, dirs)
+      : sb ? spawn(sb.file, sb.args, { ...opts, env: sb.env }) : spawnExe(exe, p.args ?? [], opts);
+    const term = { sessionId: p.sessionId, proc, out: '', truncated: false, limit: p.outputByteLimit ?? 1_000_000 } as Term;
     const add = (d: string) => {
-      t.out += d;
-      if (Buffer.byteLength(t.out) <= t.limit) return;
-      t.out = Buffer.from(t.out).subarray(-t.limit).toString().replace(/^�+/, ''); // baştan, karakter sınırında kesilir
-      t.truncated = true;
+      term.out += d;
+      if (Buffer.byteLength(term.out) <= term.limit) return;
+      term.out = Buffer.from(term.out).subarray(-term.limit).toString().replace(/^�+/, ''); // baştan, karakter sınırında kesilir
+      term.truncated = true;
     };
     proc.stdout!.setEncoding('utf8').on('data', add);
     proc.stderr!.setEncoding('utf8').on('data', add);
-    t.exited = new Promise(res => {
-      proc.on('error', e => { add(`${e.message}\n`); res(t.status ??= { exitCode: null, signal: null }); });
-      proc.on('close', (exitCode, signal) => res(t.status ??= { exitCode, signal }));
+    term.exited = new Promise(res => {
+      proc.on('error', e => { add(`${e.message}\n`); res(term.status ??= { exitCode: null, signal: null }); });
+      proc.on('close', (exitCode, signal) => res(term.status ??= { exitCode, signal }));
     });
     const terminalId = crypto.randomUUID();
-    this.c.terminals.set(terminalId, t);
+    this.c.terminals.set(terminalId, term);
     return { terminalId };
   }
 
@@ -285,7 +291,7 @@ const raceDeath = <T>(c: Conn, x: Promise<T>): Promise<T> =>
 
 const describeExit = (c: Conn, why: string) => {
   const tail = c.stderr.trim().split('\n').slice(-6).join('\n');
-  return `${c.agent.name} kapandı (${why})${tail ? `:\n${tail}` : '.'}`;
+  return t('{0} kapandı ({1}){2}', c.agent.name, why, tail ? `:\n${tail}` : '.');
 };
 
 /** Ajan sürecini başlatıp el sıkışır; aynı ajan sohbetler arasında tek süreçte, oturumlarla paylaşılır. */
@@ -296,10 +302,10 @@ export function connect(a: AcpAgent, status: (t: string) => void, signal?: Abort
     await ensureInstalled(a, status, signal);
     const exe = which(a.cmd);
     if (!exe) {
-      const hint = a.cmd === 'npx' ? ' Node.js kur (npx onunla gelir).' : a.cmd === 'uvx' ? ' uv kur: https://docs.astral.sh/uv/' : '';
-      throw new Error(`${a.name}: "${a.cmd}" bulunamadı.${hint}`);
+      const hint = a.cmd === 'npx' ? t(' Node.js kur (npx onunla gelir).') : a.cmd === 'uvx' ? t(' uv kur: https://docs.astral.sh/uv/') : '';
+      throw new Error(t('{0}: "{1}" bulunamadı.{2}', a.name, a.cmd, hint));
     }
-    status(`${a.name} başlatılıyor…${a.cmd === 'npx' || a.cmd === 'uvx' ? ' (ilk seferde paket indirilir)' : ''}`);
+    status(t('{0} başlatılıyor…{1}', a.name, a.cmd === 'npx' || a.cmd === 'uvx' ? ' (ilk seferde paket indirilir)' : ''));
     const proc = spawnExe(exe, a.args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, ...a.env } });
     const client = new SagentClient();
     const conn = new acp.ClientSideConnection(() => client, acp.ndJsonStream(Writable.toWeb(proc.stdin!), Readable.toWeb(proc.stdout!) as ReadableStream<Uint8Array>));
@@ -315,7 +321,7 @@ export function connect(a: AcpAgent, status: (t: string) => void, signal?: Abort
         fail(new Error(c.dead));
       };
       proc.on('error', e => bye(e.message));
-      proc.on('exit', code => bye(`çıkış kodu ${code}`));
+      proc.on('exit', code => bye(t('çıkış kodu {0}', code)));
     });
     c.died.catch(() => {});
     try {
@@ -391,7 +397,7 @@ const textOf = (m: Message) => (m.attached ? `${m.content}\n\n${m.attached}` : m
 
 export async function runAcp(o: AcpRunOptions): Promise<Message[]> {
   const authError = (e: any) => e?.code === AUTH_REQUIRED
-    ? new AcpAuthError(`${o.agent.name} giriş istiyor: Ayarlar → Ajanlar → Giriş yap${e.message && !/auth/i.test(e.message) ? ` (${e.message})` : ''}`)
+    ? new AcpAuthError(t('{0} giriş istiyor: Ayarlar → Ajanlar → Giriş yap{1}', o.agent.name, e.message && !/auth/i.test(e.message) ? ` (${e.message})` : ''))
     : e;
   const status = (text: string) => o.emit({ type: 'status', text });
   const c = await connect(o.agent, status, o.signal);
@@ -400,7 +406,7 @@ export async function runAcp(o: AcpRunOptions): Promise<Message[]> {
 
   let entry = chatSessions.get(o.chatId);
   if (!entry || entry.agentId !== o.agent.id || entry.root !== o.chat.root || entry.conn !== c) {
-    status(`${o.agent.name} oturumu açılıyor…`);
+    status(t('{0} oturumu açılıyor…', o.agent.name));
     let r: acp.NewSessionResponse;
     // ponytail: sunucular oturum açılırken verilir; sohbet ortasında MCP ayarı değişirse yeni sohbette geçerli olur.
     const { servers, skipped } = acpMcpServers(o.mcpServers ?? [], c.init.agentCapabilities?.mcpCapabilities);
@@ -437,11 +443,11 @@ export async function runAcp(o: AcpRunOptions): Promise<Message[]> {
   const finishCall = (id: string, state: 'completed' | 'failed' | 'interrupted') => {
     const x = calls.get(id);
     if (!x || out.some(m => m.role === 'tool' && m.toolCallId === id)) return;
-    const text = (x.content ?? []).map(b => (b.type === 'content' ? blockText(b.content) : b.type === 'diff' ? `${b.path} güncellendi` : c.terminals.get(b.terminalId)?.out ?? '')).filter(Boolean).join('\n')
+    const text = (x.content ?? []).map(b => (b.type === 'content' ? blockText(b.content) : b.type === 'diff' ? t('{0} güncellendi', b.path) : c.terminals.get(b.terminalId)?.out ?? '')).filter(Boolean).join('\n')
       || (x.raw === undefined ? '' : typeof x.raw === 'string' ? x.raw : JSON.stringify(x.raw, null, 2));
     const meta: ToolMeta = {
       isError: state !== 'completed' || undefined,
-      summary: state === 'failed' ? 'Hata' : state === 'interrupted' ? 'Kesildi' : x.call.args.kind === 'edit' || !text ? undefined : `${text.split('\n').length} satır`,
+      summary: state === 'failed' ? 'Hata' : state === 'interrupted' ? 'Kesildi' : x.call.args.kind === 'edit' || !text ? undefined : t('{0} satır', text.split('\n').length),
       diff: diffOf(x.content, o.chat.root),
     };
     const ai = out.findIndex(m => m.toolCalls?.some(t => t.id === id));
@@ -521,7 +527,7 @@ export async function runAcp(o: AcpRunOptions): Promise<Message[]> {
           const m = /^data:([^;]+);base64,(.*)$/s.exec(img);
           if (m) prompt.push({ type: 'image', mimeType: m[1], data: m[2] });
         }
-      } else if (msg.images?.length) o.emit({ type: 'info', message: `${o.agent.name} görsel kabul etmiyor; görseller gönderilmedi.` });
+      } else if (msg.images?.length) o.emit({ type: 'info', message: t('{0} görsel kabul etmiyor; görseller gönderilmedi.', o.agent.name) });
       prior = '';
       o.emit({ type: 'turn_start' });
       // Claude Code gibi ajanlar oturumu girişsiz açar, girişi ilk prompt'ta ister: oturum atılır, girişten sonra geçmişle yeniden açılır.
@@ -531,9 +537,9 @@ export async function runAcp(o: AcpRunOptions): Promise<Message[]> {
       });
       cur = null;
       if (r.stopReason === 'cancelled' || o.signal.aborted) break;
-      if (r.stopReason === 'max_tokens') o.emit({ type: 'info', message: `${o.agent.name}: yanıt token sınırına ulaştı.` });
-      if (r.stopReason === 'max_turn_requests') o.emit({ type: 'info', message: `${o.agent.name}: tur sınırına ulaştı.` });
-      if (r.stopReason === 'refusal') o.emit({ type: 'info', message: `${o.agent.name} bu isteği reddetti.` });
+      if (r.stopReason === 'max_tokens') o.emit({ type: 'info', message: t('{0}: yanıt token sınırına ulaştı.', o.agent.name) });
+      if (r.stopReason === 'max_turn_requests') o.emit({ type: 'info', message: t('{0}: tur sınırına ulaştı.', o.agent.name) });
+      if (r.stopReason === 'refusal') o.emit({ type: 'info', message: t('{0} bu isteği reddetti.', o.agent.name) });
       const next = o.drain();
       if (!next.length) break;
       out.push(...next);

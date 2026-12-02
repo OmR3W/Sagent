@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { baseName, dirName, rankFiles } from '../paths';
 import { listWorkspaceFiles } from '../hooks/useProject';
 import { fold } from '../text';
+import { t } from '../i18n';
 
 export interface PaletteCommand { label: string; keys?: string; run: () => void }
 
@@ -61,8 +62,8 @@ export const QuickOpen: React.FC<Props> = ({ roots, initial, commands, onOpen, o
           value={query}
           onChange={e => { setQuery(e.target.value); setSel(0); }}
           onKeyDown={onKey}
-          placeholder={root ? 'Dosya adı yaz… (> ile komutlar)' : '> Komut yaz…'}
-          aria-label={cmdMode ? 'Komut ara' : 'Dosya ara'}
+          placeholder={root ? t('Dosya adı yaz… (> ile komutlar)') : t('> Komut yaz…')}
+          aria-label={cmdMode ? t('Komut ara') : t('Dosya ara')}
           spellCheck={false}
         />
         <div className="quick-open-list" role="listbox">
@@ -71,7 +72,7 @@ export const QuickOpen: React.FC<Props> = ({ roots, initial, commands, onOpen, o
             : fileHits.map((f, i) => row(f, i, baseName(f), dirName(f)))}
           {!count && (
             <div className="quick-open-empty">
-              {cmdMode ? 'Eşleşen komut yok' : !root ? 'Dosya aramak için bir klasör aç; komutlar için > yaz' : files.size ? 'Eşleşen dosya yok' : 'Yükleniyor…'}
+              {cmdMode ? t('Eşleşen komut yok') : !root ? t('Dosya aramak için bir klasör aç; komutlar için > yaz') : files.size ? t('Eşleşen dosya yok') : t('Yükleniyor…')}
             </div>
           )}
         </div>

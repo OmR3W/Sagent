@@ -2,6 +2,7 @@ import React from 'react';
 import type { monaco } from '../monaco';
 import type { Problems } from '../hooks/useProblems';
 import { baseName, dirName, relPath } from '../paths';
+import { t } from '../i18n';
 
 const ICON = ['', '⊗', '⚠', 'ⓘ'];
 
@@ -21,10 +22,10 @@ export const ProblemsPanel: React.FC<Props> = ({ root, problems, switcher, onOpe
       <div className="terminal-tabs">
         {switcher}
         <span className="terminal-spacer" />
-        <button className="terminal-action" onClick={onHide} title="Paneli gizle (Ctrl+Shift+M)" aria-label="Paneli gizle">✕</button>
+        <button className="terminal-action" onClick={onHide} title={t('Paneli gizle (Ctrl+Shift+M)')} aria-label={t('Paneli gizle')}>✕</button>
       </div>
       <div className="problems">
-        {!files.length && <div className="problems-empty">Sorun yok. Dil sunucusu açık dosyaları denetler.</div>}
+        {!files.length && <div className="problems-empty">{t('Sorun yok. Dil sunucusu açık dosyaları denetler.')}</div>}
         {files.map(f => (
           <div key={f.path}>
             <div className="problems-file" title={f.path}>

@@ -9,7 +9,9 @@ import { addWorktree, git, mergeWorktree, removeWorktree, worktreeStat } from '.
 import { debugCommand, debugConfigs, debugEvaluate, debugSetBreakpoints, debugStart, debugStop, debugVariables, setDebugListener, type DebugCommand } from './debug.ts'
 import type { DebugConfig, Worktree } from '../src/types.ts'
 import { searchRegex, type SearchQuery } from '../src/text.ts'
+import { allowPreview } from './browser.ts'
 import { discoverTests, runTests, stopTests, type RunRequest } from './tests.ts'
+import { failedLogPrompt, installReviewWorkflow, issueToPrompt, listIssues, prStatus, type Check } from './github.ts'
 
 const terms = new Map<number, IPty>()
 let nextTerm = 1
@@ -78,18 +80,19 @@ async function search(roots: string | string[], q: SearchQuery) {
   return { results }
 }
 
-/** roots: ilki ana klasör (git olayları ondan), gerisi çalışma alanına eklenen klasörler. */
+/** roots: ilki ana klasör, gerisi çalışma alanına eklenen klasörler (git olayları hepsinden). */
 function watch(roots: string | string[] | null, wc: WebContents) {
   for (const w of watchers) w.close()
   watchers = []
   fileCache.clear()
+  allowPreview([roots ?? []].flat())
   const pending = new Set<string>()
   let timer: NodeJS.Timeout | undefined, gitTimer: NodeJS.Timeout | undefined
-  for (const [i, root] of [roots ?? []].flat().entries()) {
+  for (const root of [roots ?? []].flat()) {
     try {
       // ponytail: Linux'ta recursive izleme her klasöre inotify ekler; çok büyük depolarda chokidar'a geç
       const w = fs.watch(root, { recursive: true }, (_ev, file) => {
-        if (!i && file && GIT_STATE.test(file)) gitTimer ??= setTimeout(() => { gitTimer = undefined; if (!wc.isDestroyed()) wc.send('git-changed') }, 300)
+        if (file && GIT_STATE.test(file)) gitTimer ??= setTimeout(() => { gitTimer = undefined; if (!wc.isDestroyed()) wc.send('git-changed') }, 300)
         if (!file || NOISE.test(file)) return
         fileCache.delete(root)
         pending.add(path.join(root, file))
@@ -136,6 +139,11 @@ export function registerIde(getShell: () => Shell) {
   ipcMain.handle('tests-run', (_e, req: RunRequest) => runTests(req))
   ipcMain.on('tests-stop', () => stopTests())
   ipcMain.handle('git', (_e, root: string, args: string[], input?: string) => git(root, args, input))
+  ipcMain.handle('gh-pr', (_e, root: string) => prStatus(root))
+  ipcMain.handle('gh-failed-log', (_e, root: string, check: Check) => failedLogPrompt(root, check))
+  ipcMain.handle('gh-issues', (_e, root: string) => listIssues(root))
+  ipcMain.handle('gh-issue-prompt', (_e, root: string, n: number) => issueToPrompt(root, n))
+  ipcMain.handle('gh-install-review', (_e, top: string) => installReviewWorkflow(top))
   ipcMain.handle('worktree-add', (_e, project: string, name: string) => addWorktree(project, name))
   ipcMain.handle('worktree-merge', (_e, wt: Worktree, message: string) => mergeWorktree(wt, message))
   ipcMain.handle('worktree-remove', (_e, wt: Worktree) => removeWorktree(wt))

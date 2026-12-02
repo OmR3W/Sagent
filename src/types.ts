@@ -40,6 +40,15 @@ export interface SagentSettings {
   shell?: 'auto' | 'bash' | 'powershell';
   /** Ajan komutları kum havuzunda (Windows): yalnız çalışma alanı klasörlerine yazabilir; kabuk PowerShell olur. */
   sandbox?: boolean;
+  /** web_search arka ucu: DuckDuckGo (anahtarsız, hız sınırlı), SearXNG (kendi sunucun) ya da Brave Search API. */
+  searchProvider?: 'duckduckgo' | 'searxng' | 'brave';
+  /** SearXNG adresi (ör. http://127.0.0.1:8888); JSON biçimi ayarlarında açık olmalı. */
+  searchUrl?: string;
+  searchKey?: string;
+  /** codebase_search için embedding modeli (ör. nomic-embed-text); boş = kapalı. */
+  embedModel?: string;
+  /** Embedding sunucusu (OpenAI-uyumlu /v1/embeddings); boş = yerel sağlayıcının adresi ya da Ollama. */
+  embedUrl?: string;
   /** Onaylanan proje MCP sunucuları: "ad:yapılandırma-hash". */
   mcpApproved?: string[];
   /** Onaylanan proje hook yapılandırmaları (içerik hash'i). */
@@ -161,6 +170,11 @@ export const DEFAULT_SETTINGS: SagentSettings = {
   permissionMode: 'default',
   shell: 'auto',
   sandbox: false,
+  searchProvider: 'duckduckgo',
+  searchUrl: '',
+  searchKey: '',
+  embedModel: '',
+  embedUrl: '',
   mcpApproved: [],
   hooksApproved: [],
   autocomplete: true,

@@ -1,0 +1,544 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sagent tur prototipi</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geologica:wght@400..900&display=swap">
+<style>
+:root {
+  --bg: #f3f3f4; --panel: #ffffff; --ink: #17181b; --soft: #55585f; --faint: #8f929a; --line: #e1e2e5; --hi: #f0f0f2;
+  --add: #1f7a45; --add-bg: #e6f3ea; --del: #b3261e; --del-bg: #fbe9e7;
+  --ui: "Geologica", "Segoe UI", sans-serif; --code: "Cascadia Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --bg: #111214; --panel: #1a1b1f; --ink: #ececee; --soft: #a6a9b0; --faint: #70737b; --line: #2a2c31; --hi: #222428; --add: #5cc98a; --add-bg: #1b2e23; --del: #f0857c; --del-bg: #33201f; }
+}
+:root[data-theme="dark"] { --bg: #111214; --panel: #1a1b1f; --ink: #ececee; --soft: #a6a9b0; --faint: #70737b; --line: #2a2c31; --hi: #222428; --add: #5cc98a; --add-bg: #1b2e23; --del: #f0857c; --del-bg: #33201f; }
+* { box-sizing: border-box; }
+body { margin: 0; height: 100vh; overflow: hidden; display: grid; grid-template-rows: auto 1fr auto; grid-template-columns: minmax(0, 1fr); background: var(--bg); color: var(--ink); font: 14px/1.5 var(--ui); }
+button { font: inherit; color: inherit; }
+kbd { font: 500 11px var(--code); padding: 0 5px; border-radius: 4px; border: 1px solid currentColor; opacity: .55; }
+
+/* üst: halkalar */
+.top { position: relative; z-index: 30; display: flex; align-items: center; gap: 24px; padding: 10px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.rings { display: flex; gap: 4px; flex: 1; overflow-x: auto; scrollbar-width: none; padding: 4px 2px; }
+.agent { display: grid; justify-items: center; align-content: start; width: 84px; flex: none; }
+.ring { all: unset; cursor: pointer; position: relative; width: 52px; height: 52px; display: grid; place-items: center; border-radius: 50%; transition: transform .2s; }
+.ring:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+.ring svg { position: absolute; inset: 0; overflow: visible; }
+.ring circle { fill: none; stroke-linecap: round; }
+.ring .trk { stroke: var(--line); stroke-width: 1.5; transition: fill .3s, stroke .3s; }
+.ring .arc { stroke: var(--ink); stroke-width: 3; stroke-dasharray: 34 200; opacity: 0; transform-box: fill-box; transform-origin: center; }
+.s-wait .trk { fill: var(--ink); stroke: var(--ink); }
+.s-run .arc { opacity: 1; animation: spin 1.3s linear infinite; }
+.mono { position: relative; font-weight: 800; font-size: 18px; }
+.s-wait .mono { color: var(--panel); }
+.s-seen .mono { color: var(--faint); }
+.lbl { margin-top: 6px; font-size: 12.5px; line-height: 1.25; text-align: center; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.s-seen + .lbl { color: var(--faint); }
+.agent.cur .ring { transform: scale(1.1); }
+.agent.cur .lbl { font-weight: 700; }
+.pop .ring { animation: pop .55s cubic-bezier(.2,.8,.2,1); }
+@keyframes pop { 40% { transform: scale(1.18); } }
+@keyframes spin { to { transform: rotate(360deg); } }
+.cta { display: flex; align-items: center; gap: 12px; white-space: nowrap; }
+#count { color: var(--soft); }
+.btn { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 10px; border: 1px solid var(--ink); background: var(--ink); color: var(--panel); font-weight: 600; cursor: pointer; }
+.btn:disabled { opacity: .3; cursor: default; }
+.btn.ghost { background: transparent; color: var(--ink); border-color: var(--line); font-weight: 500; }
+
+/* orta: editör */
+main { display: grid; grid-template-columns: 210px minmax(0, 1fr); min-height: 0; }
+.tree { border-right: 1px solid var(--line); padding: 12px 0; font-size: 13px; color: var(--soft); }
+.tree div { padding: 3px 16px; white-space: nowrap; }
+.tree .d { color: var(--ink); font-weight: 600; }
+.tree .in { padding-left: 28px; }
+.tree .on { background: var(--hi); color: var(--ink); }
+.code { display: flex; flex-direction: column; min-width: 0; background: var(--panel); }
+.tabs { display: flex; border-bottom: 1px solid var(--line); font-size: 13px; }
+.tab { padding: 9px 16px; color: var(--soft); border-right: 1px solid var(--line); }
+.tab.on { color: var(--ink); font-weight: 500; }
+pre.src { margin: 0; padding: 14px 0; flex: 1; overflow: auto; font: 13px/1.7 var(--code); counter-reset: ln; }
+pre.src .l { display: block; padding-right: 20px; }
+pre.src .l::before { counter-increment: ln; content: counter(ln); display: inline-block; width: 46px; padding-right: 18px; text-align: right; color: var(--faint); }
+.kw { font-weight: 700; } .str { color: var(--soft); } .cm { color: var(--faint); font-style: italic; } .num { color: var(--soft); }
+
+/* alt: tek giriş kutusu */
+.composer { width: min(760px, calc(100vw - 32px)); margin: 12px auto 16px; display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+.composer:focus-within { border-color: var(--ink); }
+.composer input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; font-size: 15px; }
+.composer span { color: var(--faint); font-size: 12.5px; white-space: nowrap; }
+
+/* tur */
+.tur { position: fixed; inset: var(--top, 89px) 0 0 0; z-index: 20; display: grid; place-items: start center; padding: 5vh 16px 24px; background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: blur(10px); animation: fade .18s ease-out; }
+.tur[hidden] { display: none; }
+@keyframes fade { from { opacity: 0; } }
+.stack { width: min(780px, 100%); display: grid; gap: 12px; }
+.segs { display: flex; gap: 4px; }
+.segs[hidden] { display: none; }
+.segs i { flex: 1; height: 3px; border-radius: 2px; background: var(--line); transition: background .3s; }
+.segs i.done { background: var(--soft); }
+.segs i.cur { background: var(--ink); }
+.card { display: flex; flex-direction: column; max-height: calc(100vh - var(--top, 89px) - 5vh - 80px); overflow: hidden; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 24px 60px rgba(0,0,0,.07); }
+.in-r { animation: inr .28s cubic-bezier(.2,.7,.2,1); }
+.in-l { animation: inl .28s cubic-bezier(.2,.7,.2,1); }
+@keyframes inr { from { opacity: 0; transform: translateX(32px); } }
+@keyframes inl { from { opacity: 0; transform: translateX(-32px); } }
+
+/* kartın üst kısmı: ne, kimden, ne oldu */
+.body { overflow: auto; display: grid; grid-template-columns: 40px minmax(0, 1fr); column-gap: 16px; align-content: start; padding: 28px 30px 26px; }
+.av { grid-row: 1 / span 2; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; border: 2px solid var(--line); font-weight: 800; font-size: 16px; color: var(--faint); }
+.av.s-wait { background: var(--ink); border-color: var(--ink); color: var(--panel); }
+.av.s-run { border-color: var(--ink); color: var(--ink); }
+.title { grid-column: 2; margin: 0; font-size: 28px; font-weight: 800; line-height: 1.15; letter-spacing: -.012em; }
+.asked { grid-column: 2; margin: 4px 0 0; font-size: 15px; color: var(--soft); }
+.asked span { margin-left: 4px; color: var(--faint); white-space: nowrap; }
+.report { grid-column: 2; display: grid; gap: 14px; justify-items: start; margin-top: 22px; }
+.solo { grid-column: 1 / -1; margin-top: 0; }
+.report > p { margin: 0; max-width: 62ch; font-size: 15.5px; line-height: 1.6; }
+.box { width: 100%; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; }
+.dh { display: flex; gap: 10px; padding: 7px 12px; font-size: 13px; color: var(--soft); border-bottom: 1px solid var(--line); }
+.dh:last-child { border-bottom: 0; }
+.dh b { color: var(--ink); font-weight: 600; }
+.dh .ok { margin-left: auto; }
+.a { color: var(--add); } .r { color: var(--del); }
+pre.diff { margin: 0; padding: 8px 0; overflow: auto; font: 12.5px/1.6 var(--code); }
+pre.diff span { display: block; padding: 0 12px; white-space: pre; }
+pre.diff .p { background: var(--add-bg); } pre.diff .m { background: var(--del-bg); } pre.diff .h { color: var(--faint); }
+.plan { margin: 0; padding-left: 20px; font-size: 15px; }
+.plan li { margin: 3px 0; }
+.link { all: unset; cursor: pointer; font-size: 13px; color: var(--soft); text-decoration: underline; text-underline-offset: 3px; }
+.link:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.steps { list-style: none; margin: 0; padding: 0; font-size: 15px; }
+.steps li { display: flex; gap: 10px; color: var(--faint); }
+.steps li::before { content: ""; width: 7px; height: 7px; margin-top: 9px; border-radius: 50%; border: 1.5px solid currentColor; flex: none; }
+.steps li.ok { color: var(--soft); } .steps li.ok::before { background: currentColor; }
+.steps li.now { color: var(--ink); font-weight: 600; } .steps li.now::before { background: currentColor; animation: blink 1s ease-in-out infinite; }
+@keyframes blink { 50% { opacity: .25; } }
+.bar { width: 100%; height: 4px; border-radius: 2px; overflow: hidden; background: var(--line); }
+.bar i { display: block; height: 100%; background: var(--ink); }
+.now-line { margin-top: -6px; font: 12.5px var(--code); color: var(--soft); }
+
+/* kartın alt kısmı: senden ne istiyor (her kartta aynı yerde) */
+.decide { position: relative; flex: none; padding: 20px 30px 22px 86px; background: var(--hi); border-top: 1px solid var(--line); }
+.decide.flat { padding-left: 30px; }
+.q { margin: 0 0 14px; font-size: 20px; font-weight: 700; line-height: 1.3; }
+.q:last-child { margin-bottom: 0; }
+.was { margin: 0 0 2px; font-size: 14px; color: var(--faint); }
+.acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.acts button { display: inline-flex; align-items: center; gap: 12px; padding: 9px 12px 9px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); font-weight: 600; cursor: pointer; }
+.acts button:hover { border-color: var(--soft); }
+.acts button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.acts button.main { background: var(--ink); color: var(--panel); border-color: var(--ink); }
+.acts.col { flex-direction: column; align-items: stretch; max-width: 520px; }
+.acts.col button { text-align: left; font-weight: 500; }
+.acts.col kbd { margin-left: auto; }
+.reply { display: grid; gap: 6px; margin-top: 12px; }
+.reply textarea { min-height: 64px; padding: 10px 12px; resize: none; font: inherit; font-size: 15px; color: var(--ink); background: var(--panel); border: 1px solid var(--ink); border-radius: 10px; outline: 0; }
+.reply small { color: var(--faint); }
+.stamp { position: absolute; inset: 0; display: flex; align-items: center; padding-left: 86px; background: var(--hi); font-size: 20px; font-weight: 700; animation: stamp .3s cubic-bezier(.2,.7,.2,1); }
+@keyframes stamp { from { opacity: 0; } }
+.hint { display: flex; justify-content: center; gap: 20px; color: var(--faint); font-size: 12.5px; }
+.hint kbd { margin-right: 4px; }
+
+/* kayıt çekmecesi */
+.log { position: fixed; top: 0; right: 0; bottom: 0; z-index: 40; width: min(400px, 92vw); padding: 20px; overflow: auto; background: var(--panel); border-left: 1px solid var(--line); transform: translateX(100%); transition: transform .25s ease; }
+.log.open { transform: none; box-shadow: -24px 0 60px rgba(0,0,0,.08); }
+.log h3 { display: flex; justify-content: space-between; margin: 0 0 16px; font-size: 15px; }
+.msg { margin: 0 0 12px; font-size: 13.5px; }
+.msg.you { padding: 8px 12px; border-radius: 10px; background: var(--hi); }
+.msg.tool { padding-left: 10px; border-left: 2px solid var(--line); color: var(--soft); font-size: 13px; }
+
+@media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important; } }
+@media (max-width: 760px) {
+  main { grid-template-columns: minmax(0, 1fr); } .tree { display: none; }
+  .top { flex-wrap: wrap; gap: 10px; } .rings { flex-basis: 100%; } .cta { width: 100%; } #count { flex: 1; white-space: normal; } #start kbd { display: none; }
+  .body { grid-template-columns: minmax(0, 1fr); padding: 20px; } .av { display: none; }
+  .title, .asked, .report { grid-column: 1; } .title { font-size: 24px; }
+  .decide { padding: 18px 20px; } .stamp { padding-left: 20px; }
+}
+</style>
+</head>
+<body>
+<header class="top" id="top">
+  <div class="rings" id="rings" aria-label="Ajanlar"></div>
+  <div class="cta">
+    <span id="count"></span>
+    <button class="btn" id="start">Tura başla <kbd>T</kbd></button>
+    <button class="btn ghost" id="theme">Koyu</button>
+  </div>
+</header>
+
+<main>
+  <nav class="tree" aria-label="Dosyalar">
+    <div class="d">electron</div>
+    <div class="in">agent</div>
+    <div class="in on">cron.ts</div>
+    <div class="in">main.ts</div>
+    <div class="in">tools.ts</div>
+    <div class="d">src</div>
+    <div class="in">App.tsx</div>
+    <div>package.json</div>
+    <div>README.md</div>
+  </nav>
+  <section class="code">
+    <div class="tabs"><span class="tab on">cron.ts</span><span class="tab">tools.ts</span></div>
+    <pre class="src" id="src"></pre>
+  </section>
+</main>
+
+<form class="composer" id="composer">
+  <input id="ask" placeholder="Ne yapılsın? Yaz, Enter’a bas, bir ajan üstlensin" autocomplete="off">
+  <span><kbd>/</kbd> buraya gel</span>
+</form>
+
+<div class="tur" id="tur" hidden>
+  <div class="stack">
+    <div class="segs" id="segs"></div>
+    <article class="card" id="card" aria-live="polite"></article>
+    <div class="hint" id="hint"></div>
+  </div>
+</div>
+<aside class="log" id="log" aria-label="Sohbet kaydı"></aside>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const MIN = 60000;
+const ago = t => { const m = Math.round((Date.now() - t) / MIN); return m < 1 ? 'az önce' : m < 60 ? `${m} dk önce` : `${Math.round(m / 60)} sa önce`; };
+const cap = s => s.charAt(0).toLocaleUpperCase('tr') + s.slice(1);
+
+/* ---------- editördeki kod ---------- */
+const SRC = `import { parseCron } from './cron-parse';
+
+// Zamanlanmış istemler: her dakika bakılır, zamanı gelen çalışır.
+export interface Job { id: string; expr: string; prompt: string; lastRun: number }
+
+export function nextRun(job: Job, from = new Date()): Date {
+  const cron = parseCron(job.expr);
+  const next = cron.next(from);
+  if (next <= from) return cron.next(next);
+  return next;
+}
+
+export function due(jobs: Job[], now = Date.now()): Job[] {
+  return jobs.filter(j => nextRun(j, new Date(j.lastRun)).getTime() <= now);
+}
+
+export function markRun(job: Job, at = Date.now()) {
+  job.lastRun = at;
+}`;
+const TOK = /(\/\/.*$)|('[^']*')|\b(import|from|export|interface|function|const|return|if|new)\b|\b(\d+)\b/g;
+$('#src').innerHTML = SRC.split('\n').map(line => {
+  let out = '', last = 0;
+  for (const m of line.matchAll(TOK)) {
+    out += esc(line.slice(last, m.index));
+    const cls = m[1] ? 'cm' : m[2] ? 'str' : m[3] ? 'kw' : 'num';
+    out += `<span class="${cls}">${esc(m[0])}</span>`;
+    last = m.index + m[0].length;
+  }
+  return `<span class="l">${out + esc(line.slice(last)) || ' '}</span>`;
+}).join('');
+
+/* ---------- ajanlar ---------- */
+const LABEL = { permission: 'izin istiyor', question: 'soru soruyor', plan: 'plan hazır', review: 'onay bekliyor', info: 'bilgi veriyor' };
+const ORDER = { permission: 0, question: 1, plan: 2, review: 3, info: 4 };
+// Y her yerde evet, N hayır, R cevap yaz
+const ACTS = {
+  permission: [['y', 'İzin ver', 'allow'], ['a', 'Hep izin ver', 'allow'], ['n', 'Reddet', 'deny']],
+  plan: [['y', 'Başla', 'start'], ['n', 'Geri gönder', 'back'], ['r', 'Cevap yaz', 'reply']],
+  review: [['y', 'Kabul et', 'accept'], ['n', 'Geri gönder', 'back'], ['r', 'Cevap yaz', 'reply']],
+  info: [['y', 'Uygula', 'spawn'], ['n', 'Gerek yok', 'seen']],
+};
+const SAY = { allow: 'İzin verildi', deny: 'Reddedildi', answer: 'Cevaplandı', start: 'Başlatıldı', accept: 'Kabul edildi', seen: 'Uygulanmadı', spawn: 'Uygulanıyor', stop: 'Durduruldu' };
+const CARD_KEYS = ['did', 'stats', 'diff', 'ask', 'plan', 'cmd', 'options'];
+const now0 = Date.now();
+let seq = 0;
+const A = [];
+const add = a => (A.push({ id: 'a' + ++seq, tools: [], ...a }), A[A.length - 1]);
+
+add({ name: 'Testler', mono: 'T', state: 'wait', kind: 'permission', t0: now0 - 12 * MIN,
+  asked: 'Cron düzeltmesi için test yaz',
+  did: ['cron.ts için 9 test yazdım.', 'Çalıştırmak için bir test paketi kurmam gerekiyor.'],
+  cmd: 'npm install -D vitest', ask: 'Bu komutu çalıştırayım mı?',
+  tools: ['cron.ts okundu', 'cron.test.ts oluşturuldu', 'package.json okundu'] });
+add({ name: 'Ayar dosyası', mono: 'A', state: 'wait', kind: 'question', t0: now0 - 25 * MIN,
+  asked: 'Ayarları tek bir dosyada topla',
+  did: ['Ayarlar üç ayrı yerde okunuyordu; hepsini tek bir modülde topladım.', 'Dosyanın nerede duracağına sen karar ver.'],
+  ask: 'Ayar dosyası nerede dursun?',
+  options: ['Proje klasöründe: .sagent/ayarlar.json', 'Kullanıcı klasöründe: ~/.sagent/ayarlar.json', 'İkisinde de, proje ayarı öncelikli olsun'],
+  tools: ['main.ts okundu', 'settings.ts okundu', 'config.ts oluşturuldu'] });
+add({ name: 'Cron düzeltmesi', mono: 'C', state: 'wait', kind: 'review', t0: now0 - 40 * MIN,
+  asked: 'Gece yarısını geçen zamanlanmış işler neden iki kez çalışıyor?',
+  did: ['Sorun saat dilimindeydi: gece yarısı aynı dakika iki kez yakalanıyordu.', 'Son çalışma zamanını saklayıp karşılaştırarak düzelttim. Testlerin hepsi geçiyor.'],
+  stats: ['cron.ts', 12, 3, '14/14 test geçti'],
+  diff: ['@@ nextRun @@', '   const next = cron.next(from);', '-  if (next <= from) return cron.next(next);', '+  if (next.getTime() <= job.lastRun) return cron.next(next);', '   return next;'],
+  ask: 'Değişiklikleri ana dala alayım mı?',
+  tools: ['cron.ts okundu', 'cron.ts düzenlendi +12 −3', 'node electron/cron.check.ts: 14/14 geçti'] });
+add({ name: 'Gece taraması', mono: 'G', state: 'wait', kind: 'info', t0: now0 - 7 * 60 * MIN,
+  asked: '/loop her gece 03:00’te bağımlılıkları tara',
+  did: ['İki güncelleme buldum: electron 43.1.0 ve vite 8.0.4.', 'İkisi de küçük sürüm, kırıcı değişiklik yok.'],
+  ask: 'Güncellemeleri uygulayayım mı?',
+  tools: ['npm outdated çalıştırıldı', 'Sürüm notları okundu'] });
+const ref = add({ name: 'tools.ts bölme', mono: 'B', state: 'run', t0: now0 - 6 * MIN,
+  asked: 'tools.ts çok büyüdü, parçalara ayır', tools: ['tools.ts okundu (1.240 satır)'] });
+add({ name: 'README', mono: 'R', state: 'seen', t0: now0 - 3 * 60 * MIN,
+  asked: 'README’yi güncel özelliklere göre yaz', did: ['README’yi baştan yazdım; kurulum ve ayarlar bölümlerini ekledim.'],
+  stats: ['README.md', 88, 21], tools: ['README.md düzenlendi +88 −21'] });
+
+function runFor(a, ms, next, steps, acts) {
+  const t = Date.now();
+  Object.assign(a, { state: 'run', r0: t, r1: t + ms, next,
+    steps: steps || ['Dosyaları okuyor', 'Değişikliği yapıyor', 'Testleri çalıştırıyor'],
+    acts: acts || steps || ['Dosyalar okunuyor', 'Düzenleme yapılıyor', 'Testler çalışıyor'] });
+}
+runFor(ref, 26000, { kind: 'review',
+  did: ['tools.ts’yi dört dosyaya böldüm: fs, shell, web ve edit.', 'Davranış değişmedi, testlerin hepsi geçiyor.'],
+  stats: ['tools.ts → 4 dosya', 1262, 1240, '41/41 test geçti'],
+  diff: ['@@ electron/tools/index.ts @@', '+export * from \'./fs\';', '+export * from \'./shell\';', '+export * from \'./web\';', '+export * from \'./edit\';'],
+  ask: 'Değişiklikleri ana dala alayım mı?' },
+  ['tools.ts okunuyor', 'Araçlar gruplanıyor', 'Dosyalar ayrılıyor', 'İçe aktarmalar düzeltiliyor', 'Testler çalıştırılıyor'],
+  ['tools.ts okundu (1.240 satır)', 'grep "export function": 31 sonuç', 'electron/tools/fs.ts yazılıyor', 'tsc --noEmit çalışıyor', 'node --test: 38/41…']);
+ref.r0 -= 6000; ref.r1 -= 6000; // biraz önce başlamış gibi
+
+/* ---------- halkalar ---------- */
+const RING = '<svg viewBox="0 0 52 52" aria-hidden="true"><circle class="trk" cx="26" cy="26" r="25"/><circle class="arc" cx="26" cy="26" r="25"/></svg>';
+const status = a => a.state === 'wait' ? LABEL[a.kind] : a.state === 'run' ? 'çalışıyor' : 'bitti';
+function sorted() {
+  const rank = a => a.state === 'wait' ? ORDER[a.kind] : a.state === 'run' ? 10 : 20;
+  return [...A].sort((x, y) => rank(x) - rank(y) || y.t0 - x.t0);
+}
+let order = [];
+function renderRings() {
+  const curA = open && idx < queue.length ? queue[idx].a : null;
+  // tur açıkken halkalar yer değiştirmez; kapanınca yeniden sıralanır
+  order = open ? [...order, ...A.filter(a => !order.includes(a))] : sorted();
+  $('#rings').innerHTML = order.map(a => {
+    const cls = ['agent', a.fresh && 'pop', a === curA && 'cur'].filter(Boolean).join(' ');
+    a.fresh = false;
+    return `<div class="${cls}"><button class="ring s-${a.state}" data-id="${a.id}" title="${esc(a.name)}: ${status(a)}" aria-label="${esc(a.name)}, ${status(a)}">${RING}<span class="mono">${esc(a.mono)}</span></button><span class="lbl">${esc(a.name)}</span></div>`;
+  }).join('');
+  const n = A.filter(a => a.state === 'wait').length;
+  $('#count').textContent = n ? `${n} iş seni bekliyor` : 'Seni bekleyen iş yok';
+  $('#start').disabled = !n;
+}
+$('#rings').onclick = e => {
+  const b = e.target.closest('[data-id]'); if (!b) return;
+  const a = A.find(x => x.id === b.dataset.id);
+  if (a.state !== 'wait') return openSingle(a);
+  if (!open || mode !== 'tur') return openTur(a);
+  let i = queue.findIndex(q => q.a === a && !q.done);
+  if (i < 0) { queue.push({ a, done: false }); i = queue.length - 1; }
+  const d = i > idx ? 1 : -1; idx = i; renderCard(d); renderRings();
+};
+
+/* ---------- tur ---------- */
+let open = false, mode = 'tur', queue = [], idx = 0, decidedN = 0, busy = false, logOpen = false, shown = '';
+const waiting = () => A.filter(a => a.state === 'wait').sort((x, y) => ORDER[x.kind] - ORDER[y.kind]);
+function openTur(start) {
+  const w = waiting(); if (!w.length) return;
+  mode = 'tur'; queue = w.map(a => ({ a, done: false })); decidedN = 0;
+  idx = Math.max(0, start ? queue.findIndex(q => q.a === start) : 0);
+  show();
+}
+function openSingle(a) { mode = 'single'; queue = [{ a, done: false }]; idx = 0; show(); }
+function show() { open = true; $('#tur').hidden = false; document.activeElement?.blur(); renderCard(1); renderRings(); }
+function closeTur() { open = false; busy = false; $('#tur').hidden = true; toggleLog(false); renderRings(); }
+function go(d) {
+  if (busy || !open) return;
+  if (mode === 'single') { if (d > 0) closeTur(); return; }
+  const n = idx + d; if (n < 0 || n > queue.length) return;
+  idx = n; renderCard(d); renderRings();
+}
+function renderSegs() {
+  $('#segs').hidden = mode === 'single';
+  $('#segs').innerHTML = queue.map((q, i) => `<i class="${i === idx ? 'cur' : q.done ? 'done' : ''}"></i>`).join('');
+}
+function renderCard(dir) {
+  const card = $('#card');
+  const keep = dir ? 0 : card.querySelector('.body')?.scrollTop || 0;
+  renderSegs();
+  const q = queue[idx];
+  const [body, decide] = q ? cardParts(q) : endParts();
+  card.innerHTML = `<div class="body">${body}</div><div class="decide${q ? '' : ' flat'}">${decide}</div>`;
+  card.querySelector('.body').scrollTop = keep;
+  shown = q ? (q.done ? 'done' : q.a.state) : 'end';
+  if (dir) { card.classList.remove('in-r', 'in-l'); void card.offsetWidth; card.classList.add(dir > 0 ? 'in-r' : 'in-l'); }
+  $('#hint').innerHTML = mode === 'single' ? '<span><kbd>K</kbd>kayıt</span><span><kbd>Esc</kbd>kapat</span>'
+    : '<span><kbd>←</kbd> <kbd>→</kbd> gez</span><span><kbd>K</kbd>kayıt</span><span><kbd>Esc</kbd>kapat</span>';
+  if (logOpen) q ? fillLog(q.a) : toggleLog(false);
+}
+
+/* kart: başlık + senin isteğin, ajanın raporu, en altta karar */
+const keyName = k => k === 'Escape' ? 'Esc' : k.toUpperCase();
+const btn = ([k, t, fx, v], main) => `<button class="${main ? 'main' : ''}" data-k="${k}" data-fx="${fx}"${v ? ` data-v="${esc(v)}"` : ''}><span>${esc(t)}</span><kbd>${keyName(k)}</kbd></button>`;
+const acts = (list, primary = true) => `<div class="acts">${list.map((x, i) => btn(x, primary && i === 0)).join('')}</div>`;
+const head = (a, st) => `<span class="av s-${st}" aria-hidden="true">${esc(a.mono)}</span><h2 class="title">${esc(a.name)}</h2><p class="asked">“${esc(a.asked)}”<span>${ago(a.t0)} istedin</span></p>`;
+const logLink = '<button class="link" data-fx="log">Tüm kaydı aç</button>';
+function report(a) {
+  const dh = a.stats ? `<div class="dh"><b>${esc(a.stats[0])}</b><span class="a">+${a.stats[1]}</span><span class="r">−${a.stats[2]}</span>${a.stats[3] ? `<span class="ok">${esc(a.stats[3])}</span>` : ''}</div>` : '';
+  const diff = a.diff ? `<pre class="diff">${a.diff.map(l => `<span class="${{ '+': 'p', '-': 'm', '@': 'h' }[l[0]] || ''}">${esc(l)}</span>`).join('')}</pre>` : '';
+  return `<div class="report">${a.did ? `<p>${a.did.map(esc).join(' ')}</p>` : ''}`
+    + (a.plan ? `<ol class="plan">${a.plan.map(p => `<li>${esc(p)}</li>`).join('')}</ol>` : '')
+    + (a.cmd ? `<div class="box"><pre class="diff"><span>$ ${esc(a.cmd)}</span></pre></div>` : '')
+    + (dh || diff ? `<div class="box">${dh}${diff}</div>` : '')
+    + `${logLink}</div>`;
+}
+function cardParts(q) {
+  if (q.done) return [head(q.snap, 'seen') + report(q.snap), `<p class="was">${esc(q.snap.ask)}</p><p class="q">${esc(q.verdict)}</p>`];
+  const a = q.a;
+  if (a.state === 'run') {
+    const p = Math.min(1, (Date.now() - a.r0) / (a.r1 - a.r0));
+    const si = Math.min(a.steps.length - 1, Math.floor(p * a.steps.length));
+    const steps = `<ol class="steps">${a.steps.map((s, i) => `<li class="${i < si ? 'ok' : i === si ? 'now' : ''}">${esc(s)}</li>`).join('')}</ol>`;
+    return [head(a, 'run') + `<div class="report">${steps}<div class="bar"><i style="width:${(p * 100).toFixed(1)}%"></i></div><div class="now-line">${esc(a.acts[Math.min(si, a.acts.length - 1)])}</div>${logLink}</div>`,
+      `<p class="q">Çalışıyor. Şu an senden bir şey istemiyor.</p>${acts([['s', 'Durdur', 'stop']], false)}`];
+  }
+  if (a.state === 'seen') return [head(a, 'seen') + report(a), `<p class="q">Bu iş bitti.</p>${acts([['Escape', 'Kapat', 'close']])}`];
+  const choose = a.kind === 'question'
+    ? `<div class="acts col">${a.options.map((o, i) => btn([String(i + 1), o, 'answer', o])).join('')}${btn(['r', 'Başka bir şey yaz', 'reply'])}</div>`
+    : acts(ACTS[a.kind]);
+  return [head(a, 'wait') + report(a), `<p class="q">${esc(a.ask)}</p>${choose}`];
+}
+function endParts() {
+  const running = A.filter(a => a.state === 'run').length;
+  const text = `${decidedN ? `${decidedN} karar verdin.` : 'Karar vermeden geçtin.'} ${running ? `${running} ajan çalışıyor; biten olursa halkası dolar ve buraya gelir.` : 'Şu an çalışan ajan yok.'}`;
+  return [`<h2 class="title solo">Tur bitti</h2><div class="report solo" style="margin-top:8px"><p>${text}</p></div>`, acts([['Escape', 'Editöre dön', 'close']])];
+}
+
+/* ---------- kararlar ---------- */
+function decide(text) {
+  const q = queue[idx];
+  q.done = true; q.snap = { ...q.a }; q.verdict = text; decidedN++; busy = true;
+  const s = document.createElement('div'); s.className = 'stamp'; s.textContent = text; $('#card .decide').append(s);
+  renderSegs(); renderRings();
+  setTimeout(() => { if (!open) return; busy = false; mode === 'single' ? closeTur() : go(1); }, 800);
+}
+function act(fx, v) {
+  if (busy) return;
+  if (fx === 'log') return toggleLog();
+  if (fx === 'close') return closeTur();
+  const q = queue[idx]; if (!q) return;
+  const a = q.a;
+  if (fx === 'back' || fx === 'reply') return openReply(fx);
+  decide(SAY[fx]);
+  if (fx === 'allow') runFor(a, 7000, { kind: 'review', did: ['vitest’i kurdum ve testleri çalıştırdım.', '9 testin hepsi geçiyor.'], stats: ['cron.test.ts', 64, 0, '9/9 test geçti'],
+    diff: ['@@ cron.test.ts @@', '+test(\'gece yarısı iki kez çalışmaz\', () => {', '+  const job = { expr: \'0 0 * * *\', lastRun: midnight };', '+  expect(nextRun(job, midnight)).not.toEqual(midnight);', '+});'],
+    ask: 'Testleri ana dala alayım mı?' }, ['vitest kuruluyor', 'Testler çalıştırılıyor'], ['npm install -D vitest', 'npx vitest run: 9/9']);
+  if (fx === 'deny') runFor(a, 5000, { kind: 'plan', did: ['Paket kurmadan da olur: Node’un kendi test aracını kullanabilirim.'],
+    plan: ['Testleri node:test ile yaz', 'Aynı 9 testi ona taşı', 'Çalıştır, sonucu getir'], ask: 'Paket kurmadan böyle yapayım mı?' }, ['Başka yol arıyor']);
+  if (fx === 'answer') runFor(a, 6000, { kind: 'review', did: [`Ayar dosyasını taşıdım: ${v}.`, 'Eski üç okuma yerini kaldırdım.'], stats: ['config.ts', 48, 37, 'tsc temiz'],
+    diff: ['@@ config.ts @@', '-const a = readJson(appData), b = readJson(home), c = env;', '+export const settings = loadSettings(); // tek kaynak'], ask: 'Değişiklikleri ana dala alayım mı?' });
+  if (fx === 'start') runFor(a, 8000, { kind: 'review', did: ['Planı uyguladım, üç dosya değişti.', 'Testler geçiyor.'], stats: ['3 dosya', 31, 8, '41/41 test geçti'],
+    diff: ['@@ src/App.tsx @@', '-  <Sidebar sessions={sessions} />', '+  <Rings agents={agents} onOpen={openTur} />'], ask: 'Değişiklikleri ana dala alayım mı?' });
+  if (fx === 'accept' || fx === 'seen') a.state = 'seen';
+  if (fx === 'stop') { a.state = 'seen'; a.did = ['Yarıda durduruldu, değişiklik yapılmadı.']; }
+  if (fx === 'spawn') {
+    a.state = 'seen';
+    runFor(add({ name: 'Güncellemeler', mono: 'U', t0: Date.now(), asked: 'electron ve vite’ı güncelle' }), 9000, { kind: 'review',
+      did: ['electron 43.1.0 ve vite 8.0.4 kuruldu.', 'Derleme ve testler geçiyor.'], stats: ['package.json', 2, 2, '41/41 test geçti'],
+      diff: ['@@ dependencies @@', '-  "electron": "43.0.2",', '+  "electron": "43.1.0",', '-  "vite": "8.0.1",', '+  "vite": "8.0.4",'],
+      ask: 'Güncellemeleri ana dala alayım mı?' }, ['Paketler indiriliyor', 'Derleniyor', 'Testler çalışıyor']);
+  }
+  renderRings();
+}
+function openReply(fx) {
+  const z = $('#card .decide'); z.querySelector('.reply')?.remove();
+  const f = document.createElement('form'); f.className = 'reply';
+  f.innerHTML = `<textarea placeholder="${fx === 'back' ? 'Ne değişsin?' : 'Cevabın'}"></textarea><small>Enter gönderir, Esc vazgeçer</small>`;
+  f.dataset.fx = fx; z.append(f); f.querySelector('textarea').focus();
+}
+function sendReply(text) {
+  const f = $('#card .reply'); if (!f || !text) return;
+  const q = queue[idx], a = q.a, fx = f.dataset.fx;
+  if (a.kind === 'question') { f.remove(); return act('answer', text); }
+  decide(fx === 'back' ? 'Geri gönderildi' : 'Cevabın iletildi');
+  const snap = Object.fromEntries(CARD_KEYS.filter(k => a[k] !== undefined).map(k => [k, a[k]]));
+  a.tools = [...a.tools, `Sen: ${text}`];
+  runFor(a, 6000, { ...snap, did: [`Notunu uyguladım: “${text}”.`, ...snap.did.slice(-1)] }, ['Notunu okuyor', 'Düzeltiyor', 'Tekrar kontrol ediyor']);
+  renderRings();
+}
+
+/* ---------- kayıt ---------- */
+function fillLog(a) {
+  const msgs = [`<p class="msg you">${esc(a.asked)}</p>`, ...a.tools.map(t => `<p class="msg tool">${esc(t)}</p>`), ...(a.did ? [`<p class="msg">${esc(a.did.join(' '))}</p>`] : [])];
+  $('#log').innerHTML = `<h3>${esc(a.name)}<button class="link" data-close>Kapat</button></h3>${msgs.join('')}`;
+}
+function toggleLog(on = !logOpen) {
+  const q = queue[idx];
+  logOpen = on && open && !!q;
+  if (logOpen) fillLog(q.a);
+  $('#log').classList.toggle('open', logOpen);
+}
+$('#log').onclick = e => { if (e.target.closest('[data-close]')) toggleLog(false); };
+
+/* ---------- olaylar ---------- */
+$('#card').onclick = e => { const b = e.target.closest('[data-fx]'); if (b) act(b.dataset.fx, b.dataset.v); };
+$('#tur').onclick = e => { if (e.target === $('#tur')) closeTur(); };
+$('#start').onclick = () => openTur();
+const isDark = () => getComputedStyle(document.body).backgroundColor === 'rgb(17, 18, 20)';
+const themeLabel = () => ($('#theme').textContent = isDark() ? 'Açık' : 'Koyu');
+$('#theme').onclick = () => { document.documentElement.dataset.theme = isDark() ? 'light' : 'dark'; themeLabel(); };
+themeLabel();
+$('#composer').onsubmit = e => {
+  e.preventDefault();
+  const text = $('#ask').value.trim(); if (!text) return;
+  $('#ask').value = '';
+  const a = add({ name: cap(text.split(/\s+/).slice(0, 3).join(' ')), mono: text[0].toLocaleUpperCase('tr'), t0: Date.now(), asked: text, fresh: true });
+  runFor(a, 7000, { kind: 'plan', did: ['İlgili dosyaları bulup okudum ve işi üç adıma böldüm.'],
+    plan: ['İlgili kodu bul, nasıl çalıştığını çıkar', 'Değişikliği küçük parçalar halinde yap', 'Testleri çalıştır, sonucu getir'],
+    ask: 'Bu planla başlayayım mı?' }, ['Dosyaları arıyor', 'Okuyor', 'Plan çıkarıyor']);
+  renderRings();
+};
+addEventListener('keydown', e => {
+  const t = e.target;
+  if (t.matches('input, textarea')) {
+    if (e.key === 'Escape') { e.preventDefault(); t.id === 'ask' ? t.blur() : t.closest('.reply').remove(); }
+    if (e.key === 'Enter' && !e.shiftKey && t.tagName === 'TEXTAREA') { e.preventDefault(); sendReply(t.value.trim()); }
+    return;
+  }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key.length === 1 ? e.key.toLocaleLowerCase('tr') : e.key;
+  if (!open) {
+    if (k === 't') { e.preventDefault(); openTur(); }
+    if (k === '/') { e.preventDefault(); $('#ask').focus(); }
+    return;
+  }
+  if (k === 'Escape') return logOpen ? toggleLog(false) : closeTur();
+  if (k === 'ArrowRight' || k === ' ') { e.preventDefault(); return go(1); }
+  if (k === 'ArrowLeft') return go(-1);
+  if (k === 'k') return toggleLog();
+  const b = [...$('#card').querySelectorAll('[data-k]')].find(x => x.dataset.k === k);
+  if (b) { e.preventDefault(); b.click(); }
+});
+
+/* ---------- saat ---------- */
+setInterval(() => {
+  let changed = false;
+  for (const a of A) {
+    if (a.state !== 'run' || Date.now() < a.r1) continue;
+    for (const k of CARD_KEYS) delete a[k];
+    Object.assign(a, a.next, { state: 'wait', fresh: true, next: null });
+    a.tools = [...a.tools, ...a.acts];
+    changed = true;
+    if (open && mode === 'tur' && !queue.some(q => q.a === a && !q.done)) {
+      queue.push({ a, done: false });
+      if (idx === queue.length - 1 && !busy) renderCard(1); else renderSegs();
+    }
+  }
+  if (changed) renderRings();
+  if (open && !busy && idx < queue.length) {
+    const q = queue[idx];
+    if (!q.done && (q.a.state === 'run' || q.a.state !== shown) && !$('#card .reply')) renderCard(0);
+  }
+}, 400);
+
+const setTop = () => document.documentElement.style.setProperty('--top', $('#top').offsetHeight + 'px');
+renderRings();
+new ResizeObserver(setTop).observe($('#top'));
+</script>
+</body>
+</html>

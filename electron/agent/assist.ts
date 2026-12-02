@@ -11,13 +11,25 @@ export function fimPrompt(model: string, prefix: string, suffix: string): string
 
 export const FIM_STOP = ['<|endoftext|>', '<|fim_pad|>', '<|file_sep|>', '<|im_end|>', '<|fim_prefix|>', '<EOT>', '<｜end▁of▁sentence｜>', '\n\n\n'];
 
-/** Model imlecin sonrasındaki satırı tekrar yazdıysa oradan keser; sondaki boşlukları atar. */
+const indentOf = (l: string) => /^[ \t]*/.exec(l)![0].length;
+/** İmleç boş satırdaysa ya da blok açan bir şeyden (`{ ( [ :` `=>`) sonraysa çok satırlı öneri istenir. */
+export const fimMultiline = (prefix: string) => /^[ \t]*$|(?:[{([:]|=>)[ \t]*$/.test(prefix.slice(prefix.lastIndexOf('\n') + 1));
+
+/** Satır ortasında tek satıra, blokta bloğun sonuna keser; model imlecin sonrasındaki satırı tekrar yazdıysa oradan keser; sondaki boşlukları atar. */
 export function cleanCompletion(text: string, suffix: string, prefix = ''): string {
   let out = text;
   // imleçten önce boşluk varsa modelin başa koyduğu boşluk çift olur ("return ␣␣a")
   if (/[ \t]$/.test(prefix)) out = out.replace(/^[ \t]+/, '');
   for (const s of FIM_STOP) { const i = out.indexOf(s); if (i >= 0) out = out.slice(0, i); }
+  const line = prefix.slice(prefix.lastIndexOf('\n') + 1), base = indentOf(line);
   const next = suffix.split('\n').find(l => l.trim())?.trim();
+  if (!fimMultiline(prefix)) out = out.split('\n')[0]; // satır ortası: yalnız o satır
+  else { // blok: imlecin girintisinin altına (boş satır) / açılan bloğun dışına (`{` `:` sonrası) çıkınca biter
+    const opener = !!line.trim(), lines = out.split('\n');
+    const end = lines.findIndex((l, k) => k > 0 && l.trim() && (opener ? indentOf(l) <= base : indentOf(l) < base));
+    // kapanış dahil; editör onu zaten eklediyse (sonek aynı kapanışla başlıyor) tekrar yazılmaz
+    if (end > 0) out = lines.slice(0, end + (opener && /^\s*[}\])]/.test(lines[end]) && lines[end].trim() !== next ? 1 : 0)).join('\n');
+  }
   if (next && next.length > 2) {
     const lines = out.split('\n');
     const i = lines.findIndex((l, k) => k > 0 && l.trim() === next);

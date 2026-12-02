@@ -1,5 +1,6 @@
 import { Component } from 'react';
 import type { ErrorInfo, ReactNode } from 'react';
+import { t } from '../i18n';
 
 interface Props {
   children?: ReactNode;
@@ -47,10 +48,10 @@ export class ErrorBoundary extends Component<Props, State> {
             width: '100%'
           }}>
             <h2 style={{ color: '#f43f5e', marginTop: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span>⚠️</span> Sagent Çöktü
+              <span>⚠️</span> {t('Sagent Çöktü')}
             </h2>
             <p style={{ color: '#94a3b8', lineHeight: 1.6 }}>
-              Arayüz yüklenirken beklenmeyen bir hata oluştu. Lütfen geliştirici araçlarını (Console) kontrol edin.
+              {t('Arayüz yüklenirken beklenmeyen bir hata oluştu. Lütfen geliştirici araçlarını (Console) kontrol edin.')}
             </p>
             <div style={{
               background: 'rgba(0,0,0,0.3)',
@@ -80,7 +81,7 @@ export class ErrorBoundary extends Component<Props, State> {
                 boxShadow: '0 4px 12px rgba(244, 63, 94, 0.3)'
               }}
             >
-              Uygulamayı Yeniden Başlat
+              {t('Uygulamayı Yeniden Başlat')}
             </button>
           </div>
         </div>

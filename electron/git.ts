@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Worktree } from '../src/types.ts'
+import { t } from './i18n.ts'
 
 /** git komutu (kabuksuz). Kimlik bilgisi isterse takılmasın: terminal istemi kapalı. input: stdin (ör. git apply'a yama). */
 export const git = (root: string, args: string[], input?: string) => new Promise<{ ok: boolean; out: string; err: string }>(res => {
@@ -18,7 +19,7 @@ export const git = (root: string, args: string[], input?: string) => new Promise
 // ponytail: worktree'de node_modules/derleme çıktısı yok; ajan gerekirse kurar.
 export async function addWorktree(project: string, name: string): Promise<Worktree | { error: string }> {
   const dir = await git(project, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
-  if (!dir.ok) return { error: 'Worktree için proje bir git deposu olmalı.' }
+  if (!dir.ok) return { error: t('Worktree için proje bir git deposu olmalı.') }
   const safe = name.replace(/[^\w-]/g, '').slice(0, 12) || 'chat'
   const wt = path.join(dir.out.trim(), 'sagent-worktrees', safe), branch = `sagent/${safe}`
   const r = await git(project, ['worktree', 'add', '-b', branch, wt, 'HEAD'])
@@ -26,11 +27,11 @@ export async function addWorktree(project: string, name: string): Promise<Worktr
 }
 
 const ours = (wt: Worktree) => /^sagent\/[\w-]+$/.test(wt.branch)
-const NOT_OURS = { error: "Sadece Sagent worktree'leri birleştirilip silinebilir." }
+const NOT_OURS = () => ({ error: t('Sadece Sagent worktree\'leri birleştirilip silinebilir.') })
 
 /** Worktree'deki her şeyi dalına commit'ler, sonra projeye squash-merge eder: değişiklikler projede hazırlanmış (staged) durur. */
 export async function mergeWorktree(wt: Worktree, message: string): Promise<{ ok: true; out: string } | { error: string }> {
-  if (!ours(wt)) return NOT_OURS
+  if (!ours(wt)) return NOT_OURS()
   await git(wt.path, ['add', '-A'])
   const c = await git(wt.path, ['commit', '-m', message])
   if (!c.ok && !/nothing to commit|nothing added/.test(c.out + c.err)) return { error: `Worktree'de commit edilemedi: ${c.err || c.out}` }
@@ -61,10 +62,10 @@ export async function reviewDiff(root: string, arg: string): Promise<ReviewDiff 
     if (isRef) {
       const range = first.includes('..') ? first : `${first}...HEAD`;
       const files = splitPatch(await run([...d, range]));
-      if (!files.length) return { error: `${range} aralığında değişiklik yok.` };
-      return { target: first.includes('..') ? range : `${first} dalından ayrıldığından beri HEAD (${range})`, focus, stat: await run([...d, '--stat', range]), files };
+      if (!files.length) return { error: t('{0} aralığında değişiklik yok.', range) };
+      return { target: first.includes('..') ? range : t('{0} dalından ayrıldığından beri HEAD ({1})', first, range), focus, stat: await run([...d, '--stat', range]), files };
     }
-    if (!(await git(root, ['rev-parse', '--verify', '--quiet', 'HEAD'])).ok) return { error: 'Git deposu değil ya da henüz commit yok.' };
+    if (!(await git(root, ['rev-parse', '--verify', '--quiet', 'HEAD'])).ok) return { error: t('Git deposu değil ya da henüz commit yok.') };
     const untracked = (await run(['ls-files', '--others', '--exclude-standard', '-z'])).split('\0').filter(Boolean);
     const tracked = await run([...d, 'HEAD']);
     if (tracked || untracked.length) {
@@ -92,7 +93,7 @@ export async function worktreeStat(wt: Worktree): Promise<string> {
 
 /** Worktree klasörünü ve dalını siler (commit'lenmemiş değişiklikler de gider). */
 export async function removeWorktree(wt: Worktree): Promise<{ ok: true } | { error: string }> {
-  if (!ours(wt)) return NOT_OURS
+  if (!ours(wt)) return NOT_OURS()
   const r = await git(wt.project, ['worktree', 'remove', '--force', wt.path])
   if (!r.ok && fs.existsSync(wt.path)) return { error: r.err }
   await git(wt.project, ['worktree', 'prune'])

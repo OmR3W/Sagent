@@ -2,6 +2,7 @@
 // Ollama (/api/chat) ve Anthropic akışlarına çevirir. Electron'a bağımlı değildir.
 import { Agent } from 'undici';
 import type { Message, SagentSettings, ToolCall } from '../../src/types.ts';
+import { t } from '../i18n.ts';
 
 export interface ToolDef {
   name: string;
@@ -46,6 +47,13 @@ export interface LlmConfig {
   toolFormat?: 'native' | 'json';
   /** Araç sonucundan sonraki turlarda temperature (döngü seçer). */
   toolTemperature?: number;
+  /** Yerel modeller: düşünme yalnız komut/tarayıcı sonucunu yorumlarken açık, diğer adımlarda kapalı (döngü seçer). */
+  stepThinking?: boolean;
+}
+
+/** Düşünmeyi kapatır: Ollama'da think, llama.cpp'de şablonun enable_thinking değişkeni. */
+export function withoutThinking(cfg: LlmConfig): LlmConfig {
+  return cfg.kind === 'ollama' ? { ...cfg, think: false } : { ...cfg, templateKwargs: { ...cfg.templateKwargs, enable_thinking: false } };
 }
 
 export interface LlmResult {
@@ -185,7 +193,7 @@ async function post(url: string, headers: Record<string, string>, body: unknown,
     const text = await res.text().catch(() => '');
     // llama.cpp model yüklenirken 503 "Loading model" döner: yükleme bitene kadar (Esc'e dek) bekle, deneme sayılmaz.
     if (res.status === 503 && /loading model/i.test(text)) {
-      req.onDelta({ status: 'Model sunucuda yükleniyor, hazır olunca istek gönderilecek…' });
+      req.onDelta({ status: t('Model sunucuda yükleniyor, hazır olunca istek gönderilecek…') });
       attempt--;
       await sleep(2, req.signal);
       continue;
@@ -193,7 +201,7 @@ async function post(url: string, headers: Record<string, string>, body: unknown,
     const retryable = res.status === 429 || res.status === 529 || res.status >= 500;
     if (!retryable || attempt >= 3) throw new Error(`HTTP ${res.status}: ${text.slice(0, 800) || res.statusText}`);
     const wait = Math.min(60, Number(res.headers.get('retry-after')) || 2 ** (attempt + 1));
-    req.onDelta({ status: `Sunucu meşgul (${res.status}), ${wait} sn sonra tekrar denenecek…` });
+    req.onDelta({ status: t('Sunucu meşgul ({0}), {1} sn sonra tekrar denenecek…', res.status, wait) });
     await sleep(wait, req.signal);
   }
 }
@@ -381,6 +389,23 @@ export const ollama = {
   /** Boş prompt modeli sadece belleğe yükler. keep_alive 0 ise boşaltır. */
   load: (base: string, model: string, options: Record<string, unknown>, keepAlive?: number) =>
     ollamaGet(base, '/api/generate', { model, prompt: '', options, ...(keepAlive !== undefined ? { keep_alive: keepAlive } : {}) }),
+  /** Modeli indirir; Ollama satır satır JSON ilerleme akıtır ({status, total, completed} ya da {error}). */
+  pull: async (base: string, model: string, onProgress: (p: { status: string; total?: number; completed?: number }) => void, signal: AbortSignal) => {
+    const res = await fetch(`${base}/api/pull`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model }), signal, dispatcher: noTimeout as never });
+    if (!res.ok || !res.body) throw new Error(`Ollama /api/pull: HTTP ${res.status} ${await res.text().catch(() => '')}`);
+    let buf = '';
+    for await (const chunk of res.body.pipeThrough(new TextDecoderStream())) {
+      buf += chunk;
+      const lines = buf.split('\n');
+      buf = lines.pop()!;
+      for (const l of lines) {
+        if (!l.trim()) continue;
+        const p = JSON.parse(l);
+        if (p.error) throw new Error(p.error);
+        onProgress(p);
+      }
+    }
+  },
 };
 
 // ---------- Anthropic ----------
@@ -399,19 +424,19 @@ export function toAnthropic(messages: Message[]): { role: string; content: any[]
         const im = /^data:(image\/[\w+.-]+);base64,(.+)$/.exec(url);
         return im ? [{ type: 'image', source: { type: 'base64', media_type: im[1], data: im[2] } }] : [];
       });
-      const content = shots.length ? [{ type: 'text', text: m.content || '(boş)' }, ...shots] : m.content || '(boş)';
+      const content = shots.length ? [{ type: 'text', text: m.content || t('(boş)') }, ...shots] : m.content || t('(boş)');
       push('user', [{ type: 'tool_result', tool_use_id: m.toolCallId, content, ...(m.meta?.isError ? { is_error: true } : {}) }]);
     } else if (m.role === 'assistant') {
       const blocks: any[] = m.content ? [{ type: 'text', text: m.content }] : [];
       for (const c of m.toolCalls ?? []) blocks.push({ type: 'tool_use', id: c.id, name: c.name, input: c.args });
-      push('assistant', blocks.length ? blocks : [{ type: 'text', text: '(boş)' }]);
+      push('assistant', blocks.length ? blocks : [{ type: 'text', text: t('(boş)') }]);
     } else {
       const blocks: any[] = [];
       for (const url of imagesOf(m)) {
         const im = /^data:(image\/[\w+.-]+);base64,(.+)$/.exec(url);
         if (im) blocks.push({ type: 'image', source: { type: 'base64', media_type: im[1], data: im[2] } });
       }
-      blocks.push({ type: 'text', text: textOf(m) || '(boş)' });
+      blocks.push({ type: 'text', text: textOf(m) || t('(boş)') });
       push('user', blocks);
     }
   }

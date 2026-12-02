@@ -7,6 +7,7 @@ import path from 'node:path'
 import { which } from './agent/lsp.ts'
 import { killTree } from './agent/tools.ts'
 import type { TestFile, TestItem, TestResult, TestRunner } from '../src/types.ts'
+import { t } from './i18n.ts'
 
 const JS_TEST = /(\.(test|spec)|[-_]test)\.[cm]?[jt]sx?$|(^|[\\/])test-[^\\/]*\.[cm]?[jt]sx?$/
 const PY_TEST = /(^|[\\/])(test_[^\\/]*|[^\\/]*_test)\.py$/
@@ -140,11 +141,11 @@ export async function runTests(req: RunRequest): Promise<RunResult> {
     const ids = req.files.map(f => [rel(f), ...req.scope ?? []].join('::'))
     args = ['-m', 'pytest', `--junitxml=${xml}`, '--rootdir=.', '-q', ...ids]
   }
-  if (!exe) return { results: [], output: '', error: req.runner === 'node' ? 'Node bulunamadı (PATH).' : 'Python bulunamadı (PATH ya da proje .venv).' }
+  if (!exe) return { results: [], output: '', error: req.runner === 'node' ? t('Node bulunamadı (PATH).') : t('Python bulunamadı (PATH ya da proje .venv).') }
 
   let output = ''
   const code = await new Promise<number | null>(resolve => {
-    const p = running = spawn(exe!, args, { cwd: req.root, windowsHide: true, env: { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0', PYTHONIOENCODING: 'utf-8' } })
+    const p = running = spawn(exe!, args, { cwd: req.root, windowsHide: true, env: { ...process.env, NODE_TEST_CONTEXT: undefined, NO_COLOR: '1', FORCE_COLOR: '0', PYTHONIOENCODING: 'utf-8' } })
     const add = (c: Buffer) => { if (output.length < 400_000) output += c.toString('utf8') }
     p.stdout?.on('data', add)
     p.stderr?.on('data', add)
@@ -155,8 +156,8 @@ export async function runTests(req: RunRequest): Promise<RunResult> {
   fs.promises.rm(xml, { force: true }).catch(() => {})
   const cases = parseJUnit(text)
   if (!cases.length) {
-    const why = code === null ? 'Durduruldu ya da başlatılamadı.' : req.runner === 'pytest' && code === 5 ? 'Test bulunamadı.'
-      : req.runner === 'pytest' && /No module named pytest/.test(output) ? 'pytest kurulu değil: pip install pytest' : `Testler çalışmadı (çıkış kodu ${code}).`
+    const why = code === null ? t('Durduruldu ya da başlatılamadı.') : req.runner === 'pytest' && code === 5 ? t('Test bulunamadı.')
+      : req.runner === 'pytest' && /No module named pytest/.test(output) ? t('pytest kurulu değil: pip install pytest') : t('Testler çalışmadı (çıkış kodu {0}).', code)
     return { results: [], output, error: why }
   }
 

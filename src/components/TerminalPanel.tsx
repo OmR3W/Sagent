@@ -4,6 +4,8 @@ import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { isLight, onThemeChange } from '../theme';
 
+import { t } from '../i18n';
+
 export interface TerminalHandle {
   /** Komutu etkin terminale yapıştırır (Enter'a kullanıcı basar); terminal yoksa açar. */
   run(command: string): void;
@@ -76,7 +78,7 @@ const XTerm: React.FC<{ root: string | null; active: boolean; initial?: string; 
       offs.push(api.on('pty-exit', (i: number, code: number) => {
         if (i !== pid) return;
         id = null;
-        term.write(`\r\n\x1b[2m[süreç sonlandı: ${code}]\x1b[0m\r\n`);
+        term.write(t('\r\n\u001b[2m[süreç sonlandı: {0}]\u001b[0m\r\n', code));
         exitRef.current();
       }));
       const input = term.onData(d => { if (id !== null) api.ptyWrite(id, d); });
@@ -142,15 +144,15 @@ export const TerminalPanel: React.FC<Props> = ({ ref, root, visible, switcher, o
     <div className="terminal-panel" style={{ display: visible ? 'flex' : 'none' }}>
       <div className="terminal-tabs">
         {switcher}
-        {tabs.map((t, i) => (
-          <div key={t.key} className={`terminal-tab ${t.key === active ? 'terminal-tab--active' : ''}`} onClick={() => setActive(t.key)}>
-            <span>{i + 1}: terminal{t.exited ? ' (bitti)' : ''}</span>
-            <button onClick={e => { e.stopPropagation(); close(t.key); }} title="Terminali kapat">✕</button>
+        {tabs.map((tb, i) => (
+          <div key={tb.key} className={`terminal-tab ${tb.key === active ? 'terminal-tab--active' : ''}`} onClick={() => setActive(tb.key)}>
+            <span>{i + 1}{t(': terminal')}{tb.exited ? t(' (bitti)') : ''}</span>
+            <button onClick={e => { e.stopPropagation(); close(tb.key); }} title={t('Terminali kapat')}>✕</button>
           </div>
         ))}
-        <button className="terminal-action" onClick={() => add()} title="Yeni terminal">+</button>
+        <button className="terminal-action" onClick={() => add()} title={t('Yeni terminal')}>+</button>
         <span className="terminal-spacer" />
-        <button className="terminal-action" onClick={onHide} title="Paneli gizle (Ctrl+`)" aria-label="Paneli gizle">✕</button>
+        <button className="terminal-action" onClick={onHide} title={t('Paneli gizle (Ctrl+`)')} aria-label={t('Paneli gizle')}>✕</button>
       </div>
       <div className="terminal-body">
         {tabs.map(t => (

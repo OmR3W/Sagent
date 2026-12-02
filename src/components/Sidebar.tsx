@@ -3,6 +3,7 @@ import type { SessionHit, SessionSummary } from '../types';
 import { baseName, samePath } from '../paths';
 import { FileTree } from './FileTree';
 import type { Git } from '../hooks/useGit';
+import { t } from '../i18n';
 
 export type SideTab = 'chats' | 'files' | 'search' | 'git' | 'tests';
 
@@ -52,7 +53,7 @@ const SHOW = 5; // klasör başına ilk 5 sohbet, kalanı "n sohbet daha"
 
 const ago = (iso: string) => {
   const m = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
-  return m < 1 ? 'şimdi' : m < 60 ? `${m} dk` : m < 1440 ? `${Math.round(m / 60)} sa` : `${Math.round(m / 1440)} gün`;
+  return m < 1 ? t('şimdi') : m < 60 ? t('{0} dk', m) : m < 1440 ? t('{0} sa', Math.round(m / 60)) : t('{0} gün', Math.round(m / 1440));
 };
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -75,14 +76,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const row = (s: SessionSummary) => {
     const b = busy[s.id];
-    const why = b === 'ask' ? 'Seni bekliyor: izin ya da cevap' : b === 'run' ? 'Çalışıyor' : '';
+    const why = b === 'ask' ? t('Seni bekliyor: izin ya da cevap') : b === 'run' ? t('Çalışıyor') : '';
     return (
       <div key={s.id} className="sitem">
         <button className={`ses ${b === 'ask' ? 'wait' : ''} ${s.id === currentSessionId ? 'on' : ''}`} onClick={() => onSelectSession(s.id)} title={why || s.title}>
           <span className="tt">{s.title}</span>
           {b ? <><i className={`ic ${b === 'ask' ? 'wait' : 'run'}`} aria-hidden="true" /><span className="sr">{why}</span></> : <time>{ago(s.updatedAt)}</time>}
         </button>
-        <button className="tx sdel" onClick={() => onDeleteSession(s.id)} title="Sohbeti sil" aria-label={`${s.title} sohbetini sil`}>✕</button>
+        <button className="tx sdel" onClick={() => onDeleteSession(s.id)} title={t('Sohbeti sil')} aria-label={t('{0} sohbetini sil', s.title)}>✕</button>
       </div>
     );
   };
@@ -91,36 +92,36 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const groups = folders.map(f => ({ key: f, name: baseName(f), title: f, chats: sessions.filter(s => s.project && samePath(s.project, f)) }));
   groups.sort((a, b) => (b.chats[0]?.updatedAt ?? '').localeCompare(a.chats[0]?.updatedAt ?? ''));
   const loose = sessions.filter(s => !s.project);
-  if (loose.length) groups.push({ key: '', name: 'Klasörsüz', title: 'Klasör bilgisi olmayan eski sohbetler', chats: loose });
+  if (loose.length) groups.push({ key: '', name: t('Klasörsüz'), title: t('Klasör bilgisi olmayan eski sohbetler'), chats: loose });
 
   const tree = groups.map(g => {
     const open = !collapsed.has(g.key);
     const waits = g.chats.filter(s => busy[s.id] === 'ask').length;
     const agg = open ? null : waits
-      ? <><i className="ic wait" aria-hidden="true" />{waits}<span className="sr"> sohbet seni bekliyor</span></>
-      : g.chats.some(s => busy[s.id]) ? <><i className="ic run" aria-hidden="true" /><span className="sr">Çalışan sohbet var</span></> : g.chats.length || null;
+      ? <><i className="ic wait" aria-hidden="true" />{waits}<span className="sr"> {t('sohbet seni bekliyor')}</span></>
+      : g.chats.some(s => busy[s.id]) ? <><i className="ic run" aria-hidden="true" /><span className="sr">{t('Çalışan sohbet var')}</span></> : g.chats.length || null;
     const shown = more.has(g.key) ? g.chats : g.chats.slice(0, SHOW);
     const current = !!root && !!g.key && samePath(g.key, root);
     return (
       <div key={g.key || '-'} className="fold">
         <div className="fhead">
-          <button className={`fbtn ${current ? 'cur' : ''}`} aria-expanded={open} onClick={() => setCollapsed(c => flip(c, g.key))} title={current ? `${g.title} (açık klasör)` : g.title}>
+          <button className={`fbtn ${current ? 'cur' : ''}`} aria-expanded={open} onClick={() => setCollapsed(c => flip(c, g.key))} title={current ? t('{0} (açık klasör)', g.title) : g.title}>
             <span className="chev">›</span><span className="tt">{g.name}</span><span className="agg">{agg}</span>
           </button>
-          {g.key && <button className="ib fadd" onClick={() => onNewChat(g.key)} title={`${g.name} klasöründe yeni sohbet`} aria-label={`${g.name} klasöründe yeni sohbet`}>{PLUS}</button>}
+          {g.key && <button className="ib fadd" onClick={() => onNewChat(g.key)} title={t('{0} klasöründe yeni sohbet', g.name)} aria-label={t('{0} klasöründe yeni sohbet', g.name)}>{PLUS}</button>}
         </div>
         {open && (
           <div className="tree">
             {shown.map(row)}
-            {g.chats.length > shown.length && <button className="more" onClick={() => setMore(m => flip(m, g.key))}>{g.chats.length - shown.length} sohbet daha</button>}
-            {!g.chats.length && <button className="more" onClick={() => onNewChat(g.key)}>Bu klasörde sohbet başlat</button>}
+            {g.chats.length > shown.length && <button className="more" onClick={() => setMore(m => flip(m, g.key))}>{g.chats.length - shown.length} {t('sohbet daha')}</button>}
+            {!g.chats.length && <button className="more" onClick={() => onNewChat(g.key)}>{t('Bu klasörde sohbet başlat')}</button>}
           </div>
         )}
       </div>
     );
   });
 
-  const tabs: [SideTab, string, string][] = [['chats', 'Sohbet', ''], ['files', 'Dosya', keys.files ?? ''], ['search', 'Ara', keys.search ?? ''], ['git', 'Git', keys.git ?? ''], ['tests', 'Test', '']];
+  const tabs: [SideTab, string, string][] = [['chats', t('Sohbet'), ''], ['files', t('Dosya'), keys.files ?? ''], ['search', t('Ara'), keys.search ?? ''], ['git', 'Git', keys.git ?? ''], ['tests', 'Test', '']];
 
   return (
     <>
@@ -139,8 +140,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3.5 3.5" /></svg>
             <input
               type="search"
-              placeholder="Sohbetlerde ara"
-              aria-label="Sohbetlerde ara"
+              placeholder={t('Sohbetlerde ara')}
+              aria-label={t('Sohbetlerde ara')}
               value={query}
               onChange={e => setQuery(e.target.value)}
               onKeyDown={e => { if (e.key === 'Escape' && query) { e.preventDefault(); setQuery(''); } }}
@@ -148,18 +149,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </label>
         </div>
         <div className="navs">
-          <button className="row" onClick={() => onNewChat()}>{PLUS}<span className="tt">Yeni sohbet</span><kbd>Ctrl N</kbd></button>
-          {root && <button className="row" onClick={onNewWorktreeChat} title="Projenin ayrı bir kopyasında (git worktree) çalışır; paralel ajanlar birbirine dokunmaz">{BRANCH}<span className="tt">Worktree'de yeni sohbet</span></button>}
+          <button className="row" onClick={() => onNewChat()}>{PLUS}<span className="tt">{t('Yeni sohbet')}</span><kbd>{t('Ctrl N')}</kbd></button>
+          {root && <button className="row" onClick={onNewWorktreeChat} title={t('Projenin ayrı bir kopyasında (git worktree) çalışır; paralel ajanlar birbirine dokunmaz')}>{BRANCH}<span className="tt">{t('Worktree\'de yeni sohbet')}</span></button>}
         </div>
-        <nav className="list" aria-label="Sohbetler">
+        <nav className="list" aria-label={t('Sohbetler')}>
           {results ? (
             <>
-              <div className="lhead"><span>Arama sonuçları</span></div>
-              {!results.length && <p className="lempty">Eşleşen sohbet yok.</p>}
+              <div className="lhead"><span>{t('Arama sonuçları')}</span></div>
+              {!results.length && <p className="lempty">{t('Eşleşen sohbet yok.')}</p>}
               {results.map(r => (
                 <div key={r.id} className="hit">
                   <button className={`ses ${currentSessionId === r.id ? 'on' : ''}`} onClick={() => onOpenHit(r.id, r.hits[0]?.index ?? -1, query)}>
-                    <span className="tt">{r.title}</span>{r.count > 0 && <time>{r.count} mesaj</time>}
+                    <span className="tt">{r.title}</span>{r.count > 0 && <time>{r.count} {t('mesaj')}</time>}
                   </button>
                   {r.hits.map(h => (
                     <button key={h.index} className="hitline" onClick={() => onOpenHit(r.id, h.index, query)}>
@@ -172,10 +173,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
           ) : (
             <>
               <div className="lhead">
-                <span>Klasörler</span>
-                <button className="ib" onClick={onAddFolder} title="Klasör ekle ve aç" aria-label="Klasör ekle">{PLUS}</button>
+                <span>{t('Klasörler')}</span>
+                <button className="ib" onClick={onAddFolder} title={t('Klasör ekle ve aç')} aria-label={t('Klasör ekle')}>{PLUS}</button>
               </div>
-              {tree.length ? tree : <p className="lempty">Bir klasör ekle; sohbetler o klasörün altında toplanır.</p>}
+              {tree.length ? tree : <p className="lempty">{t('Bir klasör ekle; sohbetler o klasörün altında toplanır.')}</p>}
             </>
           )}
         </nav>
@@ -186,36 +187,36 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <>
             <div className="lhead lhead--files" title={root}>
               <span className="tt">{baseName(root)}</span>
-              <button className="ib" onClick={onAddRoot} title="Çalışma alanına klasör ekle" aria-label="Çalışma alanına klasör ekle">{PLUS}</button>
-              <button className="ib" onClick={onAddFolder} title="Başka klasör aç" aria-label="Başka klasör aç">⇄</button>
+              <button className="ib" onClick={onAddRoot} title={t('Çalışma alanına klasör ekle')} aria-label={t('Çalışma alanına klasör ekle')}>{PLUS}</button>
+              <button className="ib" onClick={onAddFolder} title={t('Başka klasör aç')} aria-label={t('Başka klasör aç')}>⇄</button>
             </div>
-            <nav className="list ftree" aria-label="Dosyalar">
+            <nav className="list ftree" aria-label={t('Dosyalar')}>
               <FileTree root={root} activeFile={activeFile} contextFiles={contextFiles} marks={marks} gitStatus={gitStatus} onOpen={onOpenFile} onToggleContext={onToggleContext} />
             </nav>
             {extraRoots.map(d => (
               <React.Fragment key={d}>
                 <div className="lhead lhead--files" title={d}>
                   <span className="tt">{baseName(d)}</span>
-                  <button className="ib" onClick={() => onRemoveRoot(d)} title="Çalışma alanından çıkar (klasör silinmez)" aria-label={`${baseName(d)} klasörünü çalışma alanından çıkar`}>✕</button>
+                  <button className="ib" onClick={() => onRemoveRoot(d)} title={t('Çalışma alanından çıkar (klasör silinmez)')} aria-label={t('{0} klasörünü çalışma alanından çıkar', baseName(d))}>✕</button>
                 </div>
-                <nav className="list ftree" aria-label={`${baseName(d)} dosyaları`}>
+                <nav className="list ftree" aria-label={t('{0} dosyaları', baseName(d))}>
                   <FileTree root={d} activeFile={activeFile} contextFiles={contextFiles} marks={marks} gitStatus={null} onOpen={onOpenFile} onToggleContext={onToggleContext} />
                 </nav>
               </React.Fragment>
             ))}
           </>
-        ) : <p className="lempty"><button className="b" onClick={onAddFolder}>Proje klasörü aç</button></p>}
+        ) : <p className="lempty"><button className="b" onClick={onAddFolder}>{t('Proje klasörü aç')}</button></p>}
       </div>
 
       {(['search', 'git', 'tests'] as const).map(k => (
         <div key={k} className="sview spane" hidden={tab !== k}>
-          {root ? { search, git, tests }[k] : <p className="lempty"><button className="b" onClick={onAddFolder}>Proje klasörü aç</button></p>}
+          {root ? { search, git, tests }[k] : <p className="lempty"><button className="b" onClick={onAddFolder}>{t('Proje klasörü aç')}</button></p>}
         </div>
       ))}
 
       <div className="foot">
-        <button className="link" onClick={onSettings}>Ayarlar</button>
-        <button className="link" onClick={onShortcuts}>Kısayollar</button>
+        <button className="link" onClick={onSettings}>{t('Ayarlar')}</button>
+        <button className="link" onClick={onShortcuts}>{t('Kısayollar')}</button>
       </div>
     </>
   );

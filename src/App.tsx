@@ -31,10 +31,11 @@ import { MODES, useChat } from './hooks/useChat';
 import type { AcpAgentInfo, Checkpoint, IdeContext } from './types';
 import { baseName, isAbs, joinPath, pathKey, samePath } from './paths';
 import { ZOOM_KEYS, zoomStep } from './theme';
+import { t } from './i18n';
 
 type Panel = 'terminal' | 'problems' | 'debug';
 type PaneTab = 'changes' | 'plan' | 'panel' | 'browser' | 'diff' | 'editor';
-const VIEW_LABEL: Record<ChatView, string> = { ozet: 'Özet', normal: 'Normal', detay: 'Ayrıntılı' };
+const VIEW_LABEL: Record<ChatView, string> = { ozet: t('Özet'), normal: 'Normal', detay: t('Ayrıntılı') };
 const lineAt = (line: number) => ({ startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 });
 
 /** Genişlikler (px): kenar çubuğu, sohbet düzeninde sağ panel, editör düzeninde sohbet sütunu, alt panel yüksekliği. */
@@ -68,19 +69,19 @@ const Splitter: React.FC<{ axis: 'x' | 'y'; className?: string; onDrag: (delta: 
 // Değiştirilebilen uygulama kısayolları; tuş KeyboardEvent.code ile tutulur (klavye düzeninden bağımsız).
 // term: terminal odaktayken de çalışır (diğerleri kabuğun Ctrl tuşlarına kalır).
 const BINDABLE = [
-  { id: 'newChat', label: 'Yeni sohbet', def: ['Ctrl+KeyN'] },
-  { id: 'mode', label: 'Sohbet ya da editör düzeni', def: ['Ctrl+KeyE'] },
-  { id: 'pane', label: 'Paneli aç ya da kapat · editörde böl', def: ['Ctrl+Backslash'] },
-  { id: 'view', label: 'Görünümü değiştir', def: ['Ctrl+KeyO'] },
-  { id: 'quickOpen', label: 'Dosya aç', def: ['Ctrl+KeyP'], term: true },
-  { id: 'palette', label: 'Komut paleti', def: ['Ctrl+Shift+KeyP'], term: true },
+  { id: 'newChat', label: t('Yeni sohbet'), def: ['Ctrl+KeyN'] },
+  { id: 'mode', label: t('Sohbet ya da editör düzeni'), def: ['Ctrl+KeyE'] },
+  { id: 'pane', label: t('Paneli aç ya da kapat · editörde böl'), def: ['Ctrl+Backslash'] },
+  { id: 'view', label: t('Görünümü değiştir'), def: ['Ctrl+KeyO'] },
+  { id: 'quickOpen', label: t('Dosya aç'), def: ['Ctrl+KeyP'], term: true },
+  { id: 'palette', label: t('Komut paleti'), def: ['Ctrl+Shift+KeyP'], term: true },
   { id: 'terminal', label: 'Terminal', def: ['Ctrl+Backquote', 'Ctrl+KeyJ'], term: true },
-  { id: 'search', label: 'Projede ara', def: ['Ctrl+Shift+KeyF'], term: true },
+  { id: 'search', label: t('Projede ara'), def: ['Ctrl+Shift+KeyF'], term: true },
   { id: 'git', label: 'Git', def: ['Ctrl+Shift+KeyG'], term: true },
-  { id: 'files', label: 'Dosyalar', def: ['Ctrl+Shift+KeyE'], term: true },
-  { id: 'problems', label: 'Sorunlar', def: ['Ctrl+Shift+KeyM'], term: true },
-  { id: 'debug', label: 'Hata ayıklama paneli', def: ['Ctrl+Shift+KeyD'], term: true },
-  { id: 'keys', label: 'Bu liste', def: ['Ctrl+Slash'] },
+  { id: 'files', label: t('Dosyalar'), def: ['Ctrl+Shift+KeyE'], term: true },
+  { id: 'problems', label: t('Sorunlar'), def: ['Ctrl+Shift+KeyM'], term: true },
+  { id: 'debug', label: t('Hata ayıklama paneli'), def: ['Ctrl+Shift+KeyD'], term: true },
+  { id: 'keys', label: t('Bu liste'), def: ['Ctrl+Slash'] },
 ] as const;
 type BindId = (typeof BINDABLE)[number]['id'];
 const CODE_LABEL: Record<string, string> = { Backslash: '\\', Backquote: '`', Slash: '/', Minus: '-', Equal: '=', Comma: ',', Period: '.', Semicolon: ';', Quote: "'", BracketLeft: '[', BracketRight: ']' };
@@ -89,8 +90,8 @@ const comboOf = (e: KeyboardEvent) => `${e.ctrlKey ? 'Ctrl+' : ''}${e.shiftKey ?
 const showCombo = (c: string) => c.split('+').map(p => CODE_LABEL[p] ?? p.replace(/^(Key|Digit)/, '')).join(' ');
 
 const FIXED: [string, string][] = [
-  ['Önceki ya da sonraki sohbet', 'Alt ↑ ↓'], ['Dosyayı kaydet', 'Ctrl S'], ['Satır içi düzenle', 'Ctrl K'], ['Markdown önizleme', 'Ctrl Shift V'],
-  ['Hata ayıklama', 'F5 · F9'], ['Yakınlaştır · uzaklaştır · sıfırla', 'Ctrl = · Ctrl - · Ctrl 0'], ['İzin modu', 'Shift Tab'], ['Ajanı durdur · zaman çizelgesi', 'Esc · Esc Esc'],
+  [t('Önceki ya da sonraki sohbet'), 'Alt ↑ ↓'], [t('Dosyayı kaydet'), 'Ctrl S'], [t('Satır içi düzenle'), 'Ctrl K'], [t('Markdown önizleme'), 'Ctrl Shift V'],
+  [t('Hata ayıklama'), 'F5 · F9'], [t('Yakınlaştır · uzaklaştır · sıfırla'), 'Ctrl = · Ctrl - · Ctrl 0'], [t('İzin modu'), 'Shift Tab'], [t('Ajanı durdur · zaman çizelgesi'), 'Esc · Esc Esc'],
 ];
 const kbds = (keys: string) => keys.split(' ').map((k, i) => (k === '·' ? <span key={i}> · </span> : <kbd key={i}>{k}</kbd>));
 
@@ -136,7 +137,9 @@ function App() {
   const keysRef = useRef<HTMLDialogElement>(null);
   const problems = useProblems(root);
   const counts = countProblems(problems);
-  const git = useGit(root);
+  const [gitPick, setGitPick] = useState<string | null>(null);
+  const gitRoot = gitPick && roots.some(r => samePath(r, gitPick)) ? gitPick : root;
+  const git = useGit(gitRoot);
   const isIde = mode === 'ide';
 
   useEffect(() => keep('sagent.layout2', layout), [layout]);
@@ -203,7 +206,7 @@ function App() {
   const workRoot = chat.worktree?.path ?? root;
   const background = Object.entries(chat.busy).filter(([id]) => id !== chat.chatId).map(([, s]) => s);
   const current = sessions.find(s => s.id === chat.chatId);
-  const title = current?.title ?? 'Yeni sohbet';
+  const title = current?.title ?? t('Yeni sohbet');
   const todos = latestTodos(chat.messages);
   /** Değişiklikler panelindeki incelenmemiş dosya sayısı (worktree sohbetinde kopyanınki). */
   const [unreviewed, setUnreviewed] = useState(0);
@@ -223,6 +226,9 @@ function App() {
     return !!s;
   };
   const focusComposer = () => requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus());
+  const addToComposer = (text: string) => { chat.setInput(chat.input.trim() ? `${chat.input.trimEnd()}
+
+${text}` : text); focusComposer(); };
   const newChat = (folder?: string) => {
     if (!enter(folder)) return;
     chat.loadChat(null, []);
@@ -348,12 +354,12 @@ function App() {
   const reviewInline = async (paths: string[]) => {
     showPane('editor');
     const n = await editorRef.current?.review(await chat.turnBase(paths));
-    if (!n) chat.setNotice({ kind: 'info', text: 'Editörde incelenecek fark kalmadı (değişiklikler kabul edilmiş ya da dosyalar ikili).' });
+    if (!n) chat.setNotice({ kind: 'info', text: t('Editörde incelenecek fark kalmadı (değişiklikler kabul edilmiş ya da dosyalar ikili).') });
   };
 
   const handleApplyCode = (code: string) => {
     if (editorRef.current?.applyCode(code)) showPane('editor');
-    else chat.setNotice({ kind: 'info', text: 'Önce editörde bir dosya aç; kod onun yerine yazılır (Ctrl+Z ile geri alınır).' });
+    else chat.setNotice({ kind: 'info', text: t('Önce editörde bir dosya aç; kod onun yerine yazılır (Ctrl+Z ile geri alınır).') });
   };
 
   const runInTerminal = (cmd: string) => {
@@ -373,8 +379,8 @@ function App() {
   );
   const switcher = (
     <span className="seg seg--panel">
-      {([['terminal', 'Terminal'], ['problems', `Sorunlar${counts.errors + counts.warnings ? ` ${counts.errors + counts.warnings}` : ''}`],
-        ['debug', debug.status === 'idle' ? 'Hata ayıklama' : debug.status === 'paused' ? 'Duraklatıldı' : 'Hata ayıklanıyor']] as const).map(([p, label]) => (
+      {([['terminal', 'Terminal'], ['problems', t('Sorunlar') + (counts.errors + counts.warnings ? ` ${counts.errors + counts.warnings}` : '')],
+        ['debug', debug.status === 'idle' ? t('Hata ayıklama') : debug.status === 'paused' ? t('Duraklatıldı') : t('Hata ayıklanıyor')]] as const).map(([p, label]) => (
         <button key={p} aria-pressed={bottom === p} onClick={() => setBottom(p)}>{label}</button>
       ))}
     </span>
@@ -385,29 +391,29 @@ function App() {
   /** Komut paleti (Ctrl+Shift+P). Sohbet komutları giriş kutusuna yazılır; yazılı metin argüman olarak kalır (/ menüsü gibi). */
   const keyLabel = (id: BindId) => binds(id).map(c => showCombo(c).replaceAll(' ', '+'))[0];
   const commands: PaletteCommand[] = [
-    { label: 'Yeni sohbet', keys: keyLabel('newChat'), run: () => newChat() },
-    { label: "Worktree'de yeni sohbet", run: chat.newWorktreeChat },
-    { label: isIde ? 'Sohbet düzenine geç' : 'Editör düzenine geç', keys: keyLabel('mode'), run: () => switchMode(isIde ? 'chat' : 'ide') },
-    ...(!isIde ? [{ label: 'Paneli aç ya da kapat', keys: keyLabel('pane'), run: () => setPaneOpen(o => !o) }] : []),
-    { label: 'Editörü böl', run: () => { showPane('editor'); editorRef.current?.toggleSplit(); } },
-    ...(Object.keys(VIEW_LABEL) as ChatView[]).map(v => ({ label: `Görünüm: ${VIEW_LABEL[v]}`, run: () => setView(v) })),
+    { label: t('Yeni sohbet'), keys: keyLabel('newChat'), run: () => newChat() },
+    { label: t('Worktree\'de yeni sohbet'), run: chat.newWorktreeChat },
+    { label: isIde ? t('Sohbet düzenine geç') : t('Editör düzenine geç'), keys: keyLabel('mode'), run: () => switchMode(isIde ? 'chat' : 'ide') },
+    ...(!isIde ? [{ label: t('Paneli aç ya da kapat'), keys: keyLabel('pane'), run: () => setPaneOpen(o => !o) }] : []),
+    { label: t('Editörü böl'), run: () => { showPane('editor'); editorRef.current?.toggleSplit(); } },
+    ...(Object.keys(VIEW_LABEL) as ChatView[]).map(v => ({ label: t('Görünüm: {0}', VIEW_LABEL[v]), run: () => setView(v) })),
     { label: 'Terminal', keys: keyLabel('terminal'), run: () => togglePanel('terminal') },
-    { label: 'Sorunlar', keys: keyLabel('problems'), run: () => togglePanel('problems') },
-    { label: 'Hata ayıklama', keys: keyLabel('debug'), run: () => togglePanel('debug') },
-    { label: 'Sohbetler', run: () => showSide('chats') },
-    { label: 'Dosyalar', keys: keyLabel('files'), run: () => showSide('files') },
-    { label: 'Projede ara', keys: keyLabel('search'), run: () => showSide('search') },
+    { label: t('Sorunlar'), keys: keyLabel('problems'), run: () => togglePanel('problems') },
+    { label: t('Hata ayıklama'), keys: keyLabel('debug'), run: () => togglePanel('debug') },
+    { label: t('Sohbetler'), run: () => showSide('chats') },
+    { label: t('Dosyalar'), keys: keyLabel('files'), run: () => showSide('files') },
+    { label: t('Projede ara'), keys: keyLabel('search'), run: () => showSide('search') },
     { label: 'Git', keys: keyLabel('git'), run: () => showSide('git') },
-    { label: 'Testler', run: () => showSide('tests') },
-    { label: 'Değişiklikler', run: () => showPane('changes') },
+    { label: t('Testler'), run: () => showSide('tests') },
+    { label: t('Değişiklikler'), run: () => showPane('changes') },
     { label: 'Plan', run: () => showPane('plan') },
-    { label: 'Tarayıcı', run: () => showPane('browser') },
-    { label: 'Zaman çizelgesi', keys: 'Esc Esc', run: openTimeline },
-    { label: 'Klasör ekle ve aç', run: addFolder },
-    { label: 'Klavye kısayolları', keys: keyLabel('keys'), run: () => keysRef.current?.showModal() },
-    ...MODES.map(m => ({ label: `İzin modu: ${m.label}`, keys: m.value === permMode ? 'şu an' : undefined, run: () => updateSetting('permissionMode', m.value) })),
-    { label: 'Ayarlar', run: () => settingsAt() },
-    ...SETTINGS_TABS.map(([id, label]) => ({ label: `Ayarlar: ${label}`, run: () => settingsAt(id) })),
+    { label: t('Tarayıcı'), run: () => showPane('browser') },
+    { label: t('Zaman çizelgesi'), keys: 'Esc Esc', run: openTimeline },
+    { label: t('Klasör ekle ve aç'), run: addFolder },
+    { label: t('Klavye kısayolları'), keys: keyLabel('keys'), run: () => keysRef.current?.showModal() },
+    ...MODES.map(m => ({ label: t('İzin modu: {0}', m.label), keys: m.value === permMode ? t('şu an') : undefined, run: () => updateSetting('permissionMode', m.value) })),
+    { label: t('Ayarlar'), run: () => settingsAt() },
+    ...SETTINGS_TABS.map(([id, label]) => ({ label: t('Ayarlar: {0}', label), run: () => settingsAt(id) })),
     ...BUILTIN.map(c => ({ label: `/${c.name} · ${c.description}`, run: () => { chat.setInput(`/${c.name} ${chat.input.trimStart()}`); focusComposer(); } })),
   ];
 
@@ -417,11 +423,11 @@ function App() {
       style={{ gridTemplateColumns: isIde ? `${layout.side}px minmax(0, 1fr) ${layout.center}px` : `${layout.side}px minmax(0, 1fr) ${paneShown ? layout.pane : 0}px` }}
     >
       <header className="titlebar">
-        <span className="brand">Sagent</span>
-        <button className="cmdk" onClick={() => setQuickOpen(root ? '' : '>')} title="Dosya aç (Ctrl+P) · komutlar (Ctrl+Shift+P)">
+        <span className="brand">{t('Sagent')}</span>
+        <button className="cmdk" onClick={() => setQuickOpen(root ? '' : '>')} title={t('Dosya aç (Ctrl+P) · komutlar (Ctrl+Shift+P)')}>
           <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3.5 3.5" /></svg>
-          <span className="tt">{root ? `${baseName(root)} içinde dosya aç` : 'Komut ara'}</span>
-          {root ? <><kbd>Ctrl</kbd><kbd>P</kbd></> : <><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>P</kbd></>}
+          <span className="tt">{root ? t('{0} içinde dosya aç', baseName(root)) : t('Komut ara')}</span>
+          {root ? <><kbd>{t('Ctrl')}</kbd><kbd>{t('P')}</kbd></> : <><kbd>{t('Ctrl')}</kbd><kbd>{t('Shift')}</kbd><kbd>{t('P')}</kbd></>}
         </button>
       </header>
 
@@ -436,11 +442,11 @@ function App() {
               roots={roots}
               focusKey={searchFocus}
               onOpen={openFile}
-              transform={(p, fn) => editorRef.current?.transform(p, fn) ?? Promise.resolve('Editör hazır değil.')}
+              transform={(p, fn) => editorRef.current?.transform(p, fn) ?? Promise.resolve(t('Editör hazır değil.'))}
             />
           )}
           tests={root && <TestPanel roots={roots} visible={sideTab === 'tests'} onOpen={(p, line) => openFile(p, lineAt(line))} runInTerminal={runInTerminal} />}
-          git={root && <GitPanel root={root} git={git} onOpen={p => openFile(p)} onDiff={d => { setDiff(d); showPane('diff'); }} />}
+          git={gitRoot && <GitPanel key={gitRoot} root={gitRoot} roots={roots} onRoot={setGitPick} git={git} onOpen={p => openFile(p)} onDiff={d => { setDiff(d); showPane('diff'); }} onPrompt={addToComposer} />}
           sessions={sessions}
           folders={folders}
           currentSessionId={chat.chatId}
@@ -457,7 +463,7 @@ function App() {
           onDeleteSession={async id => {
             const s = await loadSession(id);
             chat.discard(id);
-            if (s?.worktree && window.confirm(`Bu sohbetin worktree'si (${s.worktree.branch}) de silinsin mi?\n\nProjeye birleştirilmemiş değişiklikler kaybolur.`)) await window.sagentAPI.worktreeRemove(s.worktree);
+            if (s?.worktree && window.confirm(t('Bu sohbetin worktree\'si ({0}) de silinsin mi?\n\nProjeye birleştirilmemiş değişiklikler kaybolur.', s.worktree.branch))) await window.sagentAPI.worktreeRemove(s.worktree);
             await deleteSession(id);
           }}
           onNewChat={newChat}
@@ -484,35 +490,38 @@ function App() {
                   {git.status.branch}{git.status.ahead ? ` ↑${git.status.ahead}` : ''}{git.status.behind ? ` ↓${git.status.behind}` : ''}
                 </button>
               )}
-              {chat.worktree && <span className="chip run" title={chat.worktree.path}>worktree · {chat.worktree.branch}</span>}
+              {chat.worktree && <span className="chip run" title={chat.worktree.path}>{t('worktree ·')} {chat.worktree.branch}</span>}
               {background.length > 0 && (
-                <button className={`chip ${background.includes('ask') ? 'wait' : 'run'}`} onClick={() => showSide('chats')} title="Başka sohbetlerde çalışan ajanlar">
-                  {background.includes('ask') ? 'onay bekleyen sohbet var' : `${background.length} sohbet çalışıyor`}
+                <button className={`chip ${background.includes('ask') ? 'wait' : 'run'}`} onClick={() => showSide('chats')} title={t('Başka sohbetlerde çalışan ajanlar')}>
+                  {background.includes('ask') ? t('onay bekleyen sohbet var') : t('{0} sohbet çalışıyor', background.length)}
                 </button>
               )}
             </span>
           </div>
           {chat.worktree && !chat.running && (
             <>
-              <button className="b xs" onClick={chat.mergeWorktree} title="Worktree'deki değişiklikleri projeye al (hazırlanmış/staged olarak)">Birleştir</button>
-              <button className="b xs ghost" onClick={chat.removeWorktree} title="Worktree'yi ve dalını sil">Worktree'yi sil</button>
+              <button className="b xs" onClick={chat.mergeWorktree} title={t('Worktree\'deki değişiklikleri projeye al (hazırlanmış/staged olarak)')}>{t('Birleştir')}</button>
+              <button className="b xs ghost" onClick={chat.removeWorktree} title={t('Worktree\'yi ve dalını sil')}>{t('Worktree\'yi sil')}</button>
             </>
           )}
-          <div className="seg" title="Sohbet ya da editör düzeni (Ctrl+E)">
-            <button aria-pressed={!isIde} onClick={() => switchMode('chat')}>Sohbet</button>
-            <button aria-pressed={isIde} onClick={() => switchMode('ide')}>Editör</button>
+          <div className="seg" title={t('Sohbet ya da editör düzeni (Ctrl+E)')}>
+            <button aria-pressed={!isIde} onClick={() => switchMode('chat')}>{t('Sohbet')}</button>
+            <button aria-pressed={isIde} onClick={() => switchMode('ide')}>{t('Editör')}</button>
           </div>
           {!isIde && (
-            <select className="gsel" value={view} onChange={e => setView(e.target.value as ChatView)} aria-label="Görünüm" title="Görünüm (Ctrl+O)">
-              {(Object.keys(VIEW_LABEL) as ChatView[]).map(v => <option key={v} value={v}>{VIEW_LABEL[v]} görünüm</option>)}
+            <select className="gsel" value={view} onChange={e => setView(e.target.value as ChatView)} aria-label={t('Görünüm')} title={t('Görünüm (Ctrl+O)')}>
+              {(Object.keys(VIEW_LABEL) as ChatView[]).map(v => <option key={v} value={v}>{VIEW_LABEL[v]} {t('görünüm')}</option>)}
             </select>
           )}
-          <button className="ib" onClick={openTimeline} title="Zaman çizelgesi: önceki mesaja git, oradan dallan ya da geri al (Esc Esc)" aria-label="Zaman çizelgesi">
+          <button className="ib" onClick={openTimeline} title={t('Zaman çizelgesi: önceki mesaja git, oradan dallan ya da geri al (Esc Esc)')} aria-label={t('Zaman çizelgesi')}>
             <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9M2.5 2.5v2.6h2.6M8 5v3.2l2 1.3" /></svg>
           </button>
+          <button className="ib" aria-pressed={paneShown && paneTab === 'browser'} onClick={() => (paneOpen && paneTab === 'browser' && !isIde ? setPaneOpen(false) : showPane('browser'))} title={t('Tarayıcı paneli')} aria-label={t('Tarayıcı paneli')}>
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6" /><path d="M2 8h12M8 2c1.8 1.7 2.6 3.7 2.6 6S9.8 12.3 8 14M8 2C6.2 3.7 5.4 5.7 5.4 8s.8 4.3 2.6 6" /></svg>
+          </button>
           {!isIde && (
-            <button className="b ghost" aria-pressed={paneOpen} onClick={() => setPaneOpen(o => !o)} title="Paneli aç ya da kapat (Ctrl+\)">
-              Panel{!paneOpen && unreviewed > 0 && <span className="n">{unreviewed}</span>}
+            <button className="b ghost" aria-pressed={paneOpen} onClick={() => setPaneOpen(o => !o)} title={t('Paneli aç ya da kapat (Ctrl+\\)')}>
+              {t('Panel')}{!paneOpen && unreviewed > 0 && <span className="n">{unreviewed}</span>}
             </button>
           )}
         </header>
@@ -555,10 +564,10 @@ function App() {
         ))}
         {chat.goal && (
           <div className="chat-goal" title={chat.goal.text}>
-            <span className="chat-goal-label">Hedef</span>
+            <span className="chat-goal-label">{t('Hedef')}</span>
             <span className="chat-goal-text">{chat.goal.text}</span>
-            <span className="chat-goal-check">{chat.goal.check ? `denetim: ${chat.goal.check}` : 'model denetler'}</span>
-            <button className="ib" onClick={chat.clearGoal} disabled={chat.running} title={chat.running ? 'Önce ajanı durdur' : 'Hedefi kaldır'} aria-label="Hedefi kaldır">✕</button>
+            <span className="chat-goal-check">{chat.goal.check ? t('denetim: {0}', chat.goal.check) : t('model denetler')}</span>
+            <button className="ib" onClick={chat.clearGoal} disabled={chat.running} title={chat.running ? t('Önce ajanı durdur') : t('Hedefi kaldır')} aria-label={t('Hedefi kaldır')}>✕</button>
           </div>
         )}
         <ChatInput
@@ -603,23 +612,23 @@ function App() {
       <Splitter axis="x" className="splitter--pane" onDrag={d => (isIde ? resize('center', -d) : resize('pane', -d))} />
       <aside className="pane">
         <div className="tabs" role="tablist">
-          {tab('changes', 'Değişiklikler', unreviewed > 0 && <span className="n w">{unreviewed}</span>)}
+          {tab('changes', t('Değişiklikler'), unreviewed > 0 && <span className="n w">{unreviewed}</span>)}
           {tab('plan', 'Plan', todos && <span className="n">{todos.filter(t => t.status === 'completed').length}/{todos.length}</span>)}
           {!isIde && tab('panel', 'Terminal')}
-          {tab('browser', 'Tarayıcı')}
+          {tab('browser', t('Tarayıcı'))}
           {diff && (
             <span className="ftab">
-              <button className="tab" role="tab" aria-selected={paneTab === 'diff'} onClick={() => showPane('diff')} title={diff.title}>Fark · {baseName(diff.path)}</button>
-              <button className="tx" onClick={() => { setDiff(null); if (paneTab === 'diff') setPaneTab('changes'); }} aria-label="Farkı kapat">✕</button>
+              <button className="tab" role="tab" aria-selected={paneTab === 'diff'} onClick={() => showPane('diff')} title={diff.title}>{t('Fark ·')} {baseName(diff.path)}</button>
+              <button className="tx" onClick={() => { setDiff(null); if (paneTab === 'diff') setPaneTab('changes'); }} aria-label={t('Farkı kapat')}>✕</button>
             </span>
           )}
           <span className="tsep" />
           <span ref={setTabsHost} className="fhost" />
-          <button className="ib" onClick={() => { showPane('editor'); editorRef.current?.toggleSplit(); }} title="Editörü böl (Ctrl+\ editör düzeninde)" aria-label="Editörü böl">
+          <button className="ib" onClick={() => { showPane('editor'); editorRef.current?.toggleSplit(); }} title={t('Editörü böl (Ctrl+\\ editör düzeninde)')} aria-label={t('Editörü böl')}>
             <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.5" /><path d="M8 2.5v11" /></svg>
           </button>
           {!isIde && (
-            <button className="ib" onClick={() => setPaneOpen(false)} title="Paneli kapat (Ctrl+\)" aria-label="Paneli kapat">✕</button>
+            <button className="ib" onClick={() => setPaneOpen(false)} title={t('Paneli kapat (Ctrl+\\)')} aria-label={t('Paneli kapat')}>✕</button>
           )}
         </div>
         <div className="pmain">
@@ -630,9 +639,7 @@ function App() {
                 active={paneShown && paneTab === 'changes'}
                 messages={chat.messages}
                 onOpen={openFile}
-                onComments={text => { chat.setInput(chat.input.trim() ? `${chat.input.trimEnd()}
-
-${text}` : text); focusComposer(); }}
+                onComments={addToComposer}
                 onRunInTerminal={runInTerminal}
                 onCount={setUnreviewed}
               />
@@ -644,6 +651,7 @@ ${text}` : text); focusComposer(); }}
               <Editor
                 ref={editorRef}
                 root={root}
+                roots={roots}
                 tabsHost={tabsHost}
                 shown={paneShown && paneTab === 'editor'}
                 onShow={() => showPane('editor')}
@@ -676,17 +684,17 @@ ${text}` : text); focusComposer(); }}
 
       <footer className="statusbar">
         {root && (
-          <button onClick={() => togglePanel('problems')} title="Sorunlar (Ctrl+Shift+M)">
+          <button onClick={() => togglePanel('problems')} title={t('Sorunlar (Ctrl+Shift+M)')}>
             <span className={counts.errors ? 'r' : ''}>⨯ {counts.errors}</span>
             <span className={counts.warnings ? 'w' : ''}>⚠ {counts.warnings}</span>
           </button>
         )}
         {debug.status !== 'idle' && (
-          <button className="run" onClick={() => showPanel('debug')}>{debug.status === 'paused' ? 'Duraklatıldı' : 'Hata ayıklanıyor'}</button>
+          <button className="run" onClick={() => showPanel('debug')}>{debug.status === 'paused' ? t('Duraklatıldı') : t('Hata ayıklanıyor')}</button>
         )}
         <span className="sp" />
-        {cursor && paneShown && paneTab === 'editor' && <><span>Sat {cursor.line}, Süt {cursor.col}</span><span>{cursor.lang}</span></>}
-        <button onClick={() => setQuickOpen('>')} title="Komut paleti (Ctrl+Shift+P)">Komutlar</button>
+        {cursor && paneShown && paneTab === 'editor' && <><span>{t('Sat')} {cursor.line}{t(', Süt')} {cursor.col}</span><span>{cursor.lang}</span></>}
+        <button onClick={() => setQuickOpen('>')} title={t('Komut paleti (Ctrl+Shift+P)')}>{t('Komutlar')}</button>
       </footer>
 
       {quickOpen !== null && <QuickOpen roots={roots} initial={quickOpen} commands={commands} onOpen={openFile} onClose={() => setQuickOpen(null)} />}
@@ -697,9 +705,9 @@ ${text}` : text); focusComposer(); }}
         onKeyDown={record} onCancel={e => { if (recording) e.preventDefault(); }} onClose={() => setRecording(null)}
       >
         <div className="dh">
-          <b id="keys-title">Klavye kısayolları</b>
-          {Object.keys(settings.keybindings ?? {}).length > 0 && <button className="b ghost" onClick={() => updateSetting('keybindings', {})}>Varsayılanlar</button>}
-          <button className="b ghost" onClick={() => keysRef.current?.close()}>Kapat</button>
+          <b id="keys-title">{t('Klavye kısayolları')}</b>
+          {Object.keys(settings.keybindings ?? {}).length > 0 && <button className="b ghost" onClick={() => updateSetting('keybindings', {})}>{t('Varsayılanlar')}</button>}
+          <button className="b ghost" onClick={() => keysRef.current?.close()}>{t('Kapat')}</button>
         </div>
         <table>
           <tbody>
@@ -707,8 +715,8 @@ ${text}` : text); focusComposer(); }}
               <tr key={b.id}>
                 <td>{b.label}</td>
                 <td>
-                  <button className={`rebind ${recording === b.id ? 'on' : ''}`} title="Değiştirmek için tıkla, sonra Ctrl'li yeni tuşa bas (Esc vazgeçer)" onClick={() => setRecording(recording === b.id ? null : b.id)}>
-                    {recording === b.id ? 'Tuşa bas…' : binds(b.id).length ? kbds(binds(b.id).map(showCombo).join(' · ')) : '—'}
+                  <button className={`rebind ${recording === b.id ? 'on' : ''}`} title={t('Değiştirmek için tıkla, sonra Ctrl\'li yeni tuşa bas (Esc vazgeçer)')} onClick={() => setRecording(recording === b.id ? null : b.id)}>
+                    {recording === b.id ? t('Tuşa bas…') : binds(b.id).length ? kbds(binds(b.id).map(showCombo).join(' · ')) : '—'}
                   </button>
                 </td>
               </tr>

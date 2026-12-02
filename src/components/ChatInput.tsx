@@ -5,6 +5,7 @@ import { Markdown } from './MessageBubble';
 import { baseName, dirName, ideLabel, joinPath, rankFiles, samePath } from '../paths';
 import { fold } from '../text';
 import { listWorkspaceFiles } from '../hooks/useProject';
+import { t } from '../i18n';
 
 interface ChatInputProps {
   input: string;
@@ -61,31 +62,32 @@ const atKey = (it: AtItem) => ('chat' in it ? it.chat.id : 'resource' in it ? `$
 
 interface Command { name: string; description: string; hint?: string }
 export const BUILTIN: Command[] = [
-  { name: 'clear', description: 'Sohbeti temizle' },
-  { name: 'compact', description: 'Konuşmayı özetle', hint: '[odak]' },
-  { name: 'goal', description: 'Hedef sağlanana kadar çalış (`komut` 0 ile bitene kadar ya da model onaylayana kadar); clear kaldırır', hint: '<hedef> | clear' },
-  { name: 'init', description: 'Kod tabanını incele, CLAUDE.md yaz (varsa iyileştir)', hint: '[ek istek]' },
-  { name: 'memory', description: 'Hafıza dosyasını editörde aç', hint: '[proje|yerel|kullanıcı|oto]' },
-  { name: 'model', description: 'Modeli değiştir (adın bir kısmı yeter) ya da yüklü modelleri listele', hint: '[ad]' },
-  { name: 'context', description: 'Bağlamın neyle dolduğunu göster (talimatlar, araçlar, hafıza, mesajlar)' },
-  { name: 'export', description: 'Sohbeti Markdown dosyasına kaydet', hint: '[dosya.md]' },
-  { name: 'output-style', description: 'Yanıt stilini seç (Explanatory, Learning ya da kendi stilin)', hint: '[ad]' },
-  { name: 'review', description: 'Değişiklikleri incele: commit edilmemişler (yoksa son commit) ya da bir dal / a..b aralığı', hint: '[dal|a..b] [odak]' },
-  { name: 'best-of-n', description: "Aynı görevi N ayrı worktree'de paralel dene; sonuçları karşılaştırıp birini projeye al", hint: '<N> <görev>' },
-  { name: 'tasks', description: 'Arka plan komutları, alt ajanlar ve zamanlanmış istemler; listele ya da durdur', hint: '[stop <id>]' },
-  { name: 'loop', description: 'İstemi şimdi ve sonra aralıkla tekrar çalıştır (varsayılan 10m)', hint: '[5m|2h|1d] <istem>' },
-  { name: 'btw', description: 'Yan soru: konuşmaya eklenmez, araç kullanmaz; ajan çalışırken de sorulur', hint: '<soru>' },
-  { name: 'permissions', description: 'İzin kurallarını düzenle (izin ver / sor / engelle)' },
-  { name: 'mcp', description: 'MCP sunucuları: durum, onay, giriş/çıkış' },
-  { name: 'agents', description: 'Alt ajanlar (.claude/agents) ve dış ajanlar (Claude Code, Codex, Gemini CLI…)' },
-  { name: 'plugin', description: "Plugin'leri ve pazar yerlerini yönet (Claude Code ile ortak)" },
+  { name: 'clear', description: t('Sohbeti temizle') },
+  { name: 'compact', description: t('Konuşmayı özetle'), hint: '[odak]' },
+  { name: 'goal', description: t('Hedef sağlanana kadar çalış (`komut` 0 ile bitene kadar ya da model onaylayana kadar); clear kaldırır'), hint: t('<hedef> | clear') },
+  { name: 'init', description: t('Kod tabanını incele, CLAUDE.md yaz (varsa iyileştir)'), hint: '[ek istek]' },
+  { name: 'spec', description: t('Spec odaklı geliştirme: gereksinimler → tasarım → görevler (.sagent/specs), sonra görevleri sırayla uygula; her /spec bir sonraki adım'), hint: t('<özellik> | [ad] [all]') },
+  { name: 'memory', description: t('Hafıza dosyasını editörde aç'), hint: t('[proje|yerel|kullanıcı|oto]') },
+  { name: 'model', description: t('Modeli değiştir (adın bir kısmı yeter) ya da yüklü modelleri listele'), hint: t('[ad]') },
+  { name: 'context', description: t('Bağlamın neyle dolduğunu göster (talimatlar, araçlar, hafıza, mesajlar)') },
+  { name: 'export', description: t('Sohbeti Markdown dosyasına kaydet'), hint: t('[dosya.md]') },
+  { name: 'output-style', description: t('Yanıt stilini seç (Explanatory, Learning ya da kendi stilin)'), hint: t('[ad]') },
+  { name: 'review', description: t('Değişiklikleri incele: commit edilmemişler (yoksa son commit) ya da bir dal / a..b aralığı'), hint: '[dal|a..b] [odak]' },
+  { name: 'best-of-n', description: t('Aynı görevi N ayrı worktree\'de paralel dene; sonuçları karşılaştırıp birini projeye al'), hint: t('<N> <görev>') },
+  { name: 'tasks', description: t('Arka plan komutları, alt ajanlar ve zamanlanmış istemler; listele ya da durdur'), hint: '[stop <id>]' },
+  { name: 'loop', description: t('İstemi şimdi ve sonra aralıkla tekrar çalıştır (varsayılan 10m)'), hint: '[5m|2h|1d] <istem>' },
+  { name: 'btw', description: t('Yan soru: konuşmaya eklenmez, araç kullanmaz; ajan çalışırken de sorulur'), hint: t('<soru>') },
+  { name: 'permissions', description: t('İzin kurallarını düzenle (izin ver / sor / engelle)') },
+  { name: 'mcp', description: t('MCP sunucuları: durum, onay, giriş/çıkış') },
+  { name: 'agents', description: t('Alt ajanlar (.claude/agents) ve dış ajanlar (Claude Code, Codex, Gemini CLI…)') },
+  { name: 'plugin', description: t('Plugin\'leri ve pazar yerlerini yönet (Claude Code ile ortak)') },
 ];
 
 type NoteTarget = 'project' | 'local' | 'user';
 const NOTE_TARGETS: { target: NoteTarget; label: string; hint: string }[] = [
-  { target: 'project', label: 'Proje hafızası', hint: 'CLAUDE.md · depoya girer, ekiple paylaşılır' },
-  { target: 'local', label: 'Yerel proje hafızası', hint: 'CLAUDE.local.md · yalnız sende' },
-  { target: 'user', label: 'Kullanıcı hafızası', hint: '~/.claude/CLAUDE.md · tüm projeler' },
+  { target: 'project', label: t('Proje hafızası'), hint: t('CLAUDE.md · depoya girer, ekiple paylaşılır') },
+  { target: 'local', label: t('Yerel proje hafızası'), hint: t('CLAUDE.local.md · yalnız sende') },
+  { target: 'user', label: t('Kullanıcı hafızası'), hint: t('~/.claude/CLAUDE.md · tüm projeler') },
 ];
 
 export const ChatInput: React.FC<ChatInputProps> = ({
@@ -269,12 +271,12 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   };
 
   const pct = usage?.promptTokens && usage.contextTokens ? Math.round((usage.promptTokens / usage.contextTokens) * 100) : null;
-  const ttft = usage?.ttftMs !== undefined ? `${(usage.ttftMs / 1000).toFixed(1)} sn` : null;
+  const ttft = usage?.ttftMs !== undefined ? t('{0} sn', (usage.ttftMs / 1000).toFixed(1)) : null;
   const usageTitle = [
-    pct !== null && `Bağlam: ${usage!.promptTokens!.toLocaleString()} / ${usage!.contextTokens.toLocaleString()} token`,
-    ttft && `İlk token: ${ttft}. Konuşmanın başı değişmedikçe sunucu önceki hesabı (KV önbelleği) kullanır ve bu süre kısa kalır.`,
-    usage?.cachedTokens !== undefined && `Önbellekten: ${usage.cachedTokens.toLocaleString()} token`,
-    usage?.tps && `Son yanıt: ${usage.outputTokens?.toLocaleString()} token, ${usage.tps.toFixed(1)} token/sn (düşünme dahil, ilk tokenden sonra)`,
+    pct !== null && t('Bağlam: {0} / {1} token', usage!.promptTokens!.toLocaleString(), usage!.contextTokens.toLocaleString()),
+    ttft && t('İlk token: {0}. Konuşmanın başı değişmedikçe sunucu önceki hesabı (KV önbelleği) kullanır ve bu süre kısa kalır.', ttft),
+    usage?.cachedTokens !== undefined && t('Önbellekten: {0} token', usage.cachedTokens.toLocaleString()),
+    usage?.tps && t('Son yanıt: {0} token, {1} token/sn (düşünme dahil, ilk tokenden sonra)', usage.outputTokens?.toLocaleString(), usage.tps.toFixed(1)),
   ].filter(Boolean).join('\n');
 
   const item = (key: string, i: number, active: boolean, pick: () => void, body: React.ReactNode, el?: (el: HTMLButtonElement | null) => void) => (
@@ -297,7 +299,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           <div className="menu" role="listbox">
             {atItems.map((it, i) => item(atKey(it), i, i === selectedIndex, () => pickAt(it),
               'chat' in it
-                ? <>{it.chat.title}<span>geçmiş sohbet · {new Date(it.chat.updatedAt).toLocaleDateString()}</span></>
+                ? <>{it.chat.title}<span>{t('geçmiş sohbet ·')} {new Date(it.chat.updatedAt).toLocaleDateString()}</span></>
                 : 'resource' in it ? <>{it.resource.name}<span title={it.resource.description}>{it.resource.server}:{it.resource.uri}</span></>
                 : <>{baseName(it.file)}<span>{dirName(it.file)}</span></>,
               i === selectedIndex ? el => el?.scrollIntoView({ block: 'nearest' }) : undefined))}
@@ -317,7 +319,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         )}
         {noteTargets.length > 0 && (
           <div className="menu" role="listbox">
-            <div className="mh">Notu hangi hafızaya ekleyeyim?</div>
+            <div className="mh">{t('Notu hangi hafızaya ekleyeyim?')}</div>
             {noteTargets.map((t, i) => item(t.target, i, i === selectedIndex % noteTargets.length, () => onNote(t.target),
               <>{t.label}<span>{t.hint}</span></>))}
           </div>
@@ -326,21 +328,21 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         {btw && (
           <div className="btw">
             <div className="qh">
-              <span className="tt" title={btw.question}>/btw {btw.question}</span>
-              <button className="tx" onClick={onCloseBtw} title="Kapat (Esc)" aria-label="Kapat">✕</button>
+              <span className="tt" title={btw.question}>{t('/btw')} {btw.question}</span>
+              <button className="tx" onClick={onCloseBtw} title={t('Kapat (Esc)')} aria-label={t('Kapat')}>✕</button>
             </div>
             <div className="btw-body">
               {btw.error ? <span className="r">{btw.error}</span>
                 : btw.text ? <Markdown>{btw.text}</Markdown>
-                : <span className="status-line"><span className="status-spinner">✻</span> Yanıtlanıyor…</span>}
+                : <span className="status-line"><span className="status-spinner">✻</span> {t('Yanıtlanıyor…')}</span>}
             </div>
-            {btw.done && !btw.error && <div className="qh">Konuşmaya eklenmedi · Esc ile kapat</div>}
+            {btw.done && !btw.error && <div className="qh">{t('Konuşmaya eklenmedi · Esc ile kapat')}</div>}
           </div>
         )}
 
         {queued.length > 0 && (
           <div className="queue">
-            <div className="qh">Sırada · ajan bir sonraki adımda görecek</div>
+            <div className="qh">{t('Sırada · ajan bir sonraki adımda görecek')}</div>
             {queued.map((m, i) => <div key={m.id} className="qi"><span className="qn">{i + 1}</span><span className="qt">{m.content}</span></div>)}
           </div>
         )}
@@ -348,26 +350,26 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         {(attachedImage || contextFiles.length > 0 || contextChats.length > 0 || ide || element) && (
           <div className="attach">
             {attachedImage && (
-              <span className="chip"><img src={attachedImage} alt="Ek görsel" className="thumb" />görsel<button className="x" onClick={() => onImageAttach(null)} aria-label="Görseli kaldır">×</button></span>
+              <span className="chip"><img src={attachedImage} alt={t('Ek görsel')} className="thumb" />{t('görsel')}<button className="x" onClick={() => onImageAttach(null)} aria-label={t('Görseli kaldır')}>×</button></span>
             )}
             {element && (
-              <span className="chip" title={`${element.url}\n${element.selector}\nMesajla birlikte seçilen öğe olarak gider`}>
-                ◎ {element.selector.split(' > ').pop()}<button className="x" onClick={onDismissElement} title="Bu mesajda gönderme" aria-label="Öğeyi kaldır">×</button>
+              <span className="chip" title={t('{0}\n{1}\nMesajla birlikte seçilen öğe olarak gider', element.url, element.selector)}>
+                ◎ {element.selector.split(' > ').pop()}<button className="x" onClick={onDismissElement} title={t('Bu mesajda gönderme')} aria-label={t('Öğeyi kaldır')}>×</button>
               </span>
             )}
             {ide && (
-              <span className="chip run" title={`${ide.path}\nMesajla birlikte editör bağlamı olarak gider`}>
-                {ideLabel(ide)}<button className="x" onClick={onDismissIde} title="Bu mesajda gönderme" aria-label="Editör bağlamını kaldır">×</button>
+              <span className="chip run" title={t('{0}\nMesajla birlikte editör bağlamı olarak gider', ide.path)}>
+                {ideLabel(ide)}<button className="x" onClick={onDismissIde} title={t('Bu mesajda gönderme')} aria-label={t('Editör bağlamını kaldır')}>×</button>
               </span>
             )}
             {contextFiles.map(f => (
               <span key={f} className="chip" title={f}>
-                @{baseName(f)}<button className="x" onClick={() => onToggleContextFile(f)} aria-label={`${baseName(f)} kaldır`}>×</button>
+                @{baseName(f)}<button className="x" onClick={() => onToggleContextFile(f)} aria-label={t('{0} kaldır', baseName(f))}>×</button>
               </span>
             ))}
             {contextChats.map(c => (
-              <span key={c.id} className="chip" title={`Geçmiş sohbet: ${c.title}\nİçeriği mesajla birlikte modele gider`}>
-                {c.title}<button className="x" onClick={() => onToggleContextChat(c)} aria-label={`${c.title} kaldır`}>×</button>
+              <span key={c.id} className="chip" title={t('Geçmiş sohbet: {0}\nİçeriği mesajla birlikte modele gider', c.title)}>
+                {c.title}<button className="x" onClick={() => onToggleContextChat(c)} aria-label={t('{0} kaldır', c.title)}>×</button>
               </span>
             ))}
           </div>
@@ -379,65 +381,65 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           value={input}
           onChange={handleTextChange}
           onKeyDown={handleKeyDown}
-          aria-label="Mesaj"
+          aria-label={t('Mesaj')}
           placeholder={
-            !isConnected ? 'Model bağlı değil. Aşağıdan sağlayıcıyı seç.'
-            : running ? 'Ajan çalışıyor. Yazdığın mesaj sıraya girer, Esc durdurur.'
-            : 'Ne yapılsın? @ ile dosya, / ile komut ekle'
+            !isConnected ? t('Model bağlı değil. Aşağıdan sağlayıcıyı seç.')
+            : running ? t('Ajan çalışıyor. Yazdığın mesaj sıraya girer, Esc durdurur.')
+            : t('Ne yapılsın? @ ile dosya, / ile komut ekle')
           }
         />
         <div className="crow">
           <input type="file" accept="image/*" ref={fileInputRef} onChange={handleImageUpload} hidden id="image-upload" />
-          <button type="button" className="ib" onClick={() => fileInputRef.current?.click()} title="Görsel ekle" aria-label="Görsel ekle">
+          <button type="button" className="ib" onClick={() => fileInputRef.current?.click()} title={t('Görsel ekle')} aria-label={t('Görsel ekle')}>
             <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>
           </button>
           <select
             className={`gsel mode--${mode}`}
             value={mode}
             onChange={e => onModeChange(e.target.value as PermissionMode)}
-            aria-label="İzin modu"
-            title={`${MODES.find(m => m.value === mode)?.hint} (Shift+Tab ile değiştir)`}
+            aria-label={t('İzin modu')}
+            title={t('{0} (Shift+Tab ile değiştir)', MODES.find(m => m.value === mode)?.hint)}
           >
             {MODES.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
           </select>
-          <select className="gsel" value={agent} onChange={e => onAgentChange(e.target.value)} aria-label="Ajan" title="Sohbeti yürüten ajan (Ayarlar → Ajanlar: giriş ve özel ajanlar)">
-            <option value="">Sagent</option>
+          <select className="gsel" value={agent} onChange={e => onAgentChange(e.target.value)} aria-label={t('Ajan')} title={t('Sohbeti yürüten ajan (Ayarlar → Ajanlar: giriş ve özel ajanlar)')}>
+            <option value="">{t('Sagent')}</option>
             {agent && !agents.some(a => a.id === agent) && <option value={agent}>{agent}</option>}
             {agents.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
           </select>
           {running
-            ? <button type="button" className="b pri" onClick={onStop} title="Ajanı durdur (Esc)">Durdur</button>
-            : <button type="button" className="b pri" onClick={onSend} disabled={!input.trim() && !attachedImage}>Gönder</button>}
+            ? <button type="button" className="b pri" onClick={onStop} title={t('Ajanı durdur (Esc)')}>{t('Durdur')}</button>
+            : <button type="button" className="b pri" onClick={onSend} disabled={!input.trim() && !attachedImage}>{t('Gönder')}</button>}
         </div>
       </div>
       <div className="status">
-        <button className={`link ${model ? '' : 'r'}`} onClick={onSettings} title="Model ve sağlayıcı ayarları">{model ?? 'Model bağlı değil'}</button>
+        <button className={`link ${model ? '' : 'r'}`} onClick={onSettings} title={t('Model ve sağlayıcı ayarları')}>{model ?? t('Model bağlı değil')}</button>
         {!model && onStartAi && (
           <button
             className="link"
             disabled={startAi.busy}
-            title="Ollama'yı arka planda açar ve modeli yükler"
+            title={t('Ollama\'yı arka planda açar ve modeli yükler')}
             onClick={async () => { setStartAi({ busy: true }); const error = await onStartAi(); setStartAi(error ? { error } : { busy: true }); }}
           >
-            {startAi.busy ? 'Başlatılıyor…' : "▶ AI'ı başlat"}
+            {startAi.busy ? t('Başlatılıyor…') : t('▶ AI\'ı başlat')}
           </button>
         )}
         {model && onStopAi && (
           <button
             className="link"
             disabled={startAi.busy || running}
-            title={running ? 'Önce ajanı durdur' : "Ollama'yı kapatır, bellek boşalır"}
+            title={running ? t('Önce ajanı durdur') : t('Ollama\'yı kapatır, bellek boşalır')}
             onClick={async () => { setStartAi({ busy: true }); await onStopAi(); }}
           >
-            {startAi.busy ? 'Durduruluyor…' : "■ AI'ı durdur"}
+            {startAi.busy ? t('Durduruluyor…') : t('■ AI\'ı durdur')}
           </button>
         )}
         {!model && startAi.error && <span className="r" title={startAi.error}>{startAi.error}</span>}
         {pct !== null && (
-          <span className={pct >= 80 ? 'w' : ''} title={usageTitle}>Bağlam <span className="meter"><i style={{ width: `${Math.min(pct, 100)}%` }} /></span> %{pct}</span>
+          <span className={pct >= 80 ? 'w' : ''} title={usageTitle}>{t('Bağlam')} <span className="meter"><i style={{ width: `${Math.min(pct, 100)}%` }} /></span> %{pct}</span>
         )}
-        {ttft && <span title={usageTitle}>İlk token {ttft}</span>}
-        {usage?.tps && <span title={usageTitle}>{usage.tps.toFixed(1)} tok/s</span>}
+        {ttft && <span title={usageTitle}>{t('İlk token')} {ttft}</span>}
+        {usage?.tps && <span title={usageTitle}>{usage.tps.toFixed(1)} {t('tok/s')}</span>}
       </div>
     </div>
   );

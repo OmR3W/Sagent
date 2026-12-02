@@ -8,6 +8,7 @@ import type { DebugConfig, DebugEvent, DebugFrame, DebugVar } from '../src/types
 import { which } from './agent/lsp.ts'
 import { DAP_TYPES, dapStart, FILE_KINDS, type DapSession } from './dap.ts'
 import { killTree } from './agent/tools.ts'
+import { t } from './i18n.ts'
 
 // ponytail: tek oturum.
 // ponytail: alt süreçler (npm script, child_process) ve kaynak haritaları (derlenmiş TS/bundle) izlenmez.
@@ -35,7 +36,7 @@ let cur: Session | null = null
 let dap: DapSession | null = null
 
 function send(s: Session, method: string, params: object = {}): Promise<any> {
-  if (s.ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error('Oturum kapalı'))
+  if (s.ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error(t('Oturum kapalı')))
   const id = ++s.seq
   s.ws.send(JSON.stringify({ id, method, params }))
   return new Promise((res, rej) => s.pending.set(id, { res, rej }))
@@ -50,7 +51,7 @@ export function parseJsonc(text: string): any {
 
 /** .vscode/launch.json'daki node/python/go/c++ yapılandırmaları + "Geçerli dosya". */
 export function debugConfigs(root: string): { configs: DebugConfig[]; error?: string } {
-  const current: DebugConfig = { name: 'Geçerli dosya', request: 'launch', program: '${file}' }
+  const current: DebugConfig = { name: t('Geçerli dosya'), request: 'launch', program: '${file}' }
   const f = path.join(root, '.vscode', 'launch.json')
   if (!fs.existsSync(f)) return { configs: [current] }
   try {
@@ -58,7 +59,7 @@ export function debugConfigs(root: string): { configs: DebugConfig[]; error?: st
     const ok = list.filter(c => (/^(pwa-)?node$/.test(c?.type) || DAP_TYPES[c?.type]) && (c.request === 'launch' || c.request === 'attach') && typeof c.name === 'string')
     return { configs: [...ok, current] }
   } catch (e) {
-    return { configs: [current], error: `launch.json okunamadı: ${(e as Error).message}` }
+    return { configs: [current], error: t('launch.json okunamadı: {0}', (e as Error).message) }
   }
 }
 
@@ -110,8 +111,8 @@ function show(v: any): string {
 const toVar = (name: string, v: any): DebugVar =>
   ({ name, value: show(v), ref: v.type === 'object' && v.subtype !== 'null' ? v.objectId : undefined })
 
-const SCOPE: Record<string, string> = { local: 'Yerel', closure: 'Kapanış', block: 'Blok', script: 'Betik', module: 'Modül', catch: 'Catch', with: 'With', eval: 'Eval' }
-const REASON: Record<string, string> = { other: 'kesme noktası', exception: 'istisna', promiseRejection: 'reddedilen promise', 'Break on start': 'giriş' }
+const SCOPE = (): Record<string, string> => ({ local: t('Yerel'), closure: t('Kapanış'), block: t('Blok'), script: t('Betik'), module: t('Modül'), catch: 'Catch', with: 'With', eval: 'Eval' })
+const REASON = (): Record<string, string> => ({ other: t('kesme noktası'), exception: t('istisna'), promiseRejection: t('reddedilen promise'), 'Break on start': t('giriş') })
 
 function paused(s: Session, p: any) {
   if (s.entry) {
@@ -123,9 +124,9 @@ function paused(s: Session, p: any) {
     id: String(i), name: f.functionName || '(anonim)', file: toFile(f.url || s.scripts.get(f.location.scriptId) || ''),
     line: f.location.lineNumber + 1, column: (f.location.columnNumber ?? 0) + 1,
     scopes: f.scopeChain.filter((sc: any) => sc.type !== 'global')
-      .map((sc: any) => ({ name: SCOPE[sc.type] ?? sc.type, value: '', ref: sc.object.objectId })),
+      .map((sc: any) => ({ name: SCOPE()[sc.type] ?? sc.type, value: '', ref: sc.object.objectId })),
   }))
-  emit({ type: 'paused', reason: REASON[p.reason] ?? p.reason, frames })
+  emit({ type: 'paused', reason: REASON()[p.reason] ?? p.reason, frames })
 }
 
 function onMessage(s: Session, m: any) {
@@ -168,9 +169,9 @@ function launch(exe: string, argv: string[], cwd: string, env: NodeJS.ProcessEnv
   proc.on('exit', code => { if (cur?.proc === proc) end(cur, code) })
   return new Promise((res, rej) => {
     let err = ''
-    const timer = setTimeout(() => { killTree(proc); rej(new Error('Node inspector 10 sn içinde açılmadı.')) }, 10_000)
-    proc.on('error', e => { clearTimeout(timer); rej(new Error(`${exe} çalıştırılamadı: ${e.message}`)) })
-    proc.on('exit', code => { clearTimeout(timer); rej(new Error(`Program başlamadan çıktı (kod ${code}).\n${err}`.trim())) })
+    const timer = setTimeout(() => { killTree(proc); rej(new Error(t('Node inspector 10 sn içinde açılmadı.'))) }, 10_000)
+    proc.on('error', e => { clearTimeout(timer); rej(new Error(t('{0} çalıştırılamadı: {1}', exe, e.message))) })
+    proc.on('exit', code => { clearTimeout(timer); rej(new Error(t('Program başlamadan çıktı (kod {0}).\n{1}', code, err).trim())) })
     proc.stdout!.on('data', d => emit({ type: 'output', text: d.toString(), category: 'stdout' }))
     proc.stderr!.on('data', d => {
       const text: string = d.toString()
@@ -202,17 +203,17 @@ export async function debugStart(root: string, config: DebugConfig, breakpoints:
     const at = `${c.address ?? '127.0.0.1'}:${c.port ?? 9229}`
     try {
       const u = (await (await fetch(`http://${at}/json/list`)).json() as { webSocketDebuggerUrl?: string }[])[0]?.webSocketDebuggerUrl
-      if (!u) throw new Error('hedef yok')
+      if (!u) throw new Error(t('hedef yok'))
       url = u
     } catch (e) {
-      return { error: `${at} adresine bağlanılamadı (${(e as Error).message}). Süreç --inspect ile mi başlatıldı?` }
+      return { error: t('{0} adresine bağlanılamadı ({1}). Süreç --inspect ile mi başlatıldı?', at, (e as Error).message) }
     }
   } else {
-    if (!c.program) return { error: 'Çalıştırılacak dosya yok: bir JS/TS dosyası aç ya da launch.json\'da "program" ver.' }
+    if (!c.program) return { error: t('Çalıştırılacak dosya yok: bir JS/TS dosyası aç ya da launch.json\'da "program" ver.') }
     const program = path.resolve(cwd, c.program)
-    if (!c.runtimeExecutable && !/\.[mc]?[jt]s$/i.test(program)) return { error: `${path.basename(program)} için hata ayıklayıcı yok: JS/TS, Python ve Go dosyaları doğrudan çalışır; C/C++ için launch.json'da derlenmiş "program" ver.` }
+    if (!c.runtimeExecutable && !/\.[mc]?[jt]s$/i.test(program)) return { error: t('{0} için hata ayıklayıcı yok: JS/TS, Python ve Go dosyaları doğrudan çalışır; C/C++ için launch.json\'da derlenmiş "program" ver.', path.basename(program)) }
     const node = which(c.runtimeExecutable ?? 'node')
-    if (!node && c.runtimeExecutable) return { error: `${c.runtimeExecutable} bulunamadı.` }
+    if (!node && c.runtimeExecutable) return { error: t('{0} bulunamadı.', c.runtimeExecutable) }
     // PATH'te node yoksa Electron'un kendi Node'u
     const env = { ...process.env, ...c.env, ...(node ? {} : { ELECTRON_RUN_AS_NODE: '1' }) }
     try {
@@ -225,14 +226,14 @@ export async function debugStart(root: string, config: DebugConfig, breakpoints:
   const s: Session = { ws, proc, seq: 0, pending: new Map(), bps: new Map(), q: Promise.resolve(), frames: [], scripts: new Map(), entry: !!proc, stopOnEntry: !!c.stopOnEntry }
   cur = s
   try {
-    await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('Inspector bağlantısı kurulamadı.')) })
+    await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error(t('Inspector bağlantısı kurulamadı.'))) })
   } catch (e) {
     debugStop()
     return { error: (e as Error).message }
   }
   ws.onmessage = e => onMessage(s, JSON.parse(String(e.data)))
   ws.onclose = () => {
-    for (const p of s.pending.values()) p.rej(new Error('Oturum kapandı'))
+    for (const p of s.pending.values()) p.rej(new Error(t('Oturum kapandı')))
     s.pending.clear()
     if (!s.proc) end(s, null)
   }
@@ -289,7 +290,7 @@ export async function debugVariables(ref: string): Promise<DebugVar[]> {
 /** Duraklamışken seçili çerçevede, çalışırken genel bağlamda değerlendirir. */
 export async function debugEvaluate(expression: string, frameId?: string): Promise<DebugVar | { error: string }> {
   if (dap) return dap.evaluate(expression, frameId)
-  if (!cur) return { error: 'Hata ayıklama oturumu yok.' }
+  if (!cur) return { error: t('Hata ayıklama oturumu yok.') }
   const f = frameId !== undefined ? cur.frames[Number(frameId)] : undefined
   try {
     const r = f

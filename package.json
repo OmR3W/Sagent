@@ -4,14 +4,18 @@
   "type": "module",
   "version": "0.0.0",
   "main": "dist-electron/main.js",
-  "bin": { "sagent": "bin/sagent.mjs" },
+  "bin": {
+    "sagent": "bin/sagent.mjs"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
     "build:exe": "tsc -b && vite build && electron-builder --win portable",
     "lint": "oxlint",
     "preview": "vite preview",
-    "bench": "node bench/run.mjs"
+    "bench": "node bench/run.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.node.json",
+    "test": "node --test \"electron/**/*.check.ts\""
   },
   "build": {
     "appId": "com.sagent.ai",

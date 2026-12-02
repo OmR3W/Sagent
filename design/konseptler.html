@@ -1,0 +1,1191 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sagent konseptleri</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Mona+Sans:wdth,wght@75..125,400..700&family=Fragment+Mono&family=Archivo:wdth,wght@62..125,400..700&family=Spline+Sans+Mono:wght@400;500&family=Literata:opsz,wght@7..72,400..600&family=Red+Hat+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; }
+body { overflow: hidden; background: #E9EAEE; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+textarea { font: inherit; }
+ul, ol { list-style: none; padding: 0; }
+:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: .3s; }
+
+/* Konsept seçici (taslağın parçası değil) */
+.bar { height: 52px; display: flex; align-items: center; gap: 16px; padding: 0 16px; font: 13px system-ui, sans-serif; color: #1A1D21; background: #F4F5F7; border-bottom: 1px solid #D9DDE3; }
+.bar h1 { font-size: 13px; font-weight: 600; white-space: nowrap; }
+.seg { display: flex; background: #E3E6EB; border-radius: 9px; padding: 3px; }
+.seg button { padding: 5px 14px; border-radius: 7px; font-size: 12.5px; color: #4A525C; }
+.seg button[aria-pressed="true"] { background: #fff; color: #111; box-shadow: 0 1px 2px rgba(0, 0, 0, .12); }
+.bar p { flex: 1; font-size: 12.5px; color: #5B6370; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar .replay { padding: 6px 12px; border-radius: 8px; background: #1A1D21; color: #fff; font-size: 12.5px; white-space: nowrap; }
+
+.c { position: absolute; inset: 52px 0 0; display: none; overflow: hidden; }
+body[data-c="ekip"] #ekip, body[data-c="kurgu"] #kurgu, body[data-c="ebru"] #ebru { display: block; }
+.ln { display: flex; white-space: pre; height: 22px; position: relative; overflow: hidden; transition: height .4s cubic-bezier(.2, .8, .2, 1), opacity .3s, background-color .5s; }
+.ln b { flex: 0 0 60px; padding-right: 20px; text-align: right; font-weight: 400; user-select: none; }
+.ln.gone, .ln.b { height: 0; opacity: 0; }
+.fixed .ln.a { height: 0; opacity: 0; }
+.fixed .ln.b { height: 22px; opacity: 1; }
+.sk { color: var(--k); } .sf { color: var(--f); } .ss { color: var(--s); } .sn { color: var(--n); } .sc { color: var(--cm); font-style: italic; } .st { color: var(--t); }
+
+/* =========================================================
+   1. EKİP: ajan kendi imleciyle dosyanda çalışan bir takım arkadaşı
+   ========================================================= */
+#ekip {
+  --chrome: #ECEDF1; --sheet: #FFFFFF; --ink: #1B1D24; --muted: #6B7080; --faint: #A4A8B3; --line: rgba(27, 29, 36, .08);
+  --sagent: #3B5BFD; --test: #F0661A; --you: #1B1D24;
+  --k: #6B4EA0; --f: #1F6F8B; --s: #8B6A1F; --n: #A33F57; --cm: #A4A8B3; --t: #2F5E9E;
+  font: 13.5px/1.45 'Mona Sans', system-ui, sans-serif; color: var(--ink); background: var(--chrome);
+}
+.e-app { height: 100%; display: grid; grid-template-columns: 232px minmax(0, 1fr); grid-template-rows: 56px minmax(0, 1fr); }
+.e-top { grid-column: 1 / -1; display: flex; align-items: center; gap: 18px; padding: 0 16px 0 22px; }
+.e-brand { font-weight: 680; font-stretch: 118%; font-size: 15px; letter-spacing: -.01em; }
+.e-crumb { color: var(--muted); }
+.e-crumb b { color: var(--ink); font-weight: 500; position: relative; }
+#ekip.edited .e-crumb b::after { content: ''; position: absolute; right: -11px; top: 7px; width: 6px; height: 6px; border-radius: 50%; background: var(--sagent); }
+.e-people { margin-left: auto; display: flex; align-items: center; padding-left: 6px; }
+.e-av { width: 30px; height: 30px; margin-left: -6px; border-radius: 50%; display: grid; place-items: center; position: relative;
+  background: var(--who); color: #fff; font-weight: 650; font-size: 11.5px; font-stretch: 110%; box-shadow: 0 0 0 2px var(--chrome);
+  transition: transform .45s cubic-bezier(.3, 1.5, .5, 1), opacity .3s; }
+.e-av.enter { transform: scale(.2); opacity: 0; }
+.e-av.busy::after { content: ''; position: absolute; inset: -3px; border-radius: 50%; border: 2px solid var(--who); animation: e-ring 1.5s ease-out infinite; }
+@keyframes e-ring { from { transform: scale(.9); opacity: .7; } to { transform: scale(1.35); opacity: 0; } }
+.e-logbtn { padding: 6px 12px; border-radius: 9px; background: var(--sheet); box-shadow: 0 0 0 1px var(--line); font-weight: 500; }
+.e-logbtn[aria-pressed="true"] { background: var(--ink); color: #fff; }
+
+.e-tree { padding: 2px 10px 16px 14px; overflow: auto; }
+.e-tree ul ul { padding-left: 14px; }
+.e-tree li > span { display: flex; align-items: center; gap: 8px; height: 29px; padding: 0 10px; border-radius: 9px; color: var(--muted); white-space: nowrap; }
+.e-tree li.dir > span { color: var(--ink); font-weight: 500; }
+.e-tree li.on > span { background: var(--sheet); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
+.e-here { margin-left: auto; display: flex; gap: 3px; }
+.e-here i { width: 8px; height: 8px; border-radius: 50%; background: var(--who); animation: e-pop .45s cubic-bezier(.3, 1.6, .5, 1) both; }
+@keyframes e-pop { from { transform: scale(0); } }
+
+.e-main { padding: 0 16px 16px 0; min-height: 0; }
+.e-sheet { position: relative; height: 100%; overflow: hidden; border-radius: 16px; background: var(--sheet); box-shadow: 0 0 0 1px var(--line), 0 1px 3px rgba(27, 29, 36, .05); }
+.e-code { position: absolute; inset: 0; padding: 30px 0 220px; overflow: auto; font: 13px/22px 'Fragment Mono', Consolas, monospace; }
+#ekip .ln b { color: var(--faint); }
+#ekip .ln.sel { background: color-mix(in srgb, var(--sagent) 15%, transparent); }
+#ekip .ln.mine { background: color-mix(in srgb, var(--sagent) 6%, transparent); }
+#ekip .ln.mine::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--sagent); }
+
+.e-cur { position: absolute; left: 0; top: 0; z-index: 3; pointer-events: none; opacity: 0; transition: transform .85s cubic-bezier(.22, .9, .25, 1), opacity .4s; }
+.e-cur.fast { transition: transform .08s linear, opacity .4s; }
+.e-cur svg { width: 20px; height: 20px; display: block; overflow: visible; }
+.e-cur path { fill: var(--who); stroke: #fff; stroke-width: 1.4; stroke-linejoin: round; }
+.e-tag { position: absolute; left: 15px; top: 17px; padding: 2px 8px 3px; border-radius: 4px 9px 9px 9px; background: var(--who); color: #fff; font-size: 12px; font-weight: 620; font-stretch: 112%; white-space: nowrap; }
+.e-say { position: absolute; left: 15px; top: 43px; width: max-content; max-width: 300px; padding: 10px 13px 11px; border-radius: 4px 16px 16px 16px; pointer-events: auto;
+  background: var(--who); color: #fff; line-height: 1.42; box-shadow: 0 10px 28px color-mix(in srgb, var(--who) 30%, transparent);
+  transform-origin: 0 0; transition: transform .4s cubic-bezier(.3, 1.35, .5, 1), opacity .2s; }
+.e-say.hide { transform: scale(.5); opacity: 0; pointer-events: none; }
+.e-say code { display: inline-block; margin-top: 6px; padding: 2px 7px; border-radius: 6px; background: rgba(255, 255, 255, .16); font: 12px 'Fragment Mono', monospace; }
+.e-say .row { display: flex; gap: 8px; margin-top: 10px; }
+.e-say button { padding: 6px 13px; border-radius: 9px; background: #fff; color: var(--who); font-weight: 620; }
+.e-say button + button { background: rgba(255, 255, 255, .16); color: #fff; }
+
+.e-pip { position: absolute; z-index: 2; right: 16px; top: 16px; width: 330px; border-radius: 14px; background: var(--sheet);
+  box-shadow: 0 0 0 1px var(--line), 0 14px 34px rgba(27, 29, 36, .13); transform-origin: top right; transition: transform .5s cubic-bezier(.3, 1.25, .5, 1), opacity .3s; }
+.e-pip.hide { transform: scale(.8) translateY(-10px); opacity: 0; pointer-events: none; }
+.e-pip header { display: flex; align-items: center; gap: 8px; padding: 10px 12px 8px; }
+.e-pip header .e-tag { position: static; --who: var(--test); }
+.e-pip header span:last-child { color: var(--muted); }
+.e-pip pre { padding: 2px 14px 14px; min-height: 92px; font: 11.5px/18px 'Fragment Mono', monospace; color: var(--ink); white-space: pre; overflow: hidden; }
+.e-caret { display: inline-block; width: 2px; height: 14px; margin-left: 1px; vertical-align: -2px; background: var(--test); }
+
+.e-term { position: absolute; left: 16px; right: 16px; bottom: 100px; max-height: 0; overflow: hidden; border-radius: 12px; background: #F4F5F8; transition: max-height .55s cubic-bezier(.2, .8, .2, 1); }
+.e-term.open { max-height: 150px; }
+.e-term pre { padding: 12px 16px 14px; font: 12px/1.65 'Fragment Mono', monospace; color: var(--muted); }
+.e-term .ok { color: #13834F; }
+
+.e-compose { position: absolute; z-index: 2; left: 50%; bottom: 22px; width: min(700px, calc(100% - 32px)); transform: translateX(-50%); display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 10px;
+  border-radius: 18px; background: var(--sheet); box-shadow: 0 0 0 1px var(--line), 0 12px 32px rgba(27, 29, 36, .11); }
+.e-compose:focus-within { box-shadow: 0 0 0 1.5px var(--sagent), 0 12px 32px rgba(27, 29, 36, .11); }
+.e-to { padding: 5px 10px; border-radius: 999px; background: color-mix(in srgb, var(--sagent) 11%, #fff); color: var(--sagent); font-weight: 620; font-stretch: 112%; white-space: nowrap; }
+.e-compose textarea { flex: 1; height: 40px; border: 0; outline: 0; resize: none; background: none; color: var(--ink); line-height: 20px; }
+.e-compose textarea::placeholder { color: var(--faint); }
+.e-send { padding: 9px 15px; border-radius: 12px; background: var(--ink); color: #fff; font-weight: 600; transition: opacity .2s; }
+.e-send:disabled { opacity: .3; cursor: default; }
+
+.e-log { position: absolute; z-index: 4; top: 12px; right: 12px; bottom: 12px; width: 340px; display: flex; flex-direction: column; border-radius: 14px; background: var(--sheet);
+  box-shadow: 0 0 0 1px var(--line), 0 18px 44px rgba(27, 29, 36, .16); transform: translateX(calc(100% + 24px)); transition: transform .5s cubic-bezier(.2, .8, .2, 1); }
+.e-log.open { transform: none; }
+.e-log h2 { font-size: 14px; font-weight: 620; padding: 16px 18px 6px; }
+.e-log ol { flex: 1; overflow: auto; padding: 8px 18px 18px; display: flex; flex-direction: column; gap: 12px; }
+.e-log li { display: grid; grid-template-columns: 26px 1fr; gap: 10px; animation: e-in .35s ease-out both; }
+.e-log li i { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: var(--who); color: #fff; font: normal 600 10.5px/1 'Mona Sans'; font-stretch: 110%; }
+.e-log li b { font-weight: 620; margin-right: 4px; }
+@keyframes e-in { from { opacity: 0; transform: translateY(4px); } }
+
+/* =========================================================
+   2. KURGU: oturum bir zaman çizelgesi, oynatma çizgisi kodu geri sarar
+   ========================================================= */
+#kurgu {
+  --bg: #1F2024; --panel: #26272C; --raised: #303137; --line: rgba(255, 255, 255, .07); --text: #E7E5E0; --muted: #9A9AA1; --faint: #67686F;
+  --talk: #4F86B0; --file: #C99A3B; --term: #9C72BC; --head: #FF5147; --px: 56px;
+  --k: #B99AD8; --f: #82B6DA; --s: #D7B46D; --n: #E59479; --cm: #6E6F77; --t: #8EC3BF;
+  font: 13px/1.45 Archivo, system-ui, sans-serif; color: var(--text); background: #17181B;
+}
+.k-app { height: 100%; display: grid; gap: 1px; grid-template-columns: 210px minmax(0, 1fr) 340px; grid-template-rows: minmax(0, 1fr) 222px; }
+.k-app > * { background: var(--panel); min-width: 0; min-height: 0; }
+.k-files { padding: 14px 10px; overflow: auto; }
+.k-files h2 { font-size: 13px; font-weight: 650; padding: 0 8px 10px; font-stretch: 90%; }
+.k-files li { height: 27px; display: flex; align-items: center; padding: 0 8px; border-radius: 6px; color: var(--muted); white-space: nowrap; }
+.k-files li.ind { padding-left: 22px; }
+.k-files li.on { background: var(--raised); color: var(--text); }
+.k-files li.dir { color: var(--text); }
+
+.k-mon { display: flex; flex-direction: column; background: var(--bg); }
+.k-monhead { height: 42px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 16px; background: var(--panel); }
+.k-tab { font-weight: 600; }
+.k-sp { flex: 1; }
+.k-state { display: flex; align-items: center; gap: 7px; color: var(--muted); font-weight: 600; font-stretch: 85%; }
+.k-state i { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
+#kurgu.rec .k-state { color: var(--text); }
+#kurgu.rec .k-state i { background: var(--head); animation: k-blink 1.2s ease-in-out infinite; }
+@keyframes k-blink { 50% { opacity: .3; } }
+.k-tc { font: 600 15px/1 Archivo; font-stretch: 75%; font-variant-numeric: tabular-nums; letter-spacing: .03em; }
+.k-past { flex: none; display: flex; align-items: center; gap: 12px; height: 0; overflow: hidden; padding: 0 16px; background: color-mix(in srgb, var(--head) 13%, var(--bg)); transition: height .35s cubic-bezier(.2, .8, .2, 1); }
+#kurgu.past .k-past { height: 42px; }
+.k-past p { flex: 1; }
+.k-past button { padding: 5px 11px; border-radius: 7px; background: var(--raised); font-weight: 600; }
+.k-past button.go { background: var(--text); color: var(--bg); }
+.k-code { flex: 1; overflow: auto; padding: 18px 0; font: 13px/22px 'Spline Sans Mono', Consolas, monospace; }
+#kurgu .ln b { color: var(--faint); }
+#kurgu .ln.b { background: color-mix(in srgb, var(--file) 9%, transparent); }
+#kurgu .ln.b::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--file); }
+
+.k-insp { display: flex; flex-direction: column; }
+.k-insp > h2 { flex: none; height: 42px; display: flex; align-items: center; padding: 0 16px; font-size: 13px; font-weight: 650; font-stretch: 90%; }
+.k-chat { flex: 1; overflow: auto; padding: 6px 12px 12px; display: flex; flex-direction: column; gap: 6px; }
+.k-e { padding: 8px 10px; border-radius: 8px; transition: background-color .3s, opacity .3s; animation: e-in .3s ease-out both; }
+.k-e.hl { background: var(--raised); }
+.k-e.cut { opacity: .3; }
+.k-e.user { align-self: flex-end; max-width: 88%; background: color-mix(in srgb, var(--talk) 22%, var(--panel)); }
+.k-e.user.hl { box-shadow: 0 0 0 1.5px var(--talk); }
+.k-e.step { display: flex; align-items: center; gap: 9px; padding: 4px 10px; color: var(--muted); }
+.k-e.step i { width: 10px; height: 10px; border-radius: 3px; flex: none; background: var(--clip); }
+.k-e.step em { font-style: normal; color: var(--faint); margin-left: auto; font-variant-numeric: tabular-nums; }
+.k-e.note { color: var(--muted); font-style: italic; }
+.k-card { padding: 12px; border-radius: 10px; background: var(--raised); display: grid; gap: 10px; }
+.k-card code { font: 12px 'Spline Sans Mono', monospace; }
+.k-card div { display: flex; gap: 8px; }
+.k-btn { padding: 6px 12px; border-radius: 7px; background: var(--bg); font-weight: 600; }
+.k-btn.go { background: var(--text); color: var(--bg); }
+.k-compose { flex: none; margin: 0 12px 12px; padding: 8px; display: flex; gap: 8px; align-items: flex-end; border-radius: 10px; background: var(--bg); box-shadow: 0 0 0 1px var(--line); }
+.k-compose:focus-within { box-shadow: 0 0 0 1.5px var(--muted); }
+.k-compose textarea { flex: 1; height: 56px; border: 0; outline: 0; resize: none; background: none; color: var(--text); padding: 2px 4px; }
+.k-compose button { padding: 7px 13px; border-radius: 7px; background: var(--text); color: var(--bg); font-weight: 650; }
+.k-compose button:disabled { opacity: .3; cursor: default; }
+
+.k-tl { grid-column: 1 / -1; display: grid; grid-template-rows: 46px minmax(0, 1fr); }
+.k-tools { display: flex; align-items: center; gap: 16px; padding: 0 16px; }
+.k-big { font: 600 26px/1 Archivo; font-stretch: 72%; font-variant-numeric: tabular-nums; letter-spacing: .02em; min-width: 66px; }
+.k-tools p { flex: 1; color: var(--muted); }
+.k-legend { display: flex; gap: 14px; color: var(--muted); }
+.k-legend span { display: flex; align-items: center; gap: 6px; }
+.k-legend i { width: 10px; height: 10px; border-radius: 3px; background: var(--clip); }
+.k-body { display: grid; grid-template-columns: 112px minmax(0, 1fr); min-height: 0; }
+.k-labels { display: grid; grid-template-rows: 28px repeat(3, 44px); align-content: start; }
+.k-labels span { display: flex; align-items: center; padding-left: 16px; color: var(--muted); font-weight: 600; font-stretch: 85%; }
+.k-lanes { position: relative; overflow-x: auto; overflow-y: hidden; cursor: col-resize; scrollbar-width: thin; scrollbar-color: var(--raised) transparent; }
+.k-inner { position: relative; min-width: 100%; height: 100%; }
+.k-ruler { position: relative; height: 28px; border-bottom: 1px solid var(--line);
+  background: repeating-linear-gradient(90deg, rgba(255, 255, 255, .16) 0 1px, transparent 1px var(--px)) 0 100% / auto 6px repeat-x; }
+.k-ruler span { position: absolute; top: 5px; font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; padding-left: 4px; }
+.k-cp { position: absolute; bottom: 4px; width: 9px; height: 9px; margin-left: -4.5px; transform: rotate(45deg); background: var(--text); border-radius: 2px; animation: e-pop .4s cubic-bezier(.3, 1.6, .5, 1) both; }
+.k-lane { position: relative; height: 44px; border-bottom: 1px solid var(--line); }
+.k-clip { position: absolute; top: 7px; bottom: 7px; display: flex; align-items: center; padding: 0 9px 0 11px; overflow: hidden; white-space: nowrap; border-radius: 6px; cursor: pointer;
+  background: color-mix(in srgb, var(--clip) 30%, var(--panel)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--clip) 55%, transparent);
+  font-size: 11.5px; font-weight: 650; font-stretch: 82%; transition: opacity .3s, box-shadow .2s; animation: k-grow .3s ease-out both; }
+.k-clip::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--clip); }
+.k-clip.wait { background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--clip) 26%, var(--panel)) 0 6px, var(--panel) 6px 12px); }
+.k-clip.sel { box-shadow: inset 0 0 0 1.5px var(--text); }
+.k-clip.cut { opacity: 0; }
+@keyframes k-grow { from { opacity: 0; transform: scaleY(.6); } }
+[data-lane="talk"] .k-clip, .clip-talk { --clip: var(--talk); }
+[data-lane="files"] .k-clip, .clip-files { --clip: var(--file); }
+[data-lane="term"] .k-clip, .clip-term { --clip: var(--term); }
+.k-head { position: absolute; z-index: 3; top: 0; bottom: 0; left: 0; width: 0; border-left: 1.5px solid var(--head); pointer-events: none; }
+.k-head::before { content: ''; position: absolute; top: 0; left: -7px; width: 13px; height: 16px; background: var(--head); clip-path: polygon(0 0, 100% 0, 100% 62%, 50% 100%, 0 62%); }
+
+/* =========================================================
+   3. EBRU: her adım teknedeki suya mürekkep bırakır, oturum kendi deseniyle kalır
+   ========================================================= */
+#ebru {
+  --paper: #F7F8F6; --side: #EDEFEB; --ink: #1F2537; --muted: #646A78; --faint: #9CA1AC; --line: rgba(31, 37, 55, .09);
+  --lac: #24418F; --top: #D19A2C; --gul: #C25F6B; --yes: #4C7D58;
+  --k: #24418F; --f: #2F6B5C; --s: #9A6B12; --n: #B04A57; --cm: #9CA1AC; --t: #5B4A9A;
+  font: 14px/1.5 Literata, Georgia, serif; color: var(--ink); background: var(--paper);
+}
+.b-app { height: 100%; display: grid; grid-template-columns: 252px minmax(0, 1fr) 388px; }
+.b-side { background: var(--side); padding: 18px 12px; overflow: auto; }
+.b-side h2 { font-size: 13px; font-weight: 600; color: var(--muted); padding: 0 8px 8px; }
+.b-side h2 + * { margin-bottom: 22px; }
+.b-sessions li { display: grid; grid-template-columns: 58px 1fr; gap: 11px; align-items: center; padding: 7px 8px; border-radius: 10px; }
+.b-sessions li.on { background: var(--paper); box-shadow: 0 0 0 1px var(--line); }
+.b-seal { width: 58px; height: 40px; display: block; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--line); }
+.b-sessions b { display: block; font-size: 13.5px; font-weight: 500; line-height: 1.3; }
+.b-sessions span { font-size: 12px; color: var(--muted); }
+.b-files li { height: 27px; display: flex; align-items: center; padding: 0 8px; border-radius: 7px; font-size: 13.5px; color: var(--muted); white-space: nowrap; }
+.b-files li.ind { padding-left: 22px; }
+.b-files li.dir { color: var(--ink); }
+.b-files li.on { background: var(--paper); color: var(--ink); }
+
+.b-center { display: grid; grid-template-rows: 44px minmax(0, 1fr) 140px; min-width: 0; }
+.b-tabs { display: flex; align-items: flex-end; gap: 4px; padding: 0 10px; border-bottom: 1px solid var(--line); }
+.b-tabs span { height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 14px; color: var(--muted); font-size: 13.5px; }
+.b-tabs span.on { color: var(--ink); box-shadow: inset 0 -2px 0 var(--ink); }
+.b-tabs i { width: 6px; height: 6px; border-radius: 50%; background: var(--top); opacity: 0; transition: opacity .4s; }
+.b-center.edited .b-tabs i { opacity: 1; }
+.b-code { overflow: auto; padding: 18px 0; font: 13px/22px 'Red Hat Mono', Consolas, monospace; }
+#ebru .ln b { color: var(--faint); }
+#ebru .ln.b { background: color-mix(in srgb, var(--top) 11%, transparent); }
+#ebru .ln.b::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--top); }
+.b-term { border-top: 1px solid var(--line); background: var(--side); padding: 10px 16px; overflow: auto; font: 12.5px/1.6 'Red Hat Mono', monospace; color: var(--muted); white-space: pre; }
+.b-term .ok { color: var(--yes); }
+
+.b-chat { display: flex; flex-direction: column; min-height: 0; padding: 14px 14px 0; border-left: 1px solid var(--line); }
+.b-tekne { position: relative; flex: none; height: 176px; border-radius: 12px; overflow: hidden; background: #E4E8EA; }
+.b-tekne::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; box-shadow: inset 0 0 0 1px rgba(31, 37, 55, .08), inset 0 3px 10px rgba(31, 37, 55, .10); }
+.b-tekne canvas { display: block; width: 100%; height: 100%; }
+.b-cap { flex: none; padding: 8px 4px 0; font-size: 12.5px; font-style: italic; color: var(--muted); transition: color .4s; }
+.b-chat header { flex: none; display: flex; align-items: baseline; gap: 10px; padding: 16px 4px 6px; }
+.b-chat h2 { flex: 1; font-size: 17px; font-weight: 600; font-variation-settings: 'opsz' 24; }
+.b-chat header span { font-size: 12.5px; color: var(--muted); }
+.b-log { flex: 1; overflow: auto; padding: 6px 4px 12px; display: flex; flex-direction: column; gap: 12px; }
+.b-log > * { animation: e-in .35s ease-out both; }
+.b-user { align-self: flex-end; max-width: 88%; padding: 8px 12px; border-radius: 12px 12px 4px 12px; background: var(--side); }
+.b-agent { font-size: 14.5px; line-height: 1.55; }
+.b-steps { display: flex; flex-direction: column; gap: 6px; }
+.b-steps li { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13.5px; }
+.b-steps li i { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--ink-c); transition: transform .3s; }
+.b-steps li.live i { animation: b-breathe 1.2s ease-in-out infinite; }
+@keyframes b-breathe { 50% { transform: scale(.55); } }
+.b-steps li span { color: var(--ink); }
+.b-card { padding: 12px 14px; border-radius: 12px; background: var(--paper); box-shadow: 0 0 0 1px var(--line), 0 6px 18px rgba(31, 37, 55, .07); display: grid; gap: 10px; }
+.b-card code { font: 12.5px 'Red Hat Mono', monospace; }
+.b-card div { display: flex; gap: 8px; }
+.b-btn { padding: 6px 14px; border-radius: 8px; background: var(--side); font-family: Literata, serif; }
+.b-btn.go { background: var(--lac); color: #fff; }
+.b-compose { flex: none; margin: 4px 0 14px; padding: 10px; display: flex; gap: 8px; align-items: flex-end; border-radius: 14px; background: var(--paper); box-shadow: 0 0 0 1px var(--line), 0 6px 18px rgba(31, 37, 55, .06); }
+.b-compose:focus-within { box-shadow: 0 0 0 1.5px var(--lac); }
+.b-compose textarea { flex: 1; height: 50px; border: 0; outline: 0; resize: none; background: none; color: var(--ink); line-height: 1.45; }
+.b-compose textarea::placeholder { color: var(--faint); }
+.b-compose button { padding: 7px 14px; border-radius: 9px; background: var(--lac); color: #fff; font-family: Literata, serif; }
+.b-compose button:disabled { opacity: .35; cursor: default; }
+
+@media (max-width: 1180px) {
+  .e-app { grid-template-columns: 0 minmax(0, 1fr); } .e-tree { display: none; } .e-main { padding-left: 16px; }
+  .k-app { grid-template-columns: minmax(0, 1fr) 320px; } .k-files { display: none; }
+  .b-app { grid-template-columns: minmax(0, 1fr) 360px; } .b-side { display: none; }
+  .bar p { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition-duration: .01ms !important; }
+}
+</style>
+</head>
+<body data-c="ekip">
+
+<div class="bar">
+  <h1>Sagent konseptleri</h1>
+  <div class="seg" role="group" aria-label="Konsept">
+    <button data-go="ekip">Ekip</button>
+    <button data-go="kurgu">Kurgu</button>
+    <button data-go="ebru">Ebru</button>
+  </div>
+  <p id="about"></p>
+  <button class="replay" id="replay">Baştan oynat</button>
+</div>
+
+<!-- ============ 1. EKİP ============ -->
+<section class="c" id="ekip">
+  <div class="e-app">
+    <header class="e-top">
+      <span class="e-brand">Sagent</span>
+      <span class="e-crumb">electron / agent / <b>cron.ts</b></span>
+      <div class="e-people" id="e-people"></div>
+      <button class="e-logbtn" id="e-logbtn" aria-pressed="false">Konuşma</button>
+    </header>
+    <aside class="e-tree" aria-label="Dosyalar">
+      <ul>
+        <li class="dir"><span>electron</span>
+          <ul>
+            <li class="dir"><span>agent</span>
+              <ul>
+                <li data-file="agent.check.ts"><span>agent.check.ts<em class="e-here"></em></span></li>
+                <li data-file="cron.ts" class="on"><span>cron.ts<em class="e-here"></em></span></li>
+                <li data-file="hooks.ts"><span>hooks.ts<em class="e-here"></em></span></li>
+                <li data-file="loop.ts"><span>loop.ts<em class="e-here"></em></span></li>
+                <li data-file="tools.ts"><span>tools.ts<em class="e-here"></em></span></li>
+              </ul>
+            </li>
+            <li><span>main.ts</span></li>
+          </ul>
+        </li>
+        <li class="dir"><span>src</span>
+          <ul><li><span>App.tsx</span></li><li><span>components</span></li><li><span>hooks</span></li></ul>
+        </li>
+        <li><span>package.json</span></li>
+      </ul>
+    </aside>
+    <main class="e-main">
+      <div class="e-sheet">
+        <div class="e-code" id="e-code" aria-label="cron.ts"></div>
+        <div class="e-cur" id="e-cur" style="--who: var(--sagent)" aria-hidden="false">
+          <svg viewBox="0 0 20 20"><path d="M2 1.5v14.6l4.1-3.7 2.7 6.1 2.7-1.2-2.7-6h5.6z"/></svg>
+          <span class="e-tag">Sagent</span>
+          <div class="e-say hide" id="e-say" role="status"></div>
+        </div>
+        <div class="e-pip hide" id="e-pip">
+          <header><span class="e-tag">Testçi</span><span>agent.check.ts</span></header>
+          <pre id="e-pip-code"></pre>
+        </div>
+        <div class="e-term" id="e-term"><pre id="e-term-out"></pre></div>
+        <form class="e-compose" id="e-form">
+          <span class="e-to">@Sagent</span>
+          <textarea id="e-ta" aria-label="Mesaj" placeholder="Ekibe yaz, @ ile kişi ya da dosya seç"></textarea>
+          <button class="e-send" id="e-send">Gönder</button>
+        </form>
+        <aside class="e-log" id="e-log" aria-label="Konuşma">
+          <h2>Konuşma</h2>
+          <ol id="e-log-list"></ol>
+        </aside>
+      </div>
+    </main>
+  </div>
+</section>
+
+<!-- ============ 2. KURGU ============ -->
+<section class="c" id="kurgu">
+  <div class="k-app">
+    <aside class="k-files">
+      <h2>Sagent</h2>
+      <ul>
+        <li class="dir">electron/agent</li>
+        <li class="ind">agent.check.ts</li>
+        <li class="ind on">cron.ts</li>
+        <li class="ind">loop.ts</li>
+        <li class="ind">tools.ts</li>
+        <li class="dir">electron</li>
+        <li class="ind">main.ts</li>
+        <li class="dir">src</li>
+        <li class="ind">App.tsx</li>
+      </ul>
+    </aside>
+    <main class="k-mon">
+      <header class="k-monhead">
+        <span class="k-tab">cron.ts</span>
+        <span class="k-sp"></span>
+        <span class="k-state"><i></i><span id="k-state">Canlı</span></span>
+        <span class="k-tc" id="k-tc">00:08</span>
+      </header>
+      <div class="k-past">
+        <p id="k-past-txt"></p>
+        <button id="k-rewind">Buraya geri al</button>
+        <button class="go" id="k-golive">Canlıya dön</button>
+      </div>
+      <div class="k-code" id="k-code"></div>
+    </main>
+    <aside class="k-insp">
+      <h2>Konuşma</h2>
+      <div class="k-chat" id="k-chat"></div>
+      <form class="k-compose" id="k-form">
+        <textarea id="k-ta" aria-label="Mesaj" placeholder="Sagent'e yaz"></textarea>
+        <button id="k-send">Gönder</button>
+      </form>
+    </aside>
+    <section class="k-tl">
+      <div class="k-tools">
+        <span class="k-big" id="k-big">00:08</span>
+        <p>Kırmızı çizgiyi geri sürükle, kod o ana döner. Bir klibe tıklarsan o adım açılır.</p>
+        <div class="k-legend">
+          <span class="clip-talk"><i></i>Konuşma</span>
+          <span class="clip-files"><i></i>Dosya</span>
+          <span class="clip-term"><i></i>Komut</span>
+          <span><i style="background: var(--text); transform: rotate(45deg) scale(.8)"></i>Kontrol noktası</span>
+        </div>
+      </div>
+      <div class="k-body">
+        <div class="k-labels"><span></span><span>Konuşma</span><span>Dosyalar</span><span>Terminal</span></div>
+        <div class="k-lanes" id="k-lanes" tabindex="0" aria-label="Zaman çizelgesi. Sol ve sağ ok tuşlarıyla gez.">
+          <div class="k-inner" id="k-inner">
+            <div class="k-ruler" id="k-ruler"></div>
+            <div class="k-lane" data-lane="talk"></div>
+            <div class="k-lane" data-lane="files"></div>
+            <div class="k-lane" data-lane="term"></div>
+            <div class="k-head" id="k-head"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</section>
+
+<!-- ============ 3. EBRU ============ -->
+<section class="c" id="ebru">
+  <div class="b-app">
+    <aside class="b-side">
+      <h2>Oturumlar</h2>
+      <ul class="b-sessions">
+        <li class="on"><canvas class="b-seal" id="b-seal-now" width="116" height="80"></canvas><div><b>Döngü süresi düzeltmesi</b><span>şimdi</span></div></li>
+        <li><canvas class="b-seal" data-seed="7" width="116" height="80"></canvas><div><b>MCP yetkilendirme akışı</b><span>dün</span></div></li>
+        <li><canvas class="b-seal" data-seed="12" width="116" height="80"></canvas><div><b>Arka plan alt ajanları</b><span>2 gün önce</span></div></li>
+        <li><canvas class="b-seal" data-seed="23" width="116" height="80"></canvas><div><b>Gömülü tarayıcı paneli</b><span>geçen hafta</span></div></li>
+      </ul>
+      <h2>Dosyalar</h2>
+      <ul class="b-files">
+        <li class="dir">electron/agent</li>
+        <li class="ind">agent.check.ts</li>
+        <li class="ind on">cron.ts</li>
+        <li class="ind">loop.ts</li>
+        <li class="ind">tools.ts</li>
+        <li class="dir">src</li>
+        <li class="ind">App.tsx</li>
+      </ul>
+    </aside>
+    <main class="b-center" id="b-center">
+      <div class="b-tabs"><span class="on">cron.ts <i></i></span><span>tools.ts</span><span>main.ts</span></div>
+      <div class="b-code" id="b-code"></div>
+      <div class="b-term" id="b-term"></div>
+    </main>
+    <section class="b-chat">
+      <div class="b-tekne"><canvas id="b-cv" aria-label="Bu oturumun ebru deseni"></canvas></div>
+      <p class="b-cap" id="b-cap">Her adım teknede bir damla bırakır.</p>
+      <header><h2>Döngü süresi düzeltmesi</h2><span>qwen27b, yerel</span></header>
+      <div class="b-log" id="b-log"></div>
+      <form class="b-compose" id="b-form">
+        <textarea id="b-ta" aria-label="Mesaj" placeholder="Sagent'e yaz"></textarea>
+        <button id="b-send">Gönder</button>
+      </form>
+    </section>
+  </div>
+</section>
+
+<script>
+const $ = s => document.querySelector(s);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+const REDUCE = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const ASK = 'Süresi dolan döngüler bir kez daha tetikleniyor. Düzelt ve testleri çalıştır.';
+const EXPLAIN = 'Zamanlayıcı her 10 saniyede bir çağırıyor. Bu dakika eşleşen işleri döndürüyor, aynı dakikada ikinci kez tetiklemiyor ve tek seferlik işleri listeden siliyor.';
+const DONE = 'Yinelenen bir iş 7 günü aşınca artık tetiklenmeden listeden düşüyor. Önceden önce tetiklenip sonra siliniyordu. Testler geçti.';
+const SRC = `import { CRON_TTL, type CronJob } from './types.ts';
+import { cronMatches, parseCron } from './parse.ts';
+
+const pad = (n: number) => String(n).padStart(2, '0');
+export const fmtTime = (d: Date) => \`\${d.getFullYear()}-\${pad(d.getMonth() + 1)}\`;
+
+// Zamanı gelen işler; tetiklenen tek seferlik işler listeden çıkar.
+export function dueJobs(jobs: CronJob[], now: Date): CronJob[] {
+  const minute = Math.floor(now.getTime() / 60_000), due: CronJob[] = [];
+  for (const j of [...jobs]) {
+    if (j.last === minute || !cronMatches(parseCron(j.cron)!, now)) continue;
+    if (!j.recurring) jobs.splice(jobs.indexOf(j), 1);
+    j.last = minute;
+    due.push(j);
+  }
+  return due;
+}
+
+export function intervalCron(spec: string): string | null {
+  const m = /^(\\d+)([smhd])$/.exec(spec.trim());
+  return m ? \`*/\${m[1]} * * * *\` : null;
+}`.split('\n');
+const FIX = [
+  '    const expired = j.recurring && now.getTime() - j.created > CRON_TTL;',
+  '    if (!expired && (j.last === minute || !cronMatches(parseCron(j.cron)!, now))) continue;',
+  '    if (expired || !j.recurring) jobs.splice(jobs.indexOf(j), 1);',
+  '    if (!expired) { j.last = minute; due.push(j); }',
+];
+
+const TOK = /(\/\/.*$)|('[^']*'?|`[^`]*`?|\/\^[^/]*\/)|\b(\d[\d_]*)\b|\b(import|export|from|const|let|function|return|if|for|of|continue|type|null|new|test)\b|\b([A-Z]\w*)\b|\b(\w+)(?=\()/g;
+function paint(line) {
+  let out = '', i = 0, m;
+  TOK.lastIndex = 0;
+  while ((m = TOK.exec(line))) {
+    const cls = m[1] ? 'sc' : m[2] ? 'ss' : m[3] ? 'sn' : m[4] ? 'sk' : m[5] ? 'st' : 'sf';
+    out += esc(line.slice(i, m.index)) + `<span class="${cls}">${esc(m[0])}</span>`;
+    i = TOK.lastIndex;
+  }
+  return out + esc(line.slice(i));
+}
+function codeLine(text, n) {
+  const d = document.createElement('div');
+  d.className = 'ln';
+  d.innerHTML = `<b>${n}</b><code>${paint(text) || ' '}</code>`;
+  return d;
+}
+// Düzeltmeden önceki (a) ve sonraki (b) satırları birlikte kurar; .fixed sınıfı hangisinin görüneceğini seçer.
+function buildAB(box) {
+  const out = [];
+  SRC.forEach((t, i) => {
+    const d = codeLine(t, i + 1);
+    if (i >= 10 && i <= 13) d.classList.add('a');
+    out.push(d);
+    if (i === 13) FIX.forEach((f, j) => { const b = codeLine(f, 11 + j); b.classList.add('b'); out.push(b); });
+  });
+  box.classList.remove('fixed');
+  box.replaceChildren(...out);
+}
+function choice(box) {
+  return new Promise(r => box.querySelectorAll('button').forEach(b => (b.onclick = () => r(b.hasAttribute('data-yes')))));
+}
+const tok = {};
+
+/* ====================== 1. EKİP ====================== */
+const ekip = (() => {
+  const root = $('#ekip'), code = $('#e-code'), cur = $('#e-cur'), say = $('#e-say'), pip = $('#e-pip'), pipCode = $('#e-pip-code');
+  const term = $('#e-term'), termOut = $('#e-term-out'), people = $('#e-people'), log = $('#e-log'), list = $('#e-log-list');
+  const ta = $('#e-ta'), send = $('#e-send'), logBtn = $('#e-logbtn');
+  const WHO = { sen: ['Sen', 'var(--you)', 'Sen'], sagent: ['Sagent', 'var(--sagent)', 'Sa'], test: ['Testçi', 'var(--test)', 'Te'] };
+  const TEST = [
+    "test('süresi dolan döngü tetiklenmez', () => {",
+    '  const job = { ...loop, created: now - CRON_TTL - 1 };',
+    '  assert.deepEqual(dueJobs([job], now), []);',
+    '});',
+  ];
+  const LH = 22, PT = 30, GUT = 60;
+  let CW = 0;
+
+  function place(line, col, fast) {
+    if (!CW) {
+      const m = document.createElement('span');
+      m.style.cssText = 'position:absolute;visibility:hidden;white-space:pre';
+      m.textContent = 'x'.repeat(50);
+      code.append(m);
+      CW = m.getBoundingClientRect().width / 50;
+      m.remove();
+    }
+    cur.classList.toggle('fast', !!fast);
+    cur.style.transform = `translate(${GUT + col * CW - code.scrollLeft}px, ${PT + (line - 1) * LH + 5 - code.scrollTop}px)`;
+  }
+  async function speak(html) {
+    if (!say.classList.contains('hide')) { say.classList.add('hide'); await sleep(170); }
+    say.innerHTML = html;
+    say.classList.remove('hide');
+  }
+  const hush = () => say.classList.add('hide');
+  function avatar(who) {
+    let b = people.querySelector(`[data-who="${who}"]`);
+    if (b) return b;
+    const [name, col, short] = WHO[who];
+    b = document.createElement('span');
+    b.className = 'e-av enter';
+    b.dataset.who = who;
+    b.title = name;
+    b.style.setProperty('--who', col);
+    b.textContent = short;
+    people.append(b);
+    void b.offsetWidth;
+    b.classList.remove('enter');
+    return b;
+  }
+  function here(file, who, on) {
+    const slot = root.querySelector(`[data-file="${file}"] .e-here`), ex = slot.querySelector(`[data-who="${who}"]`);
+    if (on && !ex) { const i = document.createElement('i'); i.dataset.who = who; i.style.setProperty('--who', WHO[who][1]); slot.append(i); }
+    if (!on && ex) ex.remove();
+  }
+  function note(who, text) {
+    const [name, col, short] = WHO[who], li = document.createElement('li');
+    li.innerHTML = `<i style="--who:${col}">${short}</i><p><b>${name}</b>${esc(text)}</p>`;
+    list.append(li);
+    list.scrollTop = list.scrollHeight;
+  }
+  async function pipType(ok) {
+    let s = '';
+    for (const l of TEST) {
+      for (const ch of l) {
+        if (!ok()) return;
+        s += ch;
+        pipCode.innerHTML = s.split('\n').map(paint).join('\n') + '<i class="e-caret"></i>';
+        await sleep(REDUCE ? 0 : 26);
+      }
+      s += '\n';
+    }
+  }
+
+  function reset() {
+    tok.ekip = null;
+    code.replaceChildren(...SRC.map((t, i) => codeLine(t, i + 1)));
+    cur.style.opacity = 0;
+    hush();
+    pip.classList.add('hide');
+    pipCode.innerHTML = '';
+    term.classList.remove('open');
+    termOut.innerHTML = '';
+    people.replaceChildren();
+    avatar('sagent');
+    root.querySelectorAll('.e-here').forEach(s => s.replaceChildren());
+    root.classList.remove('edited');
+    list.replaceChildren();
+    note('sen', 'dueJobs ne yapıyor?');
+    note('sagent', EXPLAIN);
+    ta.value = ASK;
+    send.disabled = false;
+  }
+
+  async function run() {
+    const text = ta.value.trim();
+    if (!text || tok.ekip) return;
+    const me = (tok.ekip = {}), ok = () => tok.ekip === me;
+    await document.fonts.ready;
+    ta.value = '';
+    send.disabled = true;
+    note('sen', text);
+    avatar('sagent').classList.add('busy');
+    place(1, 72, true);
+    await sleep(40);
+    cur.style.opacity = 1;
+    place(11, 4);
+    here('cron.ts', 'sagent', true);
+    await sleep(950); if (!ok()) return;
+
+    const s1 = 'Sorun burada: süre kontrolü tetiklemeden sonra yapılıyor.';
+    await speak(s1); note('sagent', s1);
+    await sleep(2100); if (!ok()) return;
+
+    avatar('test');
+    here('agent.check.ts', 'test', true);
+    note('test', 'katıldı, agent.check.ts içinde test yazıyor.');
+    const s2 = 'Testleri Testçi yazsın, ben düzeltmeyi yapıyorum.';
+    await speak(s2); note('sagent', s2);
+    pip.classList.remove('hide');
+    const pipDone = pipType(ok);
+    await sleep(1900); if (!ok()) return;
+    hush();
+
+    const ls = [...code.children];
+    for (let i = 10; i < 14; i++) { ls[i].classList.add('sel'); place(i + 1, SRC[i].length, true); await sleep(110); }
+    await sleep(450); if (!ok()) return;
+    const old = ls.slice(10, 14), fresh = FIX.map((_, j) => { const d = codeLine('', 11 + j); d.classList.add('mine'); return d; });
+    old.forEach(l => l.classList.add('gone'));
+    old[3].after(...fresh);
+    await sleep(260);
+    old.forEach(l => l.remove());
+    [...code.children].forEach((l, i) => (l.firstChild.textContent = i + 1));
+    for (const [j, t] of FIX.entries()) {
+      const c = fresh[j].querySelector('code'), start = t.search(/\S/);
+      for (let i = start; i <= t.length; i++) {
+        if (!ok()) return;
+        c.innerHTML = paint(t.slice(0, i)) || ' ';
+        place(11 + j, i, true);
+        await sleep(REDUCE ? 0 : 11);
+      }
+    }
+    root.classList.add('edited');
+    note('sagent', 'cron.ts içinde dueJobs düzeltildi, 4 satır değişti.');
+    await sleep(400);
+    place(17, 2);
+    await sleep(800); if (!ok()) return;
+
+    await speak('Testleri çalıştırayım mı?<br><code>npm test</code><span class="row"><button data-yes>Çalıştır</button><button>Reddet</button></span>');
+    say.querySelector('button').focus({ preventScroll: true });
+    const yes = await choice(say);
+    if (!ok()) return;
+    if (!yes) {
+      note('sen', 'npm test reddedildi.');
+      await speak('Çalıştırmadım. Düzeltme dosyada duruyor.');
+      return end(me);
+    }
+    hush();
+    note('sen', 'npm test onaylandı.');
+    await pipDone; if (!ok()) return;
+    term.classList.add('open');
+    const out = ['<span style="color:var(--ink)">npm test</span>', '&gt; node electron/agent/agent.check.ts', ''];
+    for (const l of out) { termOut.innerHTML += l + '\n'; await sleep(220); if (!ok()) return; }
+    await sleep(800); if (!ok()) return;
+    termOut.innerHTML += '<span class="ok">agent.check: tamam, 2 yeni test geçti</span>';
+
+    const t = avatar('test');
+    note('test', 'bitirdi, 2 test ekledi.');
+    t.classList.add('enter');
+    pip.classList.add('hide');
+    here('agent.check.ts', 'test', false);
+    setTimeout(() => t.remove(), 450);
+    await sleep(500); if (!ok()) return;
+    const s3 = 'Bitti. Süresi dolan döngü artık tetiklenmiyor, iki yeni test geçti.';
+    await speak(s3); note('sagent', s3);
+    end(me);
+    setTimeout(() => tok.ekip || hush(), 6000);
+  }
+  function end(me) {
+    if (tok.ekip !== me) return;
+    tok.ekip = null;
+    avatar('sagent').classList.remove('busy');
+    here('cron.ts', 'sagent', false);
+    send.disabled = false;
+  }
+
+  $('#e-form').onsubmit = e => { e.preventDefault(); run(); };
+  ta.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); run(); } });
+  logBtn.onclick = () => logBtn.setAttribute('aria-pressed', String(log.classList.toggle('open')));
+  return { reset, run, show() {} };
+})();
+
+/* ====================== 2. KURGU ====================== */
+const kurgu = (() => {
+  const root = $('#kurgu'), codeEl = $('#k-code'), lanes = $('#k-lanes'), inner = $('#k-inner'), ruler = $('#k-ruler'), head = $('#k-head');
+  const tc = $('#k-tc'), big = $('#k-big'), state = $('#k-state'), pastTxt = $('#k-past-txt'), chat = $('#k-chat'), ta = $('#k-ta'), send = $('#k-send');
+  const PX = 56;
+  let clips = [], liveT = 8, viewT = 8, following = true, running = false, editT = null, t0 = 0, t0Real = 0, drag = false, sel = null;
+  const fmt = t => { const s = Math.max(0, Math.floor(t + 1e-6)); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
+
+  for (let s = 0; s <= 300; s += 5) {
+    const l = document.createElement('span');
+    l.style.left = s * PX + 'px';
+    l.textContent = fmt(s);
+    ruler.append(l);
+  }
+  function entry(kind, html, t, lane) {
+    const d = document.createElement('div');
+    d.className = `k-e ${kind}` + (lane ? ` clip-${lane}` : '');
+    d.dataset.t = t;
+    d.innerHTML = html;
+    chat.append(d);
+    chat.scrollTop = chat.scrollHeight;
+    return d;
+  }
+  const step = (lane, text, t, meta = '') => entry('step', `<i></i><span>${text}</span><em>${meta}</em>`, t, lane);
+  function clip(lane, start, label, kind = '', ref = null, end = null) {
+    const c = { lane, start, end, ref, el: document.createElement('button') };
+    c.el.className = `k-clip ${kind}`;
+    c.el.innerHTML = `<span>${label}</span>`;
+    c.el.title = label;
+    c.el.onclick = () => pick(c);
+    inner.querySelector(`[data-lane="${lane}"]`).append(c.el);
+    clips.push(c);
+    return c;
+  }
+  function checkpoint(t) {
+    const d = document.createElement('i');
+    d.className = 'k-cp';
+    d.title = 'Kontrol noktası';
+    d.style.left = t * PX + 'px';
+    ruler.append(d);
+  }
+  function render() {
+    inner.style.width = Math.max(lanes.clientWidth, (liveT + 8) * PX) + 'px';
+    for (const c of clips) {
+      c.el.style.left = c.start * PX + 'px';
+      c.el.style.width = Math.max(6, ((c.end ?? liveT) - c.start) * PX - 3) + 'px';
+    }
+    head.style.transform = `translateX(${viewT * PX}px)`;
+    tc.textContent = big.textContent = fmt(viewT);
+    codeEl.classList.toggle('fixed', editT !== null && viewT >= editT);
+    root.classList.toggle('past', !following);
+    root.classList.toggle('rec', running && following);
+    state.textContent = running ? 'Kayıtta' : 'Canlı';
+    pastTxt.textContent = `${fmt(viewT)} anını izliyorsun. Kod ve konuşma o andaki hâlinde.`;
+    $('#k-rewind').disabled = running;
+    chat.querySelectorAll('.k-e').forEach(e => e.classList.toggle('cut', !following && +e.dataset.t > viewT + .01));
+    if (following) {
+      const x = viewT * PX;
+      if (x > lanes.scrollLeft + lanes.clientWidth - 90) lanes.scrollLeft = x - lanes.clientWidth + 220;
+    }
+  }
+  function tick() {
+    if (!running) return;
+    liveT = t0 + (performance.now() - t0Real) / 1000;
+    if (following) viewT = liveT;
+    render();
+    requestAnimationFrame(tick);
+  }
+  function pick(c) {
+    sel?.el.classList.remove('sel');
+    chat.querySelectorAll('.hl').forEach(e => e.classList.remove('hl'));
+    sel = c;
+    c.el.classList.add('sel');
+    viewT = Math.min(liveT, c.end ?? liveT);
+    following = liveT - viewT < .3;
+    c.ref?.classList.add('hl');
+    c.ref?.scrollIntoView({ block: 'nearest', behavior: REDUCE ? 'auto' : 'smooth' });
+    render();
+  }
+  function scrubTo(e) {
+    const r = inner.getBoundingClientRect();
+    viewT = Math.min(liveT, Math.max(0, (e.clientX - r.left) / PX));
+    following = liveT - viewT < .3;
+    render();
+  }
+  lanes.addEventListener('pointerdown', e => { if (e.target.closest('.k-clip')) return; drag = true; lanes.setPointerCapture(e.pointerId); scrubTo(e); });
+  lanes.addEventListener('pointermove', e => drag && scrubTo(e));
+  lanes.addEventListener('pointerup', () => (drag = false));
+  lanes.addEventListener('keydown', e => {
+    const d = { ArrowLeft: -1, ArrowRight: 1, Home: -1e9, End: 1e9 }[e.key];
+    if (d === undefined) return;
+    e.preventDefault();
+    viewT = Math.min(liveT, Math.max(0, viewT + d));
+    following = liveT - viewT < .3;
+    render();
+  });
+  $('#k-golive').onclick = () => { following = true; viewT = liveT; render(); };
+  $('#k-rewind').onclick = () => {
+    if (running) return;
+    const t = viewT;
+    clips = clips.filter(c => {
+      if (c.start >= t - .01) { c.el.classList.add('cut'); setTimeout(() => c.el.remove(), 320); return false; }
+      if ((c.end ?? liveT) > t) c.end = t;
+      return true;
+    });
+    chat.querySelectorAll('.k-e').forEach(e => { if (+e.dataset.t > t + .01) e.remove(); });
+    ruler.querySelectorAll('.k-cp').forEach(d => { if (parseFloat(d.style.left) / PX > t + .01) d.remove(); });
+    if (editT !== null && editT > t) editT = null;
+    liveT = viewT = t;
+    following = true;
+    entry('note', `${fmt(t)} anına geri alındı. Sonraki değişiklikler kaldırıldı.`, t);
+    render();
+  };
+
+  function reset() {
+    tok.kurgu = null;
+    running = false;
+    clips.forEach(c => c.el.remove());
+    clips = [];
+    ruler.querySelectorAll('.k-cp').forEach(d => d.remove());
+    chat.replaceChildren();
+    buildAB(codeEl);
+    editT = null; liveT = viewT = 8; following = true; sel = null;
+    const u = entry('user', 'dueJobs ne yapıyor?', 0);
+    clip('talk', 0, 'Sen', '', u, 1.4);
+    const a = entry('agent', EXPLAIN, 1.4);
+    clip('talk', 1.4, 'Sagent açıkladı', '', a, 6.5);
+    const r = step('files', 'cron.ts okundu', 2, '22 satır');
+    clip('files', 2, 'cron.ts okundu', '', r, 3);
+    checkpoint(0);
+    ta.value = ASK;
+    send.disabled = false;
+    lanes.scrollLeft = 0;
+    render();
+  }
+
+  async function run() {
+    const text = ta.value.trim();
+    if (!text || running) return;
+    const me = (tok.kurgu = {}), ok = () => tok.kurgu === me;
+    ta.value = '';
+    send.disabled = true;
+    running = true; following = true;
+    t0 = liveT; t0Real = performance.now();
+    requestAnimationFrame(tick);
+    const at = s => new Promise(r => { const f = () => { if (!ok()) return; liveT >= t0 + s ? r() : requestAnimationFrame(f); }; f(); });
+
+    const cU = clip('talk', t0, 'Sen', '', entry('user', esc(text), t0));
+    await at(1); cU.end = t0 + 1;
+    const think = step('talk', 'Düşünüyor', t0 + 1);
+    const cT = clip('talk', t0 + 1, 'Sagent düşünüyor', '', think);
+    await at(2.2); cT.end = t0 + 2.2; think.querySelector('span').textContent = 'Düşündü'; think.querySelector('em').textContent = '1 sn';
+    const cR = clip('files', t0 + 2.2, 'cron.ts okundu', '', step('files', 'cron.ts okundu', t0 + 2.2, '22 satır'));
+    await at(3); cR.end = t0 + 3;
+    checkpoint(t0 + 3);
+    editT = t0 + 3;
+    const cE = clip('files', t0 + 3, 'cron.ts düzenlendi, 4 satır', '', step('files', 'cron.ts düzenlendi', t0 + 3, '+4 −4'));
+    await at(4.6); cE.end = t0 + 4.6;
+    await at(4.8);
+    const card = entry('k-card', '<p>Bu komut çalıştırılsın mı?</p><code>npm test</code><div><button class="k-btn go" data-yes>Çalıştır</button><button class="k-btn">Reddet</button></div>', t0 + 4.8);
+    const cW = clip('term', t0 + 4.8, 'Onay bekliyor', 'wait', card);
+    card.querySelector('button').focus({ preventScroll: true });
+    const yes = await choice(card);
+    if (!ok()) return;
+    const tA = liveT;
+    cW.end = tA;
+    card.remove();
+    if (!yes) {
+      cW.ref = step('term', 'npm test reddedildi', tA);
+      return finish(me, 'Testleri çalıştırmadım. Değişiklik duruyor; istersen çizgiyi düzenlemeden öncesine çekip geri alabilirsin.');
+    }
+    const cmd = step('term', 'npm test çalışıyor', tA);
+    cW.ref = cmd;
+    const cN = clip('term', tA, 'npm test', '', cmd);
+    await at(tA - t0 + 2.2);
+    cN.end = tA + 2.2;
+    cN.el.firstChild.textContent = 'npm test geçti';
+    cmd.querySelector('span').textContent = 'npm test geçti';
+    cmd.querySelector('em').textContent = '2,2 sn';
+    await at(tA - t0 + 2.5);
+    finish(me, DONE);
+  }
+  async function finish(me, text) {
+    const t = liveT, e = entry('agent', '', t), c = clip('talk', t, 'Sagent', '', e);
+    for (const w of text.split(/(\s+)/)) { if (tok.kurgu !== me) return; e.textContent += w; chat.scrollTop = chat.scrollHeight; await sleep(REDUCE ? 0 : 34); }
+    c.end = liveT;
+    running = false;
+    tok.kurgu = null;
+    send.disabled = false;
+    render();
+  }
+
+  $('#k-form').onsubmit = e => { e.preventDefault(); run(); };
+  ta.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); run(); } });
+  return { reset, run, show: render };
+})();
+
+/* ====================== 3. EBRU ====================== */
+// Matematiksel ebru: damla, var olan her noktayı merkezden dışa iter (p' = c + (p-c)·√(1 + r²/|p-c|²));
+// tarak, çizgiye uzaklıkla azalan bir kaydırma uygular. İkisi de küçük adımlarla toplanabildiği için akıcı canlandırılabilir.
+class Tekne {
+  constructor(cv, w, h, water) {
+    Object.assign(this, { cv, w, h, water, polys: [], tweens: [], raf: 0, onDraw: null });
+    const d = devicePixelRatio || 1;
+    cv.width = w * d; cv.height = h * d;
+    this.ctx = cv.getContext('2d');
+    this.ctx.setTransform(d, 0, 0, d, 0, 0);
+  }
+  _drop(cx, cy, r2) {
+    for (const p of this.polys) {
+      const v = p.v;
+      for (let i = 0; i < v.length; i += 2) {
+        const dx = v[i] - cx, dy = v[i + 1] - cy, d2 = dx * dx + dy * dy;
+        if (d2 < 1e-9) continue;
+        const s = Math.sqrt(1 + r2 / d2);
+        v[i] = cx + dx * s; v[i + 1] = cy + dy * s;
+      }
+    }
+  }
+  _comb(px, py, mx, my, z, lam) {
+    const nx = -my, ny = mx;
+    for (const p of this.polys) {
+      const v = p.v;
+      for (let i = 0; i < v.length; i += 2) {
+        const f = z * lam / (Math.abs((v[i] - px) * nx + (v[i + 1] - py) * ny) + lam);
+        v[i] += mx * f; v[i + 1] += my * f;
+      }
+    }
+  }
+  _circle(cx, cy, r, color) {
+    const v = [], n = 90;
+    for (let i = 0; i < n; i++) { const a = i / n * Math.PI * 2; v.push(cx + Math.cos(a) * r, cy + Math.sin(a) * r); }
+    this.polys.push({ color, v });
+  }
+  refine() {
+    for (const p of this.polys) {
+      const v = p.v, n = v.length / 2;
+      if (n > 2600) continue;
+      const out = [];
+      for (let i = 0; i < n; i++) {
+        const x = v[2 * i], y = v[2 * i + 1], j = (i + 1) % n, x2 = v[2 * j], y2 = v[2 * j + 1];
+        out.push(x, y);
+        if ((x2 - x) ** 2 + (y2 - y) ** 2 > 20) out.push((x + x2) / 2, (y + y2) / 2);
+      }
+      p.v = out;
+    }
+  }
+  teeth(px, py, ang, n, gap) {
+    const mx = Math.cos(ang), my = Math.sin(ang), out = [];
+    for (let k = 0; k < n; k++) { const o = (k - (n - 1) / 2) * gap, sg = k % 2 ? -1 : 1; out.push([px - my * o, py + mx * o, mx * sg, my * sg]); }
+    return out;
+  }
+  // anlık (oturum mühürleri için)
+  dropNow(cx, cy, r, color) { this._drop(cx, cy, r * r); this._circle(cx, cy, r, color); this.refine(); }
+  combNow(px, py, ang, z, lam, n = 1, gap = 0) {
+    for (let s = 0; s < 10; s++) { for (const [x, y, mx, my] of this.teeth(px, py, ang, n, gap)) this._comb(x, y, mx, my, z / 10, lam); this.refine(); }
+  }
+  // canlandırmalı
+  drop(cx, cy, r, color, ms = 900) {
+    this._drop(cx, cy, .25);
+    this._circle(cx, cy, .5, color);
+    return this.tween(ms, d => this._drop(cx, cy, d * r * r), p => 1 - (1 - p) ** 3);
+  }
+  comb(px, py, ang, z, lam, n = 1, gap = 0, ms = 1200) {
+    const t = this.teeth(px, py, ang, n, gap);
+    return this.tween(ms, d => { for (const [x, y, mx, my] of t) this._comb(x, y, mx, my, d * z, lam); }, p => p < .5 ? 2 * p * p : 1 - (-2 * p + 2) ** 2 / 2);
+  }
+  tween(ms, fn, ease) {
+    return new Promise(res => {
+      this.tweens.push({ t0: performance.now(), ms: REDUCE ? 1 : ms, fn, ease, last: 0, res });
+      if (!this.raf) this.raf = requestAnimationFrame(this.frame);
+    });
+  }
+  frame = now => {
+    this.tweens = this.tweens.filter(tw => {
+      const p = Math.min(1, (now - tw.t0) / tw.ms), e = tw.ease(p);
+      tw.fn(e - tw.last);
+      tw.last = e;
+      if (p >= 1) { tw.res(); return false; }
+      return true;
+    });
+    this.refine();
+    this.draw();
+    this.raf = this.tweens.length ? requestAnimationFrame(this.frame) : 0;
+  };
+  draw() {
+    const c = this.ctx;
+    c.fillStyle = this.water;
+    c.fillRect(0, 0, this.w, this.h);
+    for (const p of this.polys) {
+      const v = p.v;
+      c.beginPath();
+      c.moveTo(v[0], v[1]);
+      for (let i = 2; i < v.length; i += 2) c.lineTo(v[i], v[i + 1]);
+      c.closePath();
+      c.fillStyle = p.color;
+      c.fill();
+    }
+    this.onDraw?.();
+  }
+}
+
+const ebru = (() => {
+  const INK = { lac: '#24418F', top: '#D19A2C', gul: '#C25F6B', yes: '#4C7D58', bey: '#F4F2EC', kom: '#2B3040', mav: '#8FB0D6' };
+  // Battal zemin: tekne önce baştan sona boyayla kaplanır, sonraki her damla bu zemini iterek halka açar.
+  function battal(t, seed, cols, n = 18) {
+    const R = rng(seed), { w: W, h: H } = t;
+    for (let i = 0; i < n; i++) t.dropNow(W * (-.05 + R() * 1.1), H * (-.1 + R() * 1.2), 26 + R() * 30, cols[i % cols.length]);
+  }
+  const WATER = '#E4E8EA';
+  const center = $('#b-center'), codeEl = $('#b-code'), termEl = $('#b-term'), log = $('#b-log'), cap = $('#b-cap'), ta = $('#b-ta'), send = $('#b-send');
+  const seal = $('#b-seal-now');
+  let T = null, ready = false;
+
+  function rng(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  function stamp(cv, t) { const c = cv.getContext('2d'); c.drawImage(t.cv, 0, 0, cv.width, cv.height); }
+  function seedSessions(W, H) {
+    document.querySelectorAll('.b-seal[data-seed]').forEach(cv => {
+      const seed = +cv.dataset.seed, R = rng(seed), t = new Tekne(document.createElement('canvas'), W, H, WATER);
+      const cols = [[INK.lac, INK.bey, INK.gul, INK.mav], [INK.yes, INK.top, INK.bey, INK.lac], [INK.gul, INK.kom, INK.top, INK.bey, INK.mav]][seed % 3];
+      battal(t, seed, cols);
+      for (let i = 0; i < 4; i++) t.dropNow(W * (.2 + R() * .6), H * (.25 + R() * .5), 14 + R() * 18, cols[(i + 1) % cols.length]);
+      if (seed % 3 === 0) t.combNow(W / 2, H / 2, 0, 30, 8, 9, 22);
+      else if (seed % 3 === 1) { t.combNow(W / 2, H / 2, Math.PI / 2, 26, 7, 17, 22); t.combNow(W / 2, H / 2, 0, 22, 7, 9, 22); }
+      else t.combNow(W / 2, H / 2, Math.PI / 2, 40, 10, 9, 44);
+      t.draw();
+      stamp(cv, t);
+    });
+  }
+  function base() {
+    T.polys = [];
+    const { w: W, h: H } = T;
+    battal(T, 5, [INK.mav, INK.bey, INK.lac, INK.bey, INK.top, INK.mav, INK.yes]);
+    T.dropNow(W * .3, H * .5, 26, INK.yes);
+    T.dropNow(W * .66, H * .45, 22, INK.lac);
+    T.dropNow(W * .66, H * .45, 10, INK.bey);
+    T.draw();
+  }
+  function step(color, text) {
+    const ul = log.lastElementChild?.matches('.b-steps') ? log.lastElementChild : log.appendChild(Object.assign(document.createElement('ul'), { className: 'b-steps' }));
+    const li = document.createElement('li');
+    li.className = 'live';
+    li.innerHTML = `<i style="--ink-c:${color}"></i><span>${text}</span><em></em>`;
+    ul.append(li);
+    log.scrollTop = log.scrollHeight;
+    return { li, done(t, meta = '') { li.classList.remove('live'); li.querySelector('span').textContent = t; li.querySelector('em').textContent = meta; } };
+  }
+  function msg(cls, html) { const d = document.createElement('div'); d.className = cls; d.innerHTML = html; log.append(d); log.scrollTop = log.scrollHeight; return d; }
+
+  function show() {
+    if (ready) return;
+    const cv = $('#b-cv'), r = cv.getBoundingClientRect();
+    if (!r.width) return;
+    T = new Tekne(cv, r.width, r.height, WATER);
+    T.onDraw = () => stamp(seal, T);
+    seedSessions(r.width, r.height);
+    ready = true;
+    reset();
+  }
+  function reset() {
+    tok.ebru = null;
+    if (!ready) return;
+    base();
+    buildAB(codeEl);
+    center.classList.remove('edited');
+    termEl.innerHTML = 'PS C:\\Website\\Sagent&gt; ';
+    log.replaceChildren();
+    msg('b-user', 'dueJobs ne yapıyor?');
+    msg('b-agent', EXPLAIN);
+    cap.textContent = 'Her adım teknede bir damla bırakır.';
+    ta.value = ASK;
+    send.disabled = false;
+  }
+  async function run() {
+    const text = ta.value.trim();
+    if (!text || tok.ebru || !ready) return;
+    const me = (tok.ebru = {}), ok = () => tok.ebru === me;
+    const { w: W, h: H } = T;
+    ta.value = '';
+    send.disabled = true;
+    msg('b-user', esc(text));
+    T.drop(W * .46, H * .5, 34, INK.yes);
+    await sleep(800); if (!ok()) return;
+
+    let s = step(INK.lac, 'cron.ts okunuyor');
+    await T.drop(W * .5, H * .48, 30, INK.lac); if (!ok()) return;
+    s.done('cron.ts okundu', '');
+    await sleep(250);
+    s = step(INK.top, 'dueJobs düzenleniyor');
+    T.drop(W * .38, H * .4, 20, INK.top);
+    await T.drop(W * .64, H * .58, 18, INK.top); if (!ok()) return;
+    codeEl.classList.add('fixed');
+    center.classList.add('edited');
+    await T.comb(W / 2, H * .5, 0, 60, 9, 1, 0, 1300); if (!ok()) return;
+    s.done('dueJobs düzenlendi', '');
+
+    s = step(INK.gul, 'npm test için onay bekleniyor');
+    const card = msg('b-card', '<p>Bu komut çalıştırılsın mı?</p><code>npm test</code><div><button class="b-btn go" data-yes>Çalıştır</button><button class="b-btn">Reddet</button></div>');
+    card.querySelector('button').focus({ preventScroll: true });
+    const yes = await choice(card);
+    if (!ok()) return;
+    card.remove();
+    if (!yes) { s.done('npm test reddedildi'); return finish(me, 'Testleri çalıştırmadım. Değişiklik editörde duruyor.'); }
+    s.li.querySelector('span').textContent = 'npm test çalışıyor';
+    termEl.innerHTML += 'npm test\n\n&gt; node electron/agent/agent.check.ts\n';
+    const d = T.drop(W * .5, H * .5, 30, INK.gul, 1400);
+    await sleep(1100); if (!ok()) return;
+    termEl.innerHTML += '<span class="ok">agent.check: tamam</span>\nPS C:\\Website\\Sagent&gt; ';
+    await d; if (!ok()) return;
+    s.done('npm test geçti');
+    finish(me, DONE);
+  }
+  async function finish(me, text) {
+    const { w: W, h: H } = T, p = msg('b-agent', '');
+    T.drop(W * .5, H * .5, 16, INK.bey);
+    for (const w of text.split(/(\s+)/)) { if (tok.ebru !== me) return; p.textContent += w; log.scrollTop = log.scrollHeight; await sleep(REDUCE ? 0 : 34); }
+    await T.comb(W / 2, H / 2, 0, 22, 7, 9, 22, 1300);
+    if (tok.ebru !== me) return;
+    await T.comb(W / 2, H / 2, Math.PI / 2, 26, 7, 17, 22, 1700);
+    if (tok.ebru !== me) return;
+    cap.textContent = 'Desen tamamlandı. Bu oturumun izi soldaki listede de duruyor.';
+    tok.ebru = null;
+    send.disabled = false;
+  }
+
+  $('#b-form').onsubmit = e => { e.preventDefault(); run(); };
+  ta.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); run(); } });
+  return { reset, run, show };
+})();
+
+/* ====================== Seçici ====================== */
+const C = { ekip, kurgu, ebru };
+const ABOUT = {
+  ekip: 'Ajan bir takım arkadaşı: kendi imleciyle dosyanda çalışıyor, ne yaptığını imlecin yanında söylüyor. Alt ajanlar ayrı imleçle katılıyor.',
+  kurgu: 'Oturum bir kurgu masası: ajanın her adımı zaman çizelgesinde bir klip. Oynatma çizgisini geri çek, kod o ana döner.',
+  ebru: 'Ajanın her adımı teknedeki suya mürekkep bırakıyor. Her oturum kendine ait bir ebru deseniyle kalıyor.',
+};
+function go(c, animate = true) {
+  if (!C[c]) c = 'ekip';
+  const apply = () => {
+    document.body.dataset.c = c;
+    document.querySelectorAll('[data-go]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.go === c)));
+    $('#about').textContent = ABOUT[c];
+    C[c].show();
+  };
+  if (animate && document.startViewTransition && !REDUCE) document.startViewTransition(apply); else apply();
+  history.replaceState(null, '', '#' + c);
+}
+document.querySelectorAll('[data-go]').forEach(b => (b.onclick = () => go(b.dataset.go)));
+addEventListener('hashchange', () => go(location.hash.slice(1), false));
+$('#replay').onclick = () => { const c = document.body.dataset.c; C[c].reset(); setTimeout(() => C[c].run(), 250); };
+ekip.reset();
+kurgu.reset();
+go(location.hash.slice(1), false);
+document.fonts.ready.then(() => C[document.body.dataset.c].show());
+</script>
+</body>
+</html>

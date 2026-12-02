@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { t } from '../i18n.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -43,7 +44,7 @@ async function editUserSettings(home: string, edit: (j: any) => void) {
   const file = userSettings(home);
   const text = await fs.readFile(file, 'utf8').catch(() => '{}');
   let j;
-  try { j = JSON.parse(text || '{}'); } catch { throw new Error(`${file} okunamadı (geçersiz JSON); elle düzelt.`); }
+  try { j = JSON.parse(text || '{}'); } catch { throw new Error(t('{0} okunamadı (geçersiz JSON); elle düzelt.', file)); }
   edit(j);
   await writeJson(file, j);
 }
@@ -64,7 +65,7 @@ export async function listMarketplaces(home = os.homedir()): Promise<Marketplace
     const loc = String(k?.installLocation ?? '');
     const j = await readJson(path.join(loc, '.claude-plugin', 'marketplace.json'));
     const plugins = Array.isArray(j?.plugins) ? j.plugins.filter((p: any) => typeof p?.name === 'string' && p.source) : [];
-    return { name, installLocation: loc, source: k?.source, plugins, error: j ? undefined : 'marketplace.json okunamadı' };
+    return { name, installLocation: loc, source: k?.source, plugins, error: j ? undefined : t('marketplace.json okunamadı') };
   }));
 }
 
@@ -203,16 +204,16 @@ export async function addMarketplace(input: string, home = os.homedir()): Promis
     source = { source: 'directory', path: loc };
   } else {
     const url = /^[\w.-]+\/[\w.-]+$/.test(input) ? `https://github.com/${input.replace(/\.git$/, '')}.git` : input;
-    if (!/^(https?:\/\/|git@|ssh:\/\/|file:\/\/)/.test(url)) throw new Error('Pazar yeri: "sahip/depo", git adresi ya da var olan bir klasör olmalı.');
+    if (!/^(https?:\/\/|git@|ssh:\/\/|file:\/\/)/.test(url)) throw new Error(t('Pazar yeri: "sahip/depo", git adresi ya da var olan bir klasör olmalı.'));
     source = /^[\w.-]+\/[\w.-]+$/.test(input) ? { source: 'github', repo: input.replace(/\.git$/, '') } : { source: 'git', url };
     tmp = loc = path.join(dir, 'marketplaces', `.yeni-${Date.now()}`);
     await fs.mkdir(path.dirname(tmp), { recursive: true });
-    try { await git(['clone', '--depth', '1', url, tmp]); } catch (e) { await fs.rm(tmp, { recursive: true, force: true }); throw new Error(`git clone başarısız: ${gitError(e)}`); }
+    try { await git(['clone', '--depth', '1', url, tmp]); } catch (e) { await fs.rm(tmp, { recursive: true, force: true }); throw new Error(t('git clone başarısız: {0}', gitError(e))); }
   }
   const j = await readJson(path.join(loc, '.claude-plugin', 'marketplace.json'));
   const name = typeof j?.name === 'string' && /^[\w.-]+$/.test(j.name) ? j.name : null;
   const fail = async (msg: string) => { if (tmp) await fs.rm(tmp, { recursive: true, force: true }); throw new Error(msg); };
-  if (!name || !Array.isArray(j.plugins)) return fail('.claude-plugin/marketplace.json bulunamadı ya da "name"/"plugins" eksik.');
+  if (!name || !Array.isArray(j.plugins)) return fail(t('.claude-plugin/marketplace.json bulunamadı ya da "name"/"plugins" eksik.'));
   if (known[name]) return fail(`"${name}" pazar yeri zaten ekli.`);
   if (tmp) {
     loc = path.join(dir, 'marketplaces', name);
@@ -228,9 +229,9 @@ export async function updateMarketplace(name: string, home = os.homedir()) {
   const knownFile = path.join(pluginsDir(home), 'known_marketplaces.json');
   const known = (await readJson(knownFile)) ?? {};
   const k = known[name];
-  if (!k) throw new Error(`"${name}" pazar yeri yok.`);
+  if (!k) throw new Error(t('"{0}" pazar yeri yok.', name));
   if (await exists(path.join(k.installLocation, '.git'))) {
-    try { await git(['pull', '--ff-only'], k.installLocation); } catch (e) { throw new Error(`git pull başarısız: ${gitError(e)}`); }
+    try { await git(['pull', '--ff-only'], k.installLocation); } catch (e) { throw new Error(t('git pull başarısız: {0}', gitError(e))); }
   }
   k.lastUpdated = new Date().toISOString();
   await writeJson(knownFile, known);
@@ -251,7 +252,7 @@ export async function installPlugin(id: string, home = os.homedir()): Promise<Pl
   const at = id.lastIndexOf('@'), name = id.slice(0, at), mk = id.slice(at + 1);
   const market = (await listMarketplaces(home)).find(m => m.name === mk);
   const entry = market?.plugins.find(p => p.name === name);
-  if (at <= 0 || !market || !entry) throw new Error(`${id} bulunamadı (ad@pazar).`);
+  if (at <= 0 || !market || !entry) throw new Error(t('{0} bulunamadı (ad@pazar).', id));
   const dir = pluginsDir(home), work = path.join(dir, 'cache', `.yeni-${Date.now()}`);
   await fs.mkdir(path.dirname(work), { recursive: true });
   let sha: string | undefined, src = work;
@@ -259,11 +260,11 @@ export async function installPlugin(id: string, home = os.homedir()): Promise<Pl
     const s = entry.source;
     if (typeof s === 'string') {
       const from = path.resolve(market.installLocation, s);
-      if (!samePath(from, market.installLocation) && !inside(market.installLocation, from)) throw new Error(`Kaynak pazar yeri klasörünün dışında: ${s}`);
+      if (!samePath(from, market.installLocation) && !inside(market.installLocation, from)) throw new Error(t('Kaynak pazar yeri klasörünün dışında: {0}', s));
       await fs.cp(from, work, { recursive: true, filter: f => path.basename(f) !== '.git' });
     } else if (['github', 'url', 'git', 'git-subdir'].includes(s.source)) {
       const url = s.source === 'github' ? `https://github.com/${s.repo}.git` : s.url;
-      if (!url) throw new Error('Kaynakta url/repo yok.');
+      if (!url) throw new Error(t('Kaynakta url/repo yok.'));
       try {
         await git(['clone', '--depth', '1', ...(s.ref ? ['--branch', s.ref] : []), url, work]);
         if (s.sha) { await git(['fetch', '--depth', '1', 'origin', s.sha], work); await git(['checkout', '-q', s.sha], work); }
@@ -271,9 +272,9 @@ export async function installPlugin(id: string, home = os.homedir()): Promise<Pl
       } catch (e) { throw new Error(`git: ${gitError(e)}`); }
       if (s.source === 'git-subdir') {
         src = path.resolve(work, s.path ?? '');
-        if (!inside(work, src) || !(await exists(src))) throw new Error(`Depoda "${s.path}" klasörü yok.`);
+        if (!inside(work, src) || !(await exists(src))) throw new Error(t('Depoda "{0}" klasörü yok.', s.path));
       }
-    } else throw new Error(`"${s.source}" kaynak türü desteklenmiyor (npm yok).`);
+    } else throw new Error(t('"{0}" kaynak türü desteklenmiyor (npm yok).', s.source));
     await fs.rm(path.join(src, '.git'), { recursive: true, force: true });
     const pj = (await readJson(path.join(src, '.claude-plugin', 'plugin.json'))) ?? {};
     const version = String(pj.version ?? entry.version ?? sha?.slice(0, 12) ?? 'unknown').replace(/[^\w.+-]/g, '_');
@@ -297,7 +298,7 @@ export async function installPlugin(id: string, home = os.homedir()): Promise<Pl
     await fs.rm(work, { recursive: true, force: true });
   }
   const p = (await installedPlugins(null, home)).find(x => x.id === id);
-  if (!p) throw new Error(`${id} kuruldu ama okunamadı.`);
+  if (!p) throw new Error(t('{0} kuruldu ama okunamadı.', id));
   return p;
 }
 
