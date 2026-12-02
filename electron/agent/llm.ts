@@ -17,10 +17,7 @@ const CLAUDE_ALIAS: Record<string, string> = { haiku: 'claude-haiku-4-5-20251001
 /** Görev modeli: ajan dosyasının model: alanı > rol ayarı; undefined = ana model (inherit de öyle). */
 export function roleModel(role: keyof typeof ROLE_KEY, fromAgent: string | undefined, s: Partial<SagentSettings>): string | undefined {
   const a = fromAgent?.trim();
-  const m = a === 'inherit' ? undefined
-    : a && !(a in CLAUDE_ALIAS) ? a
-    : a && s.apiProvider === 'anthropic' ? CLAUDE_ALIAS[a]
-    : s[ROLE_KEY[role]]?.trim();
+  const m = a === 'inherit' ? undefined : a && !(a in CLAUDE_ALIAS) ? a : a && s.apiProvider === 'anthropic' ? CLAUDE_ALIAS[a] : s[ROLE_KEY[role]]?.trim();
   return m && m !== s.apiModel ? m : undefined;
 }
 
@@ -137,13 +134,21 @@ export function splitThink(raw: string): { text: string; reasoning: string } {
 
 /** Ham içeriği biriktirip <think> ayrımına göre sadece yeni kısımları yayar. */
 function thinkStream(onDelta: (d: LlmDelta) => void) {
-  let raw = '', sentText = 0, sentReason = 0;
+  let raw = '',
+    sentText = 0,
+    sentReason = 0;
   return {
     push(chunk: string) {
       raw += chunk;
       const { text, reasoning } = splitThink(raw);
-      if (reasoning.length > sentReason) { onDelta({ reasoning: reasoning.slice(sentReason) }); sentReason = reasoning.length; }
-      if (text.length > sentText) { onDelta({ text: text.slice(sentText) }); sentText = text.length; }
+      if (reasoning.length > sentReason) {
+        onDelta({ reasoning: reasoning.slice(sentReason) });
+        sentReason = reasoning.length;
+      }
+      if (text.length > sentText) {
+        onDelta({ text: text.slice(sentText) });
+        sentText = text.length;
+      }
     },
     result: () => splitThink(raw),
   };
@@ -159,7 +164,9 @@ export function extractTextToolCalls(text: string): { text: string; calls: ToolC
       const args = typeof j.arguments === 'string' ? JSON.parse(j.arguments) : (j.arguments ?? j.parameters ?? {});
       calls.push({ id: newId(), name: j.name, args });
       return '';
-    } catch { return whole; }
+    } catch {
+      return whole;
+    }
   });
   return { text: calls.length ? rest.trim() : text, calls };
 }
@@ -206,10 +213,18 @@ async function post(url: string, headers: Record<string, string>, body: unknown,
   }
 }
 
-const sleep = (sec: number, signal: AbortSignal) => new Promise((r, j) => {
-  const t = setTimeout(r, sec * 1000);
-  signal.addEventListener('abort', () => { clearTimeout(t); j(signal.reason); }, { once: true });
-});
+const sleep = (sec: number, signal: AbortSignal) =>
+  new Promise((r, j) => {
+    const t = setTimeout(r, sec * 1000);
+    signal.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(t);
+        j(signal.reason);
+      },
+      { once: true },
+    );
+  });
 
 // ---------- OpenAI-uyumlu (LM Studio, OpenAI, Gemini, özel) ----------
 
@@ -219,7 +234,8 @@ export function toOpenAI(system: string, messages: Message[]): unknown[] {
   const out: unknown[] = [{ role: 'system', content: system }];
   let shots: string[] = [];
   const flush = () => {
-    if (shots.length) out.push({ role: 'user', content: [{ type: 'text', text: TOOL_IMAGES }, ...shots.map(url => ({ type: 'image_url', image_url: { url } }))] });
+    if (shots.length)
+      out.push({ role: 'user', content: [{ type: 'text', text: TOOL_IMAGES }, ...shots.map(url => ({ type: 'image_url', image_url: { url } }))] });
     shots = [];
   };
   for (const m of messages) {
@@ -231,17 +247,17 @@ export function toOpenAI(system: string, messages: Message[]): unknown[] {
       out.push({
         role: 'assistant',
         content: m.content || '',
-        ...(m.toolCalls?.length ? {
-          tool_calls: m.toolCalls.map(c => ({ id: c.id, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args) } })),
-        } : {}),
+        ...(m.toolCalls?.length
+          ? {
+              tool_calls: m.toolCalls.map(c => ({ id: c.id, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args) } })),
+            }
+          : {}),
       });
     } else {
       const imgs = imagesOf(m);
       out.push({
         role: 'user',
-        content: imgs.length
-          ? [{ type: 'text', text: textOf(m) }, ...imgs.map(url => ({ type: 'image_url', image_url: { url } }))]
-          : textOf(m),
+        content: imgs.length ? [{ type: 'text', text: textOf(m) }, ...imgs.map(url => ({ type: 'image_url', image_url: { url } }))] : textOf(m),
       });
     }
   }
@@ -266,22 +282,37 @@ async function openaiChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult> {
 
   const res = await post(cfg.url, cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}, body, req);
   const think = thinkStream(req.onDelta);
-  let reasoning = '', promptTokens: number | undefined, cachedTokens: number | undefined, outputTokens: number | undefined, finish: string | undefined;
+  let reasoning = '',
+    promptTokens: number | undefined,
+    cachedTokens: number | undefined,
+    outputTokens: number | undefined,
+    finish: string | undefined;
   const acc: { id: string; name: string; json: string }[] = [];
 
   for await (const data of sseData(res.body!)) {
     if (data === '[DONE]') break;
     let j: any;
-    try { j = JSON.parse(data); } catch { continue; }
+    try {
+      j = JSON.parse(data);
+    } catch {
+      continue;
+    }
     if (j.error) throw new Error(j.error.message || JSON.stringify(j.error));
     const pp = j.prompt_progress; // llama.cpp: {total, cache, processed, time_ms}
     if (pp?.total > pp?.cache) req.onDelta({ prefill: { done: pp.processed - pp.cache, total: pp.total - pp.cache } });
-    if (j.usage?.prompt_tokens) { promptTokens = j.usage.prompt_tokens; cachedTokens = j.usage.prompt_tokens_details?.cached_tokens; outputTokens = j.usage.completion_tokens; }
+    if (j.usage?.prompt_tokens) {
+      promptTokens = j.usage.prompt_tokens;
+      cachedTokens = j.usage.prompt_tokens_details?.cached_tokens;
+      outputTokens = j.usage.completion_tokens;
+    }
     const ch = j.choices?.[0];
     if (!ch) continue;
     const d = ch.delta ?? {};
     const r = d.reasoning_content ?? d.reasoning;
-    if (typeof r === 'string' && r) { reasoning += r; req.onDelta({ reasoning: r }); }
+    if (typeof r === 'string' && r) {
+      reasoning += r;
+      req.onDelta({ reasoning: r });
+    }
     if (typeof d.content === 'string' && d.content) think.push(d.content);
     for (const tc of d.tool_calls ?? []) {
       const slot = (acc[tc.index ?? acc.length] ??= { id: '', name: '', json: '' });
@@ -348,7 +379,12 @@ async function ollamaChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult> {
 
   const res = await post(cfg.url, {}, body, req);
   const think = thinkStream(req.onDelta);
-  let reasoning = '', promptTokens: number | undefined, outputTokens: number | undefined, genMs: number | undefined, prefillMs: number | undefined, finish: string | undefined;
+  let reasoning = '',
+    promptTokens: number | undefined,
+    outputTokens: number | undefined,
+    genMs: number | undefined,
+    prefillMs: number | undefined,
+    finish: string | undefined;
   const toolCalls: ToolCall[] = [];
 
   for await (const line of readLines(res.body!)) {
@@ -356,13 +392,22 @@ async function ollamaChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult> {
     const j = JSON.parse(line);
     if (j.error) throw new Error(j.error);
     const m = j.message ?? {};
-    if (m.thinking) { reasoning += m.thinking; req.onDelta({ reasoning: m.thinking }); }
+    if (m.thinking) {
+      reasoning += m.thinking;
+      req.onDelta({ reasoning: m.thinking });
+    }
     if (m.content) think.push(m.content);
     for (const tc of m.tool_calls ?? []) {
       const a = tc.function?.arguments;
       toolCalls.push({ id: tc.id || newId(), name: tc.function?.name ?? '', args: typeof a === 'string' ? parseArgs(a) : (a ?? {}) });
     }
-    if (j.done) { promptTokens = j.prompt_eval_count; outputTokens = j.eval_count; genMs = j.eval_duration && j.eval_duration / 1e6; prefillMs = j.prompt_eval_duration && j.prompt_eval_duration / 1e6; finish = j.done_reason; }
+    if (j.done) {
+      promptTokens = j.prompt_eval_count;
+      outputTokens = j.eval_count;
+      genMs = j.eval_duration && j.eval_duration / 1e6;
+      prefillMs = j.prompt_eval_duration && j.prompt_eval_duration / 1e6;
+      finish = j.done_reason;
+    }
   }
 
   const split = think.result();
@@ -370,9 +415,12 @@ async function ollamaChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult> {
 }
 
 async function ollamaGet(base: string, p: string, body?: unknown): Promise<any> {
-  const res = await fetch(base + p, body === undefined
-    ? { signal: AbortSignal.timeout(5000) }
-    : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), dispatcher: noTimeout as never }); // büyük model yüklemesi 300 sn'yi aşabilir
+  const res = await fetch(
+    base + p,
+    body === undefined
+      ? { signal: AbortSignal.timeout(5000) }
+      : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), dispatcher: noTimeout as never },
+  ); // büyük model yüklemesi 300 sn'yi aşabilir
   if (!res.ok) throw new Error(`Ollama ${p}: HTTP ${res.status} ${await res.text().catch(() => '')}`);
   return res.json();
 }
@@ -391,7 +439,13 @@ export const ollama = {
     ollamaGet(base, '/api/generate', { model, prompt: '', options, ...(keepAlive !== undefined ? { keep_alive: keepAlive } : {}) }),
   /** Modeli indirir; Ollama satır satır JSON ilerleme akıtır ({status, total, completed} ya da {error}). */
   pull: async (base: string, model: string, onProgress: (p: { status: string; total?: number; completed?: number }) => void, signal: AbortSignal) => {
-    const res = await fetch(`${base}/api/pull`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model }), signal, dispatcher: noTimeout as never });
+    const res = await fetch(`${base}/api/pull`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model }),
+      signal,
+      dispatcher: noTimeout as never,
+    });
     if (!res.ok || !res.body) throw new Error(`Ollama /api/pull: HTTP ${res.status} ${await res.text().catch(() => '')}`);
     let buf = '';
     for await (const chunk of res.body.pipeThrough(new TextDecoderStream())) {
@@ -460,12 +514,21 @@ async function anthropicChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult
   if (req.tools.length) body.tools = req.tools.map(t => ({ name: t.name, description: t.description, input_schema: t.parameters }));
 
   const res = await post(cfg.url, { 'x-api-key': cfg.apiKey ?? '', 'anthropic-version': '2023-06-01' }, body, req);
-  let text = '', reasoning = '', promptTokens: number | undefined, cachedTokens: number | undefined, outputTokens: number | undefined, finish: string | undefined;
+  let text = '',
+    reasoning = '',
+    promptTokens: number | undefined,
+    cachedTokens: number | undefined,
+    outputTokens: number | undefined,
+    finish: string | undefined;
   const blocks: Record<number, { id: string; name: string; json: string }> = {};
 
   for await (const data of sseData(res.body!)) {
     let j: any;
-    try { j = JSON.parse(data); } catch { continue; }
+    try {
+      j = JSON.parse(data);
+    } catch {
+      continue;
+    }
     if (j.type === 'error') throw new Error(j.error?.message || JSON.stringify(j.error));
     if (j.type === 'message_start') {
       const u = j.message?.usage ?? {};
@@ -475,9 +538,13 @@ async function anthropicChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult
       blocks[j.index] = { id: j.content_block.id, name: j.content_block.name, json: '' };
     } else if (j.type === 'content_block_delta') {
       const d = j.delta ?? {};
-      if (d.type === 'text_delta') { text += d.text; req.onDelta({ text: d.text }); }
-      else if (d.type === 'thinking_delta') { reasoning += d.thinking; req.onDelta({ reasoning: d.thinking }); }
-      else if (d.type === 'input_json_delta' && blocks[j.index]) {
+      if (d.type === 'text_delta') {
+        text += d.text;
+        req.onDelta({ text: d.text });
+      } else if (d.type === 'thinking_delta') {
+        reasoning += d.thinking;
+        req.onDelta({ reasoning: d.thinking });
+      } else if (d.type === 'input_json_delta' && blocks[j.index]) {
         blocks[j.index].json += d.partial_json;
         req.onDelta({ toolProgress: { name: blocks[j.index].name, chars: blocks[j.index].json.length } });
       }
@@ -507,7 +574,13 @@ async function anthropicChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult
 
 export function actionSchema(tools: ToolDef[]): Record<string, unknown> {
   const obj = (properties: Record<string, unknown>) => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
-  return { type: 'object', anyOf: [...tools.map(t => obj({ say: { type: 'string' }, [t.name]: { additionalProperties: false, ...t.parameters } })), obj({ final_answer: { type: 'string' } })] };
+  return {
+    type: 'object',
+    anyOf: [
+      ...tools.map(t => obj({ say: { type: 'string' }, [t.name]: { additionalProperties: false, ...t.parameters } })),
+      obj({ final_answer: { type: 'string' } }),
+    ],
+  };
 }
 
 const jsonToolPrompt = (tools: ToolDef[]) => `# Tools
@@ -525,11 +598,15 @@ Call one tool at a time; its result comes in the next message.
 function jsonHistory(messages: Message[]): Message[] {
   const out: Message[] = [];
   for (const m of messages) {
-    const next: Message = m.role === 'assistant'
-      ? { role: 'assistant', content: m.toolCalls?.length
-        ? m.toolCalls.map(c => c.args.__invalid !== undefined ? String(c.args.__invalid) : JSON.stringify({ [c.name]: c.args })).join('\n')
-        : JSON.stringify({ final_answer: m.content }) }
-      : { role: 'user', content: m.role === 'tool' ? `[${m.name} result]\n${m.content}` : textOf(m), images: imagesOf(m) };
+    const next: Message =
+      m.role === 'assistant'
+        ? {
+            role: 'assistant',
+            content: m.toolCalls?.length
+              ? m.toolCalls.map(c => (c.args.__invalid !== undefined ? String(c.args.__invalid) : JSON.stringify({ [c.name]: c.args }))).join('\n')
+              : JSON.stringify({ final_answer: m.content }),
+          }
+        : { role: 'user', content: m.role === 'tool' ? `[${m.name} result]\n${m.content}` : textOf(m), images: imagesOf(m) };
     const last = out.at(-1);
     if (last?.role === next.role) {
       last.content += `\n\n${next.content}`;
@@ -546,11 +623,19 @@ export function partialString(s: string): string {
   let out = '';
   for (let i = 0; i < s.length; i++) {
     if (s[i] === '"') break;
-    if (s[i] !== '\\') { out += s[i]; continue; }
+    if (s[i] !== '\\') {
+      out += s[i];
+      continue;
+    }
     const n = s[i + 1];
     if (n === undefined || (n === 'u' && i + 6 > s.length)) break;
-    if (n === 'u') { out += String.fromCharCode(parseInt(s.slice(i + 2, i + 6), 16)); i += 5; }
-    else { out += ESC[n] ?? n; i++; }
+    if (n === 'u') {
+      out += String.fromCharCode(parseInt(s.slice(i + 2, i + 6), 16));
+      i += 5;
+    } else {
+      out += ESC[n] ?? n;
+      i++;
+    }
   }
   return out;
 }
@@ -562,44 +647,69 @@ const TOOL_START = /^\{\s*(?:"say"\s*:\s*"(?:[^"\\]|\\.)*"\s*,\s*)?"([^"]+)"\s*:
 
 /** Akan JSON'dan arayüze: yanıt/say metni çözülerek akar, araç çağrısı ilerleme olarak görünür. */
 function actionStream(onDelta: (d: LlmDelta) => void) {
-  let raw = '', sent = 0;
+  let raw = '',
+    sent = 0;
   return {
     push(chunk: string) {
       raw += chunk;
       const body = raw.replace(FENCE, '');
       const t = TEXT_START.exec(body);
       const text = t ? partialString(body.slice(t[0].length)) : '';
-      if (text.length > sent) { onDelta({ text: text.slice(sent) }); sent = text.length; }
+      if (text.length > sent) {
+        onDelta({ text: text.slice(sent) });
+        sent = text.length;
+      }
       const tool = TOOL_START.exec(body);
       if (tool) onDelta({ toolProgress: { name: tool[1], chars: body.length } });
     },
     /** Akışta görünmemiş metin (ör. araç anahtarından sonra gelen say) sonda gönderilir. */
-    flush(text: string) { if (text.length > sent) onDelta({ text: text.slice(sent) }); },
+    flush(text: string) {
+      if (text.length > sent) onDelta({ text: text.slice(sent) });
+    },
   };
 }
 
 /** Modelin JSON çıktısı → metin ya da tek araç çağrısı. Şema uygulanmamışsa {"name","arguments"} gibi
  * bildik biçimler, JSON'dan önce yazılmış düz yazı ve düz metin de kabul edilir. */
 export function parseAction(raw: string): { text: string; toolCalls: ToolCall[] } {
-  const body = raw.replace(FENCE, '').replace(/\s*```\s*$/, '').trim();
-  let j: any, lead = '';
-  try { j = JSON.parse(body); } catch {
+  const body = raw
+    .replace(FENCE, '')
+    .replace(/\s*```\s*$/, '')
+    .trim();
+  let j: any,
+    lead = '';
+  try {
+    j = JSON.parse(body);
+  } catch {
     const a = body.indexOf('{');
     try {
       const k = a > 0 ? JSON.parse(body.slice(a, body.lastIndexOf('}') + 1)) : undefined;
       // yalnız biçimin kendi anahtarları: düz yanıttaki bir JSON örneği araç çağrısı sanılmasın
-      if (k && ('say' in k || 'final_answer' in k)) { j = k; lead = body.slice(0, a).replace(/```(?:json)?\s*$/, '').trim(); }
-    } catch { /* aşağıda */ }
+      if (k && ('say' in k || 'final_answer' in k)) {
+        j = k;
+        lead = body
+          .slice(0, a)
+          .replace(/```(?:json)?\s*$/, '')
+          .trim();
+      }
+    } catch {
+      /* aşağıda */
+    }
   }
   const withLead = (s: string) => [lead, s].filter(Boolean).join('\n\n');
   if (j && typeof j === 'object' && !Array.isArray(j)) {
     const say = typeof j.say === 'string' ? j.say : '';
     const keys = Object.keys(j).filter(k => k !== 'say');
-    const name: unknown = keys.length === 1 ? keys[0] : j.tool ?? j.name;
-    const args: unknown = keys.length === 1 ? j[keys[0]] : name === 'final_answer' ? j.text : j.args ?? j.arguments ?? j.parameters ?? {};
+    const name: unknown = keys.length === 1 ? keys[0] : (j.tool ?? j.name);
+    const args: unknown = keys.length === 1 ? j[keys[0]] : name === 'final_answer' ? j.text : (j.args ?? j.arguments ?? j.parameters ?? {});
     if (name === 'final_answer') return { text: withLead(typeof args === 'string' ? args : ''), toolCalls: [] };
     if (typeof name === 'string') {
-      return { text: withLead(say), toolCalls: [{ id: newId(), name, args: args && typeof args === 'object' && !Array.isArray(args) ? args as Record<string, any> : { __invalid: body } }] };
+      return {
+        text: withLead(say),
+        toolCalls: [
+          { id: newId(), name, args: args && typeof args === 'object' && !Array.isArray(args) ? (args as Record<string, any>) : { __invalid: body } },
+        ],
+      };
     }
   }
   // çıktı sınırında kesilmiş yanıt ya da araç çağrısı
@@ -632,10 +742,14 @@ async function jsonToolChat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult>
 // ---------- Giriş noktası ----------
 
 export async function chat(cfg: LlmConfig, req: LlmRequest): Promise<LlmResult> {
-  const r = cfg.toolFormat === 'json' && req.tools.length && cfg.kind !== 'anthropic' ? await jsonToolChat(cfg, req)
-    : cfg.kind === 'ollama' ? await ollamaChat(cfg, req)
-    : cfg.kind === 'anthropic' ? await anthropicChat(cfg, req)
-    : await openaiChat(cfg, req);
+  const r =
+    cfg.toolFormat === 'json' && req.tools.length && cfg.kind !== 'anthropic'
+      ? await jsonToolChat(cfg, req)
+      : cfg.kind === 'ollama'
+        ? await ollamaChat(cfg, req)
+        : cfg.kind === 'anthropic'
+          ? await anthropicChat(cfg, req)
+          : await openaiChat(cfg, req);
   if (!r.toolCalls.length && r.text.includes('<tool_call>')) {
     const { text, calls } = extractTextToolCalls(r.text);
     return { ...r, text, toolCalls: calls };

@@ -31,7 +31,11 @@ export interface AcpAgent {
 }
 
 /** Kayıt defteri (registry.json) → bu platformda çalışabilen ajanlar. Önce npx, sonra ikili, sonra uvx. */
-export function registryAgents(reg: any, installRoot: string, platform = `${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch === 'x64' ? 'x86_64' : process.arch === 'arm64' ? 'aarch64' : process.arch}`): AcpAgent[] {
+export function registryAgents(
+  reg: any,
+  installRoot: string,
+  platform = `${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch === 'x64' ? 'x86_64' : process.arch === 'arm64' ? 'aarch64' : process.arch}`,
+): AcpAgent[] {
   const out: AcpAgent[] = [];
   for (const a of Array.isArray(reg?.agents) ? reg.agents : []) {
     if (typeof a?.id !== 'string' || !/^[\w.-]+$/.test(a.id)) continue;
@@ -51,13 +55,20 @@ export function registryAgents(reg: any, installRoot: string, platform = `${proc
 export function customAgents(text: string | undefined): { agents: AcpAgent[]; error?: string } {
   if (!text?.trim()) return { agents: [] };
   let j: any;
-  try { j = JSON.parse(text); } catch (e) { return { agents: [], error: t('Özel ajanlar okunamadı: {0}', (e as Error).message) }; }
-  if (!j || typeof j !== 'object' || Array.isArray(j)) return { agents: [], error: t('Özel ajanlar bir nesne olmalı: { "Ad": { "command": "...", "args": [] } }') };
+  try {
+    j = JSON.parse(text);
+  } catch (e) {
+    return { agents: [], error: t('Özel ajanlar okunamadı: {0}', (e as Error).message) };
+  }
+  if (!j || typeof j !== 'object' || Array.isArray(j))
+    return { agents: [], error: t('Özel ajanlar bir nesne olmalı: { "Ad": { "command": "...", "args": [] } }') };
   const agents: AcpAgent[] = [];
   for (const [name, v] of Object.entries<any>(j)) {
     if (typeof v?.command !== 'string' || !v.command.trim()) return { agents, error: t('"{0}": command gerekli', name) };
-    if (v.args !== undefined && !(Array.isArray(v.args) && v.args.every((x: unknown) => typeof x === 'string'))) return { agents, error: t('"{0}": args metin listesi olmalı', name) };
-    if (v.env !== undefined && !(v.env && typeof v.env === 'object' && Object.values(v.env).every(x => typeof x === 'string'))) return { agents, error: t('"{0}": env metin değerli bir nesne olmalı', name) };
+    if (v.args !== undefined && !(Array.isArray(v.args) && v.args.every((x: unknown) => typeof x === 'string')))
+      return { agents, error: t('"{0}": args metin listesi olmalı', name) };
+    if (v.env !== undefined && !(v.env && typeof v.env === 'object' && Object.values(v.env).every(x => typeof x === 'string')))
+      return { agents, error: t('"{0}": env metin değerli bir nesne olmalı', name) };
     agents.push({ id: `custom:${name}`, name, cmd: v.command, args: v.args ?? [], env: v.env });
   }
   return { agents };
@@ -76,7 +87,8 @@ export async function ensureInstalled(a: AcpAgent, status: (t: string) => void, 
   const res = await fetch(d.url, { signal });
   if (!res.ok) throw new Error(`${a.name} indirilemedi: HTTP ${res.status} (${d.url})`);
   const buf = Buffer.from(await res.arrayBuffer());
-  if (d.sha256 && createHash('sha256').update(buf).digest('hex') !== d.sha256.toLowerCase()) throw new Error(t('{0}: indirilen dosyanın sha256 özeti tutmuyor; kurulmadı.', a.name));
+  if (d.sha256 && createHash('sha256').update(buf).digest('hex') !== d.sha256.toLowerCase())
+    throw new Error(t('{0}: indirilen dosyanın sha256 özeti tutmuyor; kurulmadı.', a.name));
   const tmp = `${d.dir}.part`;
   await fs.rm(tmp, { recursive: true, force: true });
   await fs.mkdir(tmp, { recursive: true });
@@ -88,7 +100,9 @@ export async function ensureInstalled(a: AcpAgent, status: (t: string) => void, 
     await new Promise<void>((ok, fail) => {
       const p = spawn(TAR, ['-xf', file, '-C', tmp], { windowsHide: true });
       let err = '';
-      p.stderr.on('data', x => { err += x; });
+      p.stderr.on('data', x => {
+        err += x;
+      });
       p.on('error', e => fail(new Error(t('{0} açılamadı: {1}', a.name, e.message))));
       p.on('exit', c => (c === 0 ? ok() : fail(new Error(t('{0} açılamadı (tar {1}): {2}', a.name, c, err.trim())))));
     });
@@ -112,21 +126,54 @@ interface Turn {
   onUpdate: (u: acp.SessionUpdate) => void;
   call: (id: string) => ToolCall | undefined;
 }
-interface Session { id: string; chat: ChatState; shell: Shell; turn?: Turn; modes?: acp.SessionModeState | null; seq: number }
+interface Session {
+  id: string;
+  chat: ChatState;
+  shell: Shell;
+  turn?: Turn;
+  modes?: acp.SessionModeState | null;
+  seq: number;
+}
 /** Ajanın istediği komut (terminal/create). Bırakılınca (release) çıktısı tur sonuna kadar araç sonucunda gösterilmek üzere kalır. */
-interface Term { sessionId: string; proc: ChildProcess; out: string; truncated: boolean; limit: number; exited: Promise<acp.TerminalExitStatus>; status?: acp.TerminalExitStatus; released?: boolean }
-interface Conn { agent: AcpAgent; proc: ChildProcess; conn: acp.ClientSideConnection; init: acp.InitializeResponse; stderr: string; dead?: string; sessions: Map<string, Session>; terminals: Map<string, Term>; died: Promise<never> }
+interface Term {
+  sessionId: string;
+  proc: ChildProcess;
+  out: string;
+  truncated: boolean;
+  limit: number;
+  exited: Promise<acp.TerminalExitStatus>;
+  status?: acp.TerminalExitStatus;
+  released?: boolean;
+}
+interface Conn {
+  agent: AcpAgent;
+  proc: ChildProcess;
+  conn: acp.ClientSideConnection;
+  init: acp.InitializeResponse;
+  stderr: string;
+  dead?: string;
+  sessions: Map<string, Session>;
+  terminals: Map<string, Term>;
+  died: Promise<never>;
+}
 
 const conns = new Map<string, Promise<Conn>>();
 /** chatId → ajan oturumu. Sohbetin kökü ya da ajanı değişirse yeni oturum açılır. */
 const chatSessions = new Map<string, { agentId: string; root: string; session: Session; conn: Conn }>();
 
 /** Sagent modu ↔ ajanın oturum modu (Claude Code adları; diğer ajanlarda eşleşen varsa). */
-const MODE_ID: Record<PermissionMode, string[]> = { default: ['default'], acceptEdits: ['acceptEdits', 'auto_edit', 'autoEdit'], auto: ['auto', 'acceptEdits', 'auto_edit', 'autoEdit'], plan: ['plan'], bypass: ['bypassPermissions', 'yolo', 'full-access'] };
+const MODE_ID: Record<PermissionMode, string[]> = {
+  default: ['default'],
+  acceptEdits: ['acceptEdits', 'auto_edit', 'autoEdit'],
+  auto: ['auto', 'acceptEdits', 'auto_edit', 'autoEdit'],
+  plan: ['plan'],
+  bypass: ['bypassPermissions', 'yolo', 'full-access'],
+};
 const sagentMode = (id: string) => (Object.keys(MODE_ID) as PermissionMode[]).find(m => MODE_ID[m].includes(id));
 
 function lineDiff(file: string, oldText: string, newText: string): EditDiff {
-  const a = oldText.replace(/\r\n/g, '\n').split('\n'), b = newText.replace(/\r\n/g, '\n').split('\n');
+  const a = oldText.replace(/\r\n/g, '\n').split('\n'),
+    b = newText.replace(/\r\n/g, '\n').split('\n');
   let s = 0;
   while (s < a.length && s < b.length && a[s] === b[s]) s++;
   let e = 0;
@@ -135,7 +182,15 @@ function lineDiff(file: string, oldText: string, newText: string): EditDiff {
 }
 
 const blockText = (c: acp.ContentBlock) =>
-  c.type === 'text' ? c.text : c.type === 'resource_link' ? c.uri : c.type === 'resource' ? ('text' in c.resource ? c.resource.text : c.resource.uri) : `[${c.type}]`;
+  c.type === 'text'
+    ? c.text
+    : c.type === 'resource_link'
+      ? c.uri
+      : c.type === 'resource'
+        ? 'text' in c.resource
+          ? c.resource.text
+          : c.resource.uri
+        : `[${c.type}]`;
 
 const diffOf = (content: acp.ToolCallContent[] | null | undefined, root: string) => {
   const d = content?.find(c => c.type === 'diff');
@@ -151,10 +206,14 @@ class SagentClient implements acp.Client {
   }
 
   async requestPermission(p: acp.RequestPermissionRequest): Promise<acp.RequestPermissionResponse> {
-    const s = this.session(p.sessionId), turn = s.turn;
+    const s = this.session(p.sessionId),
+      turn = s.turn;
     if (!turn || turn.signal.aborted) return { outcome: { outcome: 'cancelled' } };
     const pick = (...kinds: acp.PermissionOptionKind[]) => {
-      for (const k of kinds) { const o = p.options.find(x => x.kind === k); if (o) return { outcome: { outcome: 'selected' as const, optionId: o.optionId } }; }
+      for (const k of kinds) {
+        const o = p.options.find(x => x.kind === k);
+        if (o) return { outcome: { outcome: 'selected' as const, optionId: o.optionId } };
+      }
       return { outcome: { outcome: 'cancelled' as const } };
     };
     const known = turn.call(p.toolCall.toolCallId);
@@ -163,17 +222,26 @@ class SagentClient implements acp.Client {
     if (mode === 'bypass' || ((mode === 'acceptEdits' || mode === 'auto') && kind === 'edit')) return pick('allow_once', 'allow_always');
     const raw: any = p.toolCall.rawInput ?? known?.args.input;
     const always = p.options.find(o => o.kind === 'allow_always');
-    const plan = kind === 'switch_mode' ? p.toolCall.content?.map(c => (c.type === 'content' ? blockText(c.content) : '')).join('\n').trim() || raw?.plan : undefined;
+    const plan =
+      kind === 'switch_mode'
+        ? p.toolCall.content
+            ?.map(c => (c.type === 'content' ? blockText(c.content) : ''))
+            .join('\n')
+            .trim() || raw?.plan
+        : undefined;
     const aborted = new Promise<PermissionDecision>(res => turn.signal.addEventListener('abort', () => res({ allow: false }), { once: true }));
-    const d = await Promise.race([aborted, turn.ask({
-      id: crypto.randomUUID(),
-      tool: kind ?? 'acp',
-      title: p.toolCall.title ?? known?.args.title ?? t('Ajan izin istiyor'),
-      command: typeof raw?.command === 'string' ? raw.command : undefined,
-      diff: diffOf(p.toolCall.content, s.chat.root),
-      plan: typeof plan === 'string' && plan ? plan : undefined,
-      alwaysLabel: always?.name,
-    })]);
+    const d = await Promise.race([
+      aborted,
+      turn.ask({
+        id: crypto.randomUUID(),
+        tool: kind ?? 'acp',
+        title: p.toolCall.title ?? known?.args.title ?? t('Ajan izin istiyor'),
+        command: typeof raw?.command === 'string' ? raw.command : undefined,
+        diff: diffOf(p.toolCall.content, s.chat.root),
+        plan: typeof plan === 'string' && plan ? plan : undefined,
+        alwaysLabel: always?.name,
+      }),
+    ]);
     if (turn.signal.aborted) return { outcome: { outcome: 'cancelled' } };
     return d.allow ? (d.always ? pick('allow_always', 'allow_once') : pick('allow_once', 'allow_always')) : pick('reject_once', 'reject_always');
   }
@@ -190,11 +258,20 @@ class SagentClient implements acp.Client {
     this.session(p.sessionId);
     if (!path.isAbsolute(p.path)) throw acp.RequestError.invalidParams(undefined, t('Yol mutlak olmalı: {0}', p.path));
     let buf: Buffer;
-    try { buf = await fs.readFile(p.path); } catch { throw acp.RequestError.resourceNotFound(p.path); }
+    try {
+      buf = await fs.readFile(p.path);
+    } catch {
+      throw acp.RequestError.resourceNotFound(p.path);
+    }
     const text = decode(buf).text;
     if (!p.line && !p.limit) return { content: text };
     const from = Math.max(0, (p.line ?? 1) - 1);
-    return { content: text.split('\n').slice(from, p.limit ? from + p.limit : undefined).join('\n') };
+    return {
+      content: text
+        .split('\n')
+        .slice(from, p.limit ? from + p.limit : undefined)
+        .join('\n'),
+    };
   }
 
   async writeTextFile(p: acp.WriteTextFileRequest): Promise<acp.WriteTextFileResponse> {
@@ -218,12 +295,22 @@ class SagentClient implements acp.Client {
     const env = Object.fromEntries((p.env ?? []).map(e => [e.name, e.value]));
     // Argümansız, boşluklu komut ("npm test") kabuk satırıdır: Sagent'ın kabuğunda; değilse program doğrudan.
     // Kum havuzu açıksa ajanın kendi araçlarıyla aynı kısıt (yardımcı .cmd/.bat'ı da başlatır).
-    const dirs = sandboxDirs(s.chat), exe = which(p.command) ?? p.command;
-    const opts = { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] as ('ignore' | 'pipe')[], windowsHide: true, detached: process.platform !== 'win32' };
+    const dirs = sandboxDirs(s.chat),
+      exe = which(p.command) ?? p.command;
+    const opts = {
+      cwd,
+      env: { ...process.env, ...env },
+      stdio: ['ignore', 'pipe', 'pipe'] as ('ignore' | 'pipe')[],
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+    };
     const sb = dirs && sandboxed(exe, p.args ?? [], opts.env, dirs);
-    const proc = !p.args?.length && /\s/.test(p.command.trim())
-      ? spawnShell(p.command, cwd, s.shell, 'ignore', env, dirs)
-      : sb ? spawn(sb.file, sb.args, { ...opts, env: sb.env }) : spawnExe(exe, p.args ?? [], opts);
+    const proc =
+      !p.args?.length && /\s/.test(p.command.trim())
+        ? spawnShell(p.command, cwd, s.shell, 'ignore', env, dirs)
+        : sb
+          ? spawn(sb.file, sb.args, { ...opts, env: sb.env })
+          : spawnExe(exe, p.args ?? [], opts);
     const term = { sessionId: p.sessionId, proc, out: '', truncated: false, limit: p.outputByteLimit ?? 1_000_000 } as Term;
     const add = (d: string) => {
       term.out += d;
@@ -234,8 +321,11 @@ class SagentClient implements acp.Client {
     proc.stdout!.setEncoding('utf8').on('data', add);
     proc.stderr!.setEncoding('utf8').on('data', add);
     term.exited = new Promise(res => {
-      proc.on('error', e => { add(`${e.message}\n`); res(term.status ??= { exitCode: null, signal: null }); });
-      proc.on('close', (exitCode, signal) => res(term.status ??= { exitCode, signal }));
+      proc.on('error', e => {
+        add(`${e.message}\n`);
+        res((term.status ??= { exitCode: null, signal: null }));
+      });
+      proc.on('close', (exitCode, signal) => res((term.status ??= { exitCode, signal })));
     });
     const terminalId = crypto.randomUUID();
     this.c.terminals.set(terminalId, term);
@@ -271,8 +361,12 @@ class SagentClient implements acp.Client {
 }
 
 /** Sagent'ın MCP sunucuları ajanın biçiminde; ajanın desteklemediği taşıma (http/sse) atlanır. */
-export function acpMcpServers(list: { name: string; config: McpServerConfig }[], caps?: acp.McpCapabilities | null): { servers: acp.McpServer[]; skipped: string[] } {
-  const servers: acp.McpServer[] = [], skipped: string[] = [];
+export function acpMcpServers(
+  list: { name: string; config: McpServerConfig }[],
+  caps?: acp.McpCapabilities | null,
+): { servers: acp.McpServer[]; skipped: string[] } {
+  const servers: acp.McpServer[] = [],
+    skipped: string[] = [];
   const pairs = (o?: Record<string, string>) => Object.entries(o ?? {}).map(([name, value]) => ({ name, value }));
   // ponytail: stdio'nun cwd'si ve OAuth girişi ACP'de yok; ajan sunucuyu kendi klasöründe başlatır, OAuth'u kendisi yapar.
   for (const { name, config: c } of list) {
@@ -308,9 +402,14 @@ export function connect(a: AcpAgent, status: (t: string) => void, signal?: Abort
     status(t('{0} başlatılıyor…{1}', a.name, a.cmd === 'npx' || a.cmd === 'uvx' ? ' (ilk seferde paket indirilir)' : ''));
     const proc = spawnExe(exe, a.args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, ...a.env } });
     const client = new SagentClient();
-    const conn = new acp.ClientSideConnection(() => client, acp.ndJsonStream(Writable.toWeb(proc.stdin!), Readable.toWeb(proc.stdout!) as ReadableStream<Uint8Array>));
-    const c = client.c = { agent: a, proc, conn, stderr: '', sessions: new Map(), terminals: new Map() } as unknown as Conn;
-    proc.stderr!.setEncoding('utf8').on('data', d => { c.stderr = (c.stderr + d).slice(-4000); });
+    const conn = new acp.ClientSideConnection(
+      () => client,
+      acp.ndJsonStream(Writable.toWeb(proc.stdin!), Readable.toWeb(proc.stdout!) as ReadableStream<Uint8Array>),
+    );
+    const c = (client.c = { agent: a, proc, conn, stderr: '', sessions: new Map(), terminals: new Map() } as unknown as Conn);
+    proc.stderr!.setEncoding('utf8').on('data', d => {
+      c.stderr = (c.stderr + d).slice(-4000);
+    });
     proc.stdin!.on('error', () => {});
     c.died = new Promise<never>((_, fail) => {
       const bye = (why: string) => {
@@ -325,11 +424,14 @@ export function connect(a: AcpAgent, status: (t: string) => void, signal?: Abort
     });
     c.died.catch(() => {});
     try {
-      c.init = await raceDeath(c, conn.initialize({
-        protocolVersion: acp.PROTOCOL_VERSION,
-        clientCapabilities: { fs: { readTextFile: true, writeTextFile: true }, terminal: true, auth: { terminal: true } },
-        clientInfo: { name: 'sagent', title: 'Sagent', version: '0.1.0' },
-      }));
+      c.init = await raceDeath(
+        c,
+        conn.initialize({
+          protocolVersion: acp.PROTOCOL_VERSION,
+          clientCapabilities: { fs: { readTextFile: true, writeTextFile: true }, terminal: true, auth: { terminal: true } },
+          clientInfo: { name: 'sagent', title: 'Sagent', version: '0.1.0' },
+        }),
+      );
     } catch (e) {
       killTree(proc);
       throw e;
@@ -337,18 +439,29 @@ export function connect(a: AcpAgent, status: (t: string) => void, signal?: Abort
     return c;
   })();
   conns.set(a.id, p);
-  p.catch(() => { if (conns.get(a.id) === p) conns.delete(a.id); });
+  p.catch(() => {
+    if (conns.get(a.id) === p) conns.delete(a.id);
+  });
   return p;
 }
 
-export interface AuthMethodInfo { id: string; name: string; description?: string; terminal?: { cmd: string; args: string[]; env: Record<string, string> } }
+export interface AuthMethodInfo {
+  id: string;
+  name: string;
+  description?: string;
+  terminal?: { cmd: string; args: string[]; env: Record<string, string> };
+}
 
 /** Ajanın sunduğu giriş yöntemleri; terminal yöntemleri kullanıcının terminalinde çalışacak komutla. */
 export function authMethods(c: Conn): AuthMethodInfo[] {
   return (c.init.authMethods ?? []).map((m: any) => {
     const legacy = m._meta?.['terminal-auth'];
-    const terminal = m.type === 'terminal' ? { cmd: c.agent.cmd, args: [...c.agent.args, ...(m.args ?? [])], env: { ...c.agent.env, ...m.env } }
-      : legacy?.command ? { cmd: String(legacy.command), args: (legacy.args ?? []).map(String), env: { ...legacy.env } } : undefined;
+    const terminal =
+      m.type === 'terminal'
+        ? { cmd: c.agent.cmd, args: [...c.agent.args, ...(m.args ?? [])], env: { ...c.agent.env, ...m.env } }
+        : legacy?.command
+          ? { cmd: String(legacy.command), args: (legacy.args ?? []).map(String), env: { ...legacy.env } }
+          : undefined;
     return { id: m.id, name: m.name, description: m.description ?? undefined, terminal };
   });
 }
@@ -396,9 +509,10 @@ export interface AcpRunOptions {
 const textOf = (m: Message) => (m.attached ? `${m.content}\n\n${m.attached}` : m.content) || '';
 
 export async function runAcp(o: AcpRunOptions): Promise<Message[]> {
-  const authError = (e: any) => e?.code === AUTH_REQUIRED
-    ? new AcpAuthError(t('{0} giriş istiyor: Ayarlar → Ajanlar → Giriş yap{1}', o.agent.name, e.message && !/auth/i.test(e.message) ? ` (${e.message})` : ''))
-    : e;
+  const authError = (e: any) =>
+    e?.code === AUTH_REQUIRED
+      ? new AcpAuthError(t('{0} giriş istiyor: Ayarlar → Ajanlar → Giriş yap{1}', o.agent.name, e.message && !/auth/i.test(e.message) ? ` (${e.message})` : ''))
+      : e;
   const status = (text: string) => o.emit({ type: 'status', text });
   const c = await connect(o.agent, status, o.signal);
   const out: Message[] = [];
@@ -429,7 +543,12 @@ export async function runAcp(o: AcpRunOptions): Promise<Message[]> {
   // Sagent modu ajanın oturum moduna (destekliyorsa)
   const want = MODE_ID[o.getMode()].find(id => s.modes?.availableModes.some(m => m.id === id));
   if (want && s.modes && s.modes.currentModeId !== want) {
-    await raceDeath(c, c.conn.setSessionMode({ sessionId: s.id, modeId: want })).then(() => { s.modes!.currentModeId = want; }, () => {});
+    await raceDeath(c, c.conn.setSessionMode({ sessionId: s.id, modeId: want })).then(
+      () => {
+        s.modes!.currentModeId = want;
+      },
+      () => {},
+    );
   }
 
   // ---- güncellemeler → mesajlar ----
@@ -437,17 +556,30 @@ export async function runAcp(o: AcpRunOptions): Promise<Message[]> {
   const calls = new Map<string, { call: ToolCall; status?: string; content?: acp.ToolCallContent[] | null; raw?: unknown }>();
   const flush = () => o.emit({ type: 'messages', messages: all() });
   const assistant = () => {
-    if (!cur || cur.toolCalls?.length) { cur = { role: 'assistant', content: '' }; out.push(cur); }
+    if (!cur || cur.toolCalls?.length) {
+      cur = { role: 'assistant', content: '' };
+      out.push(cur);
+    }
     return cur;
   };
   const finishCall = (id: string, state: 'completed' | 'failed' | 'interrupted') => {
     const x = calls.get(id);
     if (!x || out.some(m => m.role === 'tool' && m.toolCallId === id)) return;
-    const text = (x.content ?? []).map(b => (b.type === 'content' ? blockText(b.content) : b.type === 'diff' ? t('{0} güncellendi', b.path) : c.terminals.get(b.terminalId)?.out ?? '')).filter(Boolean).join('\n')
-      || (x.raw === undefined ? '' : typeof x.raw === 'string' ? x.raw : JSON.stringify(x.raw, null, 2));
+    const text =
+      (x.content ?? [])
+        .map(b => (b.type === 'content' ? blockText(b.content) : b.type === 'diff' ? t('{0} güncellendi', b.path) : (c.terminals.get(b.terminalId)?.out ?? '')))
+        .filter(Boolean)
+        .join('\n') || (x.raw === undefined ? '' : typeof x.raw === 'string' ? x.raw : JSON.stringify(x.raw, null, 2));
     const meta: ToolMeta = {
       isError: state !== 'completed' || undefined,
-      summary: state === 'failed' ? 'Hata' : state === 'interrupted' ? 'Kesildi' : x.call.args.kind === 'edit' || !text ? undefined : t('{0} satır', text.split('\n').length),
+      summary:
+        state === 'failed'
+          ? 'Hata'
+          : state === 'interrupted'
+            ? 'Kesildi'
+            : x.call.args.kind === 'edit' || !text
+              ? undefined
+              : t('{0} satır', text.split('\n').length),
       diff: diffOf(x.content, o.chat.root),
     };
     const ai = out.findIndex(m => m.toolCalls?.some(t => t.id === id));
@@ -483,7 +615,10 @@ export async function runAcp(o: AcpRunOptions): Promise<Message[]> {
         const x = calls.get(u.toolCallId);
         if (!x) break;
         if (u.title) x.call.args.title = u.title;
-        if (u.kind) { x.call.args.kind = u.kind; x.call.name = `acp_${u.kind}`; }
+        if (u.kind) {
+          x.call.args.kind = u.kind;
+          x.call.name = `acp_${u.kind}`;
+        }
         if (u.rawInput !== undefined) x.call.args.input = u.rawInput;
         if (u.content) x.content = u.content;
         if (u.rawOutput !== undefined) x.raw = u.rawOutput;
@@ -515,10 +650,13 @@ export async function runAcp(o: AcpRunOptions): Promise<Message[]> {
   };
 
   s.turn = { emit: o.emit, ask: o.ask, getMode: o.getMode, setMode: o.setMode, signal: o.signal, onUpdate, call: id => calls.get(id)?.call };
-  const cancel = () => { c.conn.cancel({ sessionId: s.id }).catch(() => {}); };
+  const cancel = () => {
+    c.conn.cancel({ sessionId: s.id }).catch(() => {});
+  };
   o.signal.addEventListener('abort', cancel, { once: true });
   try {
-    let msg: Message = o.userMessage, prior = fresh ? o.history(o.transcript) : '';
+    let msg: Message = o.userMessage,
+      prior = fresh ? o.history(o.transcript) : '';
     for (;;) {
       if (msg.id) o.chat.checkpoints.push({ messageId: msg.id, files: new Map() });
       const prompt: acp.ContentBlock[] = [{ type: 'text', text: (prior ? `${prior}\n\n` : '') + textOf(msg) }];
@@ -544,7 +682,8 @@ export async function runAcp(o: AcpRunOptions): Promise<Message[]> {
       if (!next.length) break;
       out.push(...next);
       flush();
-      msg = next.length === 1 ? next[0] : { ...next[0], content: next.map(textOf).join('\n\n'), attached: undefined, images: next.flatMap(m => m.images ?? []) };
+      msg =
+        next.length === 1 ? next[0] : { ...next[0], content: next.map(textOf).join('\n\n'), attached: undefined, images: next.flatMap(m => m.images ?? []) };
     }
   } finally {
     o.signal.removeEventListener('abort', cancel);

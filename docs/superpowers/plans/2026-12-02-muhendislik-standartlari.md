@@ -36,10 +36,12 @@
 ### Task 1: Sürümleme (madde 43)
 
 **Files:**
+
 - Modify: `package.json` (`"version": "0.0.0"` → `"0.1.0"`)
 - Create: `CHANGELOG.md`
 
 **Interfaces:**
+
 - Produces: `package.json` sürümü `0.1.0`. Görev 6 `app.getVersion()` ile bunu okur.
 
 - [ ] **Step 1: Set the version**
@@ -49,6 +51,7 @@
 - [ ] **Step 2: Write `CHANGELOG.md`**
 
 "Keep a Changelog" düzeninde bir başlık ve açıklama satırı, ardından `## [Unreleased]` (boş) ve `## [0.1.0] - 2026-12-02`. 0.1.0 bölümü `### Added` altında git log'daki büyük özellikleri birer satırla özetler:
+
 - sohbet + ajan döngüsü
 - LM Studio/Ollama/llama.cpp/Anthropic sağlayıcıları
 - Monaco IDE, LSP, hata ayıklayıcı
@@ -78,11 +81,13 @@ git commit -m "Sürümleme: 0.1.0 ve CHANGELOG.md (semver; etiket biçimlendirme
 ### Task 2: Prettier ve satır sonu yapılandırması (madde 42, 1/2)
 
 **Files:**
+
 - Create: `.gitattributes`, `.prettierrc.json`, `.prettierignore`
 - Modify: `package.json` (devDependency `prettier@^3.10.1`, script'ler `format`, `format:check`)
 - Modify: `.github/workflows/ci.yml` (`npm run format:check` adımı, `lint`'ten sonra)
 
 **Interfaces:**
+
 - Produces: `npm run format` (`prettier --write .`), `npm run format:check` (`prettier --check .`).
 
 - [ ] **Step 1: Install Prettier**
@@ -104,6 +109,7 @@ Run: `npm install -D prettier@^3.10.1`
 - [ ] **Step 3: Write `.prettierrc.json`**
 
 Ayarlar:
+
 - `"singleQuote": true`
 - `"semi": true`
 - `"arrowParens": "avoid"`
@@ -150,10 +156,12 @@ git commit -m "Biçimlendirici: Prettier yapılandırması, .gitattributes (LF),
 ### Task 3: Tüm depoyu biçimlendirme ve v0.1.0 etiketi (madde 42, 2/2)
 
 **Files:**
+
 - Modify: Prettier'ın kapsadığı tüm dosyalar (yalnızca biçim)
 - Create: `.git-blame-ignore-revs`
 
 **Interfaces:**
+
 - Consumes: Görev 2'deki `npm run format`.
 
 - [ ] **Step 1: Format and renormalize**
@@ -197,6 +205,7 @@ Expected: etiket görünür. Push yok.
 ### Task 4: Arayüz birim testleri ve kapsam (madde 44, 1/2)
 
 **Files:**
+
 - Create: `src/todos.ts`, `src/links.ts`, `src/todos.check.ts`, `src/links.check.ts`
 - Modify: `src/components/PlanPane.tsx` (`latestTodos`, `turnTodos` buraya taşınır)
 - Modify: `src/components/MessageBubble.tsx` (`PANEL_LINK`, `BARE_LOCAL`, `linkBare` ve inline code'daki yerel URL regex'i buraya taşınır)
@@ -205,6 +214,7 @@ Expected: etiket görünür. Push yok.
 - Modify: `package.json` script'leri, `.github/workflows/ci.yml`
 
 **Interfaces:**
+
 - Produces:
   - `src/todos.ts`:
     - `export const latestTodos: (messages: Message[]) => Todo[] | null`
@@ -252,18 +262,26 @@ Mesaj alan adları (`toolCallId`, `meta.todos`) `src/types.ts` ve PlanPane'deki 
 
 `src/links.check.ts`:
 
-```ts
+````ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PANEL_LINK, LOCAL_URL, linkBare } from './links.ts';
 
 test('PANEL_LINK accepts local targets', () => {
-  for (const u of ['C:\\a\\b.html', 'C:/a/b.html', '/home/x.html', 'file:///C:/a.html', 'sagent-preview://local/C:/a.html', 'http://localhost:5173', 'http://127.0.0.1:8080/x', 'http://[::1]:3000'])
+  for (const u of [
+    'C:\\a\\b.html',
+    'C:/a/b.html',
+    '/home/x.html',
+    'file:///C:/a.html',
+    'sagent-preview://local/C:/a.html',
+    'http://localhost:5173',
+    'http://127.0.0.1:8080/x',
+    'http://[::1]:3000',
+  ])
     assert.ok(PANEL_LINK.test(u), u);
 });
 test('PANEL_LINK rejects remote and look-alike hosts', () => {
-  for (const u of ['https://example.com', 'http://localhost.evil.com', 'javascript:alert(1)', 'mailto:a@b.c'])
-    assert.ok(!PANEL_LINK.test(u), u);
+  for (const u of ['https://example.com', 'http://localhost.evil.com', 'javascript:alert(1)', 'mailto:a@b.c']) assert.ok(!PANEL_LINK.test(u), u);
 });
 test('linkBare wraps bare local URLs and trims trailing punctuation', () => {
   assert.equal(linkBare('Aç: file:///C:/x/a.html.'), 'Aç: <file:///C:/x/a.html>.');
@@ -277,7 +295,7 @@ test('LOCAL_URL matches only a whole local URL', () => {
   assert.ok(LOCAL_URL.test('http://localhost:3000/a'));
   assert.ok(!LOCAL_URL.test('see http://localhost:3000'));
 });
-```
+````
 
 - [ ] **Step 2: Run tests to verify they fail**
 
@@ -299,6 +317,7 @@ Bir `linkBare` testi bugünkü davranışla çelişirse bu bir taşıma görevi 
 - [ ] **Step 5: Wire scripts and CI**
 
 `package.json`:
+
 - `"test": "node --test \"electron/**/*.check.ts\" \"src/**/*.check.ts\""`
 - `"test:coverage": "node --test --experimental-test-coverage \"electron/**/*.check.ts\" \"src/**/*.check.ts\""`
 
@@ -324,10 +343,12 @@ git commit -m "Arayüz birim testleri: Görevler ve yerel bağlantı mantığı 
 ### Task 5: Uçtan uca duman testi (madde 44, 2/2)
 
 **Files:**
+
 - Create: `e2e/fake-ollama.mjs`, `e2e/smoke.e2e.mjs`
 - Modify: `package.json` (devDependency `playwright-core@^1.65.2`, script `test:e2e`), `.github/workflows/ci.yml` (yeni `e2e` işi)
 
 **Interfaces:**
+
 - Produces:
   - `e2e/fake-ollama.mjs`: `export function startFakeOllama(reply: string): Promise<{ port: number, requests: string[], close(): Promise<void> }>`
   - `npm run test:e2e` → `vite build && node --test e2e/`
@@ -340,16 +361,17 @@ Run: `npm install -D playwright-core@^1.65.2`
 
 `node:http` ile `127.0.0.1:0` üzerinde açılır. Her isteğin `METHOD path` bilgisi `requests` dizisine eklenir. Yanıtlar:
 
-| İstek | Yanıt |
-|---|---|
-| `GET /api/version` | `{"version":"0.0.0"}` |
-| `GET /api/tags` | `{"models":[{"name":"fake:latest","model":"fake:latest","size":1,"details":{}}]}` |
-| `GET /api/ps` | `{"models":[]}` |
-| `POST /api/show` | `{"model_info":{"fake.context_length":8192},"capabilities":["completion","tools"]}` |
-| `POST /api/chat` | `application/x-ndjson`, iki satır (aşağıda) |
-| diğer her şey | `200 {}` |
+| İstek              | Yanıt                                                                               |
+| ------------------ | ----------------------------------------------------------------------------------- |
+| `GET /api/version` | `{"version":"0.0.0"}`                                                               |
+| `GET /api/tags`    | `{"models":[{"name":"fake:latest","model":"fake:latest","size":1,"details":{}}]}`   |
+| `GET /api/ps`      | `{"models":[]}`                                                                     |
+| `POST /api/show`   | `{"model_info":{"fake.context_length":8192},"capabilities":["completion","tools"]}` |
+| `POST /api/chat`   | `application/x-ndjson`, iki satır (aşağıda)                                         |
+| diğer her şey      | `200 {}`                                                                            |
 
 `/api/chat`'in iki satırı:
+
 1. `{"message":{"role":"assistant","content":<reply>},"done":false}`
 2. `{"message":{"role":"assistant","content":""},"done":true,"done_reason":"stop","prompt_eval_count":10,"eval_count":2}`
 
@@ -376,6 +398,7 @@ Alan adları `electron/agent/llm.ts` (`ollamaChat`, `ollama.models/loaded/…`) 
    ```
 
    Anahtarlar `src/types.ts` `DEFAULT_SETTINGS`'te olmalı, yoksa `loadSettings` siler.
+
 4. Uygulama başlatılır: `const app = await _electron.launch({ args: ['.', `--user-data-dir=${profile}`], cwd: repoRoot, env: { ...process.env, VITE_DEV_SERVER_URL: '' } })`. `_electron` `playwright-core`'dan gelir. Uygulamanın stdout/stderr'i `app.process()` üzerinden test çıktısına aktarılır (Review Focus 1).
 5. `const page = await app.firstWindow()`, ardından `page.locator('textarea').first().fill('selam')` ve `page.locator('button.b.pri').click()`.
 6. `await page.locator('.assistant-text', { hasText: 'E2E_OK' }).waitFor({ timeout: 30_000 })`.
@@ -414,6 +437,7 @@ git commit -m "Uçtan uca duman testi: Playwright ile uygulama geçici profilde 
 ### Task 6: İsteğe bağlı yerel çökme kaydı (madde 41)
 
 **Files:**
+
 - Create: `electron/crash.ts`, `electron/crash.check.ts`
 - Modify: `src/types.ts` (`SagentSettings.crashReports?: boolean`, `DEFAULT_SETTINGS.crashReports: false`)
 - Modify: `electron/main.ts` (`loadSettings()`'ten hemen sonra kurulum, `crash-log` IPC)
@@ -424,6 +448,7 @@ git commit -m "Uçtan uca duman testi: Playwright ile uygulama geçici profilde 
 - Modify: `src/i18n.en.ts`, `electron/agent/guide.ts`
 
 **Interfaces:**
+
 - Consumes: `app.getVersion()` (Görev 1 sonrası `0.1.0`), `settings.apiProvider`, `settings.apiModel`.
 - Produces (`electron/crash.ts`):
   - `export type CrashContext = { version: string; electron: string; node: string; os: string; provider: string; model: string }`
@@ -483,7 +508,9 @@ Klasörü olmayan bir yola yazmayı ve aynı girdinin tekrarını test etmek iç
 test('appendCrash creates the folder, writes once per entry, never throws', () => {
   const dir = path.join(mkdtempSync(path.join(tmpdir(), 'crash-')), 'yok', 'crashes');
   const seen = new Set<string>();
-  appendCrash(dir, 'X', seen); appendCrash(dir, 'X', seen); appendCrash(dir, 'Y', seen);
+  appendCrash(dir, 'X', seen);
+  appendCrash(dir, 'X', seen);
+  appendCrash(dir, 'Y', seen);
   const [f] = readdirSync(dir);
   assert.equal(readFileSync(path.join(dir, f), 'utf8').match(/X/g)?.length, 1);
   assert.doesNotThrow(() => appendCrash('\0geçersiz', 'Z', seen));
@@ -500,6 +527,7 @@ Expected: FAIL, `Cannot find module './crash.ts'`.
 - [ ] **Step 3: Implement `electron/crash.ts`**
 
 `redact`, `crashEntry`, `appendCrash` ve `installCrashLog` Interfaces'taki imzalarla yazılır. `redact` maskelenecek desenler:
+
 - `Bearer <token>`
 - `sk-…`
 - `ghp_…`/`gho_…`/`github_pat_…`

@@ -6,8 +6,19 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  addMarketplace, installedPlugins, installPlugin, listMarketplaces, pluginHookConfigs, pluginLspServers, pluginMcpServers, pluginSkillFiles,
-  pluginSummary, removeMarketplace, setPluginEnabled, uninstallPlugin, updateMarketplace,
+  addMarketplace,
+  installedPlugins,
+  installPlugin,
+  listMarketplaces,
+  pluginHookConfigs,
+  pluginLspServers,
+  pluginMcpServers,
+  pluginSkillFiles,
+  pluginSummary,
+  removeMarketplace,
+  setPluginEnabled,
+  uninstallPlugin,
+  updateMarketplace,
 } from './plugins.ts';
 import { loadAgents, loadSkills, skillPrompt } from './skills.ts';
 import { loadHooks, runHooks } from './hooks.ts';
@@ -17,9 +28,20 @@ import { lspServers } from './lsp.ts';
 const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'sagent-plugins-'));
 const home = path.join(tmp, 'home');
 const read = async (f: string) => JSON.parse(await fs.readFile(f, 'utf8'));
-const write = async (f: string, v: unknown) => { await fs.mkdir(path.dirname(f), { recursive: true }); await fs.writeFile(f, typeof v === 'string' ? v : JSON.stringify(v, null, 2)); };
-const exists = (p: string) => fs.stat(p).then(() => true, () => false);
-const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8' }).trim();
+const write = async (f: string, v: unknown) => {
+  await fs.mkdir(path.dirname(f), { recursive: true });
+  await fs.writeFile(f, typeof v === 'string' ? v : JSON.stringify(v, null, 2));
+};
+const exists = (p: string) =>
+  fs.stat(p).then(
+    () => true,
+    () => false,
+  );
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], {
+    cwd,
+    encoding: 'utf8',
+  }).trim();
 const pdir = path.join(home, '.claude', 'plugins');
 const fwd = (p: string) => p.replaceAll('\\', '/');
 
@@ -37,12 +59,28 @@ try {
   const mk = path.join(tmp, 'mk');
   const demo = path.join(mk, 'plugins', 'demo');
   await write(path.join(demo, '.claude-plugin', 'plugin.json'), { name: 'demo', version: '1.2.0', description: 'Demo plugin' });
-  await write(path.join(demo, 'commands', 'greet.md'), '---\ndescription: Selamla\nargument-hint: <ad>\n---\nKök: ${CLAUDE_PLUGIN_ROOT}/x · veri: ${CLAUDE_PLUGIN_DATA}\nSelam $ARGUMENTS\n');
+  await write(
+    path.join(demo, 'commands', 'greet.md'),
+    '---\ndescription: Selamla\nargument-hint: <ad>\n---\nKök: ${CLAUDE_PLUGIN_ROOT}/x · veri: ${CLAUDE_PLUGIN_DATA}\nSelam $ARGUMENTS\n',
+  );
   await write(path.join(demo, 'skills', 'helper', 'SKILL.md'), '---\nname: helper\ndescription: Yardımcı skill\n---\nYardım et.\n');
-  await write(path.join(demo, 'agents', 'rev.md'), '---\nname: rev\ndescription: İnceler\ntools: Read, Grep\nmodel: sonnet\n---\nİncele: ${CLAUDE_PLUGIN_ROOT}\n');
-  await write(path.join(demo, 'hooks', 'h.js'), 'console.log(`ROOT=${process.env.CLAUDE_PLUGIN_ROOT} DATA=${process.env.CLAUDE_PLUGIN_DATA} PROJ=${!!process.env.CLAUDE_PROJECT_DIR}`)');
-  await write(path.join(demo, 'hooks', 'hooks.json'), { hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/h.js"' }] }], Bogus: [] } });
-  await write(path.join(demo, '.mcp.json'), { mcpServers: { srv: { command: process.execPath, args: ['--input-type=module', '-e', SERVER], cwd: process.cwd(), env: { EXTRA: 'e1' } }, file: { command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/s.js'] } } });
+  await write(
+    path.join(demo, 'agents', 'rev.md'),
+    '---\nname: rev\ndescription: İnceler\ntools: Read, Grep\nmodel: sonnet\n---\nİncele: ${CLAUDE_PLUGIN_ROOT}\n',
+  );
+  await write(
+    path.join(demo, 'hooks', 'h.js'),
+    'console.log(`ROOT=${process.env.CLAUDE_PLUGIN_ROOT} DATA=${process.env.CLAUDE_PLUGIN_DATA} PROJ=${!!process.env.CLAUDE_PROJECT_DIR}`)',
+  );
+  await write(path.join(demo, 'hooks', 'hooks.json'), {
+    hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/h.js"' }] }], Bogus: [] },
+  });
+  await write(path.join(demo, '.mcp.json'), {
+    mcpServers: {
+      srv: { command: process.execPath, args: ['--input-type=module', '-e', SERVER], cwd: process.cwd(), env: { EXTRA: 'e1' } },
+      file: { command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/s.js'] },
+    },
+  });
   await write(path.join(mk, 'plugins', 'inline', 'README.md'), 'sadece okuma dosyası');
   await write(path.join(mk, 'plugins', 'inline', 'extra', 'one', 'SKILL.md'), '---\ndescription: Satır içi skill\n---\nbir');
   // git kaynakları: plugin deposu ve alt klasörlü depo
@@ -51,14 +89,23 @@ try {
   await write(path.join(repo, 'commands', 'hi.md'), 'Merhaba de');
   await write(path.join(repo, 'pkgs', 'sub', '.claude-plugin', 'plugin.json'), { name: 'subplug', version: '0.3.0' });
   await write(path.join(repo, 'pkgs', 'sub', 'commands', 'sub.md'), 'Alt komut');
-  git(repo, 'init', '-q', '-b', 'main'); git(repo, 'add', '-A'); git(repo, 'commit', '-qm', 'ilk');
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-qm', 'ilk');
   const sha = git(repo, 'rev-parse', 'HEAD');
   const repoUrl = pathToFileURL(repo).href;
   await write(path.join(mk, '.claude-plugin', 'marketplace.json'), {
-    name: 'yerel', owner: { name: 't' },
+    name: 'yerel',
+    owner: { name: 't' },
     plugins: [
       { name: 'demo', source: './plugins/demo', description: 'Pazardaki açıklama', category: 'dev' },
-      { name: 'inline', source: './plugins/inline', strict: false, skills: ['./extra/one'], lspServers: { foo: { command: 'foo-ls', extensionToLanguage: { '.foo': 'foo' } }, dup: { command: 'clangd', extensionToLanguage: { '.c': 'c' } } } },
+      {
+        name: 'inline',
+        source: './plugins/inline',
+        strict: false,
+        skills: ['./extra/one'],
+        lspServers: { foo: { command: 'foo-ls', extensionToLanguage: { '.foo': 'foo' } }, dup: { command: 'clangd', extensionToLanguage: { '.c': 'c' } } },
+      },
       { name: 'gitplug', source: { source: 'url', url: repoUrl } },
       { name: 'subplug', source: { source: 'git-subdir', url: repoUrl, path: 'pkgs/sub', ref: 'main', sha } },
       { name: 'npmplug', source: { source: 'npm', package: 'x' } },
@@ -77,7 +124,11 @@ try {
   let known = await read(path.join(pdir, 'known_marketplaces.json'));
   assert.deepEqual(known.yerel.source, { source: 'directory', path: mk });
   let markets = await listMarketplaces(home);
-  assert.deepEqual(markets[0].plugins.map(p => p.name), ['demo', 'inline', 'gitplug', 'subplug', 'npmplug', 'kacak'], 'kaynaksız kayıt atlanır');
+  assert.deepEqual(
+    markets[0].plugins.map(p => p.name),
+    ['demo', 'inline', 'gitplug', 'subplug', 'npmplug', 'kacak'],
+    'kaynaksız kayıt atlanır',
+  );
 
   // ---------- Kurulum: göreli kaynak ----------
   const p = await installPlugin('demo@yerel', home);
@@ -134,7 +185,10 @@ try {
   // ---------- strict:false: satır içi skill yolları ve LSP ----------
   const inl = await installPlugin('inline@yerel', home);
   assert.equal(inl.version, 'unknown');
-  assert.deepEqual((await pluginSkillFiles(inl)).map(s => s.name), ['one']);
+  assert.deepEqual(
+    (await pluginSkillFiles(inl)).map(s => s.name),
+    ['one'],
+  );
   assert.ok((await loadSkills(null, home)).some(s => s.name === 'inline:one'));
   const lsp = await pluginLspServers(inl);
   assert.deepEqual(Object.keys(lsp), ['plugin:inline:foo', 'plugin:inline:dup']);
@@ -159,7 +213,11 @@ try {
   await assert.rejects(installPlugin('kacak@yerel', home), /dışında/);
   await assert.rejects(installPlugin('yok@yerel', home), /bulunamadı/);
   await assert.rejects(installPlugin('yokpazar', home), /bulunamadı/);
-  assert.deepEqual((await fs.readdir(path.join(pdir, 'cache'))).filter(f => f.startsWith('.yeni')), [], 'yarım kurulum kalmaz');
+  assert.deepEqual(
+    (await fs.readdir(path.join(pdir, 'cache'))).filter(f => f.startsWith('.yeni')),
+    [],
+    'yarım kurulum kalmaz',
+  );
 
   // ---------- kapat / aç ----------
   await setPluginEnabled('demo@yerel', false, home);
@@ -178,7 +236,7 @@ try {
   await write(path.join(demo, '.claude-plugin', 'plugin.json'), { name: 'demo', version: '1.3.0' });
   const p2 = await installPlugin('demo@yerel', home);
   assert.equal(p2.version, '1.3.0');
-  assert.ok(!(await exists(p.root)) && await exists(p2.root));
+  assert.ok(!(await exists(p.root)) && (await exists(p2.root)));
   const e2 = (await read(path.join(pdir, 'installed_plugins.json'))).plugins['demo@yerel'];
   assert.equal(e2.length, 1);
   assert.equal(e2[0].installedAt, installed.plugins['demo@yerel'][0].installedAt, 'ilk kurulum tarihi korunur');
@@ -196,20 +254,34 @@ try {
   const remote = path.join(tmp, 'remote');
   await write(path.join(remote, '.claude-plugin', 'marketplace.json'), { name: 'uzak', plugins: [{ name: 'a', source: './a' }] });
   await write(path.join(remote, 'a', 'commands', 'a.md'), 'A');
-  git(remote, 'init', '-q', '-b', 'main'); git(remote, 'add', '-A'); git(remote, 'commit', '-qm', '1');
+  git(remote, 'init', '-q', '-b', 'main');
+  git(remote, 'add', '-A');
+  git(remote, 'commit', '-qm', '1');
   assert.equal(await addMarketplace(pathToFileURL(remote).href, home), 'uzak');
   known = await read(path.join(pdir, 'known_marketplaces.json'));
   assert.equal(known.uzak.installLocation, path.join(pdir, 'marketplaces', 'uzak'));
   assert.deepEqual(known.uzak.source, { source: 'git', url: pathToFileURL(remote).href });
-  await write(path.join(remote, '.claude-plugin', 'marketplace.json'), { name: 'uzak', plugins: [{ name: 'a', source: './a' }, { name: 'b', source: './a' }] });
+  await write(path.join(remote, '.claude-plugin', 'marketplace.json'), {
+    name: 'uzak',
+    plugins: [
+      { name: 'a', source: './a' },
+      { name: 'b', source: './a' },
+    ],
+  });
   git(remote, 'commit', '-qam', '2');
   await updateMarketplace('uzak', home);
   markets = await listMarketplaces(home);
-  assert.deepEqual(markets.find(m => m.name === 'uzak')!.plugins.map(x => x.name), ['a', 'b']);
+  assert.deepEqual(
+    markets.find(m => m.name === 'uzak')!.plugins.map(x => x.name),
+    ['a', 'b'],
+  );
   await installPlugin('a@uzak', home);
   await removeMarketplace('uzak', home);
   assert.ok(!(await exists(path.join(pdir, 'marketplaces', 'uzak'))), 'klon silinir');
-  assert.ok((await installedPlugins(null, home)).some(x => x.id === 'a@uzak'), 'kurulu plugin kalır');
+  assert.ok(
+    (await installedPlugins(null, home)).some(x => x.id === 'a@uzak'),
+    'kurulu plugin kalır',
+  );
   await removeMarketplace('yerel', home);
   assert.ok(await exists(mk), 'yerel klasöre dokunulmaz');
   await assert.rejects(updateMarketplace('yerel', home), /yok/);
@@ -240,7 +312,9 @@ try {
     const servers = lspServers('', extra).servers;
     assert.ok(servers['plugin:csharp-lsp:csharp-ls'], Object.keys(servers).join(','));
     assert.ok(!Object.keys(servers).some(k => k.startsWith('plugin:pyright-lsp')), 'pyright varsayılanlarda var');
-    console.log(`resmi: ${(await listMarketplaces(home)).find(m => m.name === 'claude-plugins-official')!.plugins.length} plugin; kurulan komutlar: ${sk.filter(s => s.startsWith('commit-commands:')).join(', ')}`);
+    console.log(
+      `resmi: ${(await listMarketplaces(home)).find(m => m.name === 'claude-plugins-official')!.plugins.length} plugin; kurulan komutlar: ${sk.filter(s => s.startsWith('commit-commands:')).join(', ')}`,
+    );
   }
   console.log('plugins.check: hepsi geçti');
 } finally {

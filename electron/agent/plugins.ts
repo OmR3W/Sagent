@@ -13,8 +13,21 @@ import { t } from '../i18n.ts';
 const execFileAsync = promisify(execFile);
 
 type Source = string | { source: string; url?: string; repo?: string; path?: string; ref?: string; sha?: string; package?: string };
-export interface MarketplaceEntry { name: string; description?: string; version?: string; category?: string; source: Source; [k: string]: unknown }
-export interface Marketplace { name: string; installLocation: string; source: unknown; plugins: MarketplaceEntry[]; error?: string }
+export interface MarketplaceEntry {
+  name: string;
+  description?: string;
+  version?: string;
+  category?: string;
+  source: Source;
+  [k: string]: unknown;
+}
+export interface Marketplace {
+  name: string;
+  installLocation: string;
+  source: unknown;
+  plugins: MarketplaceEntry[];
+  error?: string;
+}
 export interface Plugin {
   /** ad@pazar */
   id: string;
@@ -33,7 +46,11 @@ const pluginsDir = (home: string) => path.join(home, '.claude', 'plugins');
 const userSettings = (home: string) => path.join(home, '.claude', 'settings.json');
 
 async function readJson(file: string): Promise<any> {
-  try { return JSON.parse(await fs.readFile(file, 'utf8')); } catch { return undefined; }
+  try {
+    return JSON.parse(await fs.readFile(file, 'utf8'));
+  } catch {
+    return undefined;
+  }
 }
 async function writeJson(file: string, value: unknown) {
   await fs.mkdir(path.dirname(file), { recursive: true });
@@ -44,13 +61,25 @@ async function editUserSettings(home: string, edit: (j: any) => void) {
   const file = userSettings(home);
   const text = await fs.readFile(file, 'utf8').catch(() => '{}');
   let j;
-  try { j = JSON.parse(text || '{}'); } catch { throw new Error(t('{0} okunamadı (geçersiz JSON); elle düzelt.', file)); }
+  try {
+    j = JSON.parse(text || '{}');
+  } catch {
+    throw new Error(t('{0} okunamadı (geçersiz JSON); elle düzelt.', file));
+  }
   edit(j);
   await writeJson(file, j);
 }
-const exists = (p: string) => fs.stat(p).then(() => true, () => false);
-const samePath = (a: string, b: string) => (process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b));
-const inside = (dir: string, p: string) => { const r = path.relative(dir, p); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
+const exists = (p: string) =>
+  fs.stat(p).then(
+    () => true,
+    () => false,
+  );
+const samePath = (a: string, b: string) =>
+  process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b);
+const inside = (dir: string, p: string) => {
+  const r = path.relative(dir, p);
+  return !!r && !r.startsWith('..') && !path.isAbsolute(r);
+};
 
 async function git(args: string[], cwd?: string) {
   return (await execFileAsync('git', args, { cwd, timeout: 180_000, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })).stdout.trim();
@@ -61,12 +90,14 @@ const gitError = (e: unknown) => ((e as { stderr?: string }).stderr || (e as Err
 
 export async function listMarketplaces(home = os.homedir()): Promise<Marketplace[]> {
   const known = (await readJson(path.join(pluginsDir(home), 'known_marketplaces.json'))) ?? {};
-  return Promise.all(Object.entries<any>(known).map(async ([name, k]) => {
-    const loc = String(k?.installLocation ?? '');
-    const j = await readJson(path.join(loc, '.claude-plugin', 'marketplace.json'));
-    const plugins = Array.isArray(j?.plugins) ? j.plugins.filter((p: any) => typeof p?.name === 'string' && p.source) : [];
-    return { name, installLocation: loc, source: k?.source, plugins, error: j ? undefined : t('marketplace.json okunamadı') };
-  }));
+  return Promise.all(
+    Object.entries<any>(known).map(async ([name, k]) => {
+      const loc = String(k?.installLocation ?? '');
+      const j = await readJson(path.join(loc, '.claude-plugin', 'marketplace.json'));
+      const plugins = Array.isArray(j?.plugins) ? j.plugins.filter((p: any) => typeof p?.name === 'string' && p.source) : [];
+      return { name, installLocation: loc, source: k?.source, plugins, error: j ? undefined : t('marketplace.json okunamadı') };
+    }),
+  );
 }
 
 /** enabledPlugins: kullanıcı < proje < yerel proje ayarı. */
@@ -90,13 +121,21 @@ export async function installedPlugins(root: string | null, home = os.homedir())
   for (const [id, entries] of Object.entries<any>(installed)) {
     const e = (Array.isArray(entries) ? entries : []).find(x => x?.scope === 'user' || (root && x?.projectPath && samePath(x.projectPath, root)));
     if (!e?.installPath || !(await exists(e.installPath))) continue;
-    const at = id.lastIndexOf('@'), name = at > 0 ? id.slice(0, at) : id, marketplace = at > 0 ? id.slice(at + 1) : '';
+    const at = id.lastIndexOf('@'),
+      name = at > 0 ? id.slice(0, at) : id,
+      marketplace = at > 0 ? id.slice(at + 1) : '';
     const { source: _, ...entry } = markets.find(m => m.name === marketplace)?.plugins.find(p => p.name === name) ?? ({} as MarketplaceEntry);
     const manifest = { ...entry, ...((await readJson(path.join(e.installPath, '.claude-plugin', 'plugin.json'))) ?? {}) };
     out.push({
-      id, name: typeof manifest.name === 'string' ? manifest.name : name, marketplace, root: e.installPath,
-      version: String(e.version ?? manifest.version ?? ''), description: String(manifest.description ?? ''),
-      enabled: enabled[id] === true, manifest, dataDir: path.join(pluginsDir(home), 'data', `${name}-${marketplace}`.replace(/[^\w.-]/g, '-')),
+      id,
+      name: typeof manifest.name === 'string' ? manifest.name : name,
+      marketplace,
+      root: e.installPath,
+      version: String(e.version ?? manifest.version ?? ''),
+      description: String(manifest.description ?? ''),
+      enabled: enabled[id] === true,
+      manifest,
+      dataDir: path.join(pluginsDir(home), 'data', `${name}-${marketplace}`.replace(/[^\w.-]/g, '-')),
     });
   }
   return out.sort((a, b) => a.id.localeCompare(b.id));
@@ -109,14 +148,25 @@ export const enabledPlugins = async (root: string | null, home = os.homedir()) =
 /** ${CLAUDE_PLUGIN_ROOT}/${CLAUDE_PLUGIN_DATA}: metinlerde yerine konur, komutlara ortam değişkeni olarak da verilir. */
 export const pluginEnv = (p: Plugin) => ({ CLAUDE_PLUGIN_ROOT: p.root, CLAUDE_PLUGIN_DATA: p.dataDir });
 export function substitute<T>(value: T, p: Pick<Plugin, 'root' | 'dataDir'>): T {
-  const fix = (s: string) => s.replaceAll('${CLAUDE_PLUGIN_ROOT}', p.root.replaceAll('\\', '/')).replaceAll('${CLAUDE_PLUGIN_DATA}', p.dataDir.replaceAll('\\', '/'));
-  const walk = (v: any): any => (typeof v === 'string' ? fix(v) : Array.isArray(v) ? v.map(walk) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)])) : v);
+  const fix = (s: string) =>
+    s.replaceAll('${CLAUDE_PLUGIN_ROOT}', p.root.replaceAll('\\', '/')).replaceAll('${CLAUDE_PLUGIN_DATA}', p.dataDir.replaceAll('\\', '/'));
+  const walk = (v: any): any =>
+    typeof v === 'string'
+      ? fix(v)
+      : Array.isArray(v)
+        ? v.map(walk)
+        : v && typeof v === 'object'
+          ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]))
+          : v;
   return walk(value);
 }
 
 /** Varsayılan klasör + manifest'teki ek yollar (plugin içinde kalanlar). */
 const extraPaths = (p: Plugin, key: string, def: string[]) => {
-  const extra = [p.manifest[key]].flat().filter((s): s is string => typeof s === 'string').map(s => path.resolve(p.root, s));
+  const extra = [p.manifest[key]]
+    .flat()
+    .filter((s): s is string => typeof s === 'string')
+    .map(s => path.resolve(p.root, s));
   return [...new Set([...def.map(d => path.join(p.root, d)), ...extra])].filter(x => x === p.root || inside(p.root, x));
 };
 
@@ -135,10 +185,13 @@ async function mdFiles(paths: string[]): Promise<string[]> {
 export async function pluginSkillFiles(p: Plugin): Promise<{ name: string; file: string; command: boolean }[]> {
   const out: { name: string; file: string; command: boolean }[] = [];
   for (const dir of extraPaths(p, 'skills', ['skills'])) {
-    if (await exists(path.join(dir, 'SKILL.md'))) { out.push({ name: path.basename(dir), file: path.join(dir, 'SKILL.md'), command: false }); continue; }
+    if (await exists(path.join(dir, 'SKILL.md'))) {
+      out.push({ name: path.basename(dir), file: path.join(dir, 'SKILL.md'), command: false });
+      continue;
+    }
     for (const d of (await fs.readdir(dir, { withFileTypes: true }).catch(() => [])).sort((a, b) => a.name.localeCompare(b.name))) {
       const file = path.join(dir, d.name, 'SKILL.md');
-      if (d.isDirectory() && await exists(file)) out.push({ name: d.name, file, command: false });
+      if (d.isDirectory() && (await exists(file))) out.push({ name: d.name, file, command: false });
     }
   }
   for (const file of await mdFiles(extraPaths(p, 'commands', ['commands']))) out.push({ name: path.basename(file, '.md'), file, command: true });
@@ -152,7 +205,15 @@ export const pluginOutputStyleFiles = (p: Plugin) => mdFiles(extraPaths(p, 'outp
 async function configs(p: Plugin, key: string, defFile: string, inner: string): Promise<Record<string, any>[]> {
   const v = p.manifest[key];
   const out: Record<string, any>[] = [];
-  const files = [...new Set([path.join(p.root, defFile), ...[v].flat().filter((s): s is string => typeof s === 'string').map(s => path.resolve(p.root, s))])];
+  const files = [
+    ...new Set([
+      path.join(p.root, defFile),
+      ...[v]
+        .flat()
+        .filter((s): s is string => typeof s === 'string')
+        .map(s => path.resolve(p.root, s)),
+    ]),
+  ];
   for (const f of files) {
     if (!inside(p.root, f)) continue;
     const j = await readJson(f);
@@ -168,7 +229,8 @@ export const pluginHookConfigs = (p: Plugin) => configs(p, 'hooks', path.join('h
 export async function pluginMcpServers(p: Plugin): Promise<Record<string, any>> {
   const out: Record<string, any> = {};
   for (const c of await configs(p, 'mcpServers', '.mcp.json', 'mcpServers')) {
-    for (const [name, cfg] of Object.entries(c)) if (cfg && typeof cfg === 'object') out[`plugin_${p.name}_${name}`] = { ...cfg, env: { ...pluginEnv(p), ...(cfg as any).env } };
+    for (const [name, cfg] of Object.entries(c))
+      if (cfg && typeof cfg === 'object') out[`plugin_${p.name}_${name}`] = { ...cfg, env: { ...pluginEnv(p), ...(cfg as any).env } };
   }
   return out;
 }
@@ -176,7 +238,8 @@ export async function pluginMcpServers(p: Plugin): Promise<Record<string, any>> 
 export async function pluginLspServers(p: Plugin): Promise<Record<string, any>> {
   const out: Record<string, any> = {};
   for (const c of await configs(p, 'lspServers', '.lsp.json', 'lspServers')) {
-    for (const [name, cfg] of Object.entries(c)) if (cfg && typeof cfg === 'object') out[`plugin:${p.name}:${name}`] = { ...cfg, env: { ...pluginEnv(p), ...(cfg as any).env } };
+    for (const [name, cfg] of Object.entries(c))
+      if (cfg && typeof cfg === 'object') out[`plugin:${p.name}:${name}`] = { ...cfg, env: { ...pluginEnv(p), ...(cfg as any).env } };
   }
   return out;
 }
@@ -186,8 +249,12 @@ export async function pluginSummary(p: Plugin) {
   const sk = await pluginSkillFiles(p);
   const hooks = (await pluginHookConfigs(p)).reduce((n, c) => n + Object.values(c).flat().length, 0);
   return {
-    skills: sk.filter(s => !s.command).length, commands: sk.filter(s => s.command).length, agents: (await pluginAgentFiles(p)).length,
-    hooks, mcp: Object.keys(await pluginMcpServers(p)).length, lsp: Object.keys(await pluginLspServers(p)).length,
+    skills: sk.filter(s => !s.command).length,
+    commands: sk.filter(s => s.command).length,
+    agents: (await pluginAgentFiles(p)).length,
+    hooks,
+    mcp: Object.keys(await pluginMcpServers(p)).length,
+    lsp: Object.keys(await pluginLspServers(p)).length,
   };
 }
 
@@ -196,10 +263,19 @@ export async function pluginSummary(p: Plugin) {
 /** "sahip/depo", git adresi ya da yerel klasör. */
 export async function addMarketplace(input: string, home = os.homedir()): Promise<string> {
   input = input.trim();
-  const dir = pluginsDir(home), knownFile = path.join(dir, 'known_marketplaces.json');
+  const dir = pluginsDir(home),
+    knownFile = path.join(dir, 'known_marketplaces.json');
   const known = (await readJson(knownFile)) ?? {};
-  let source: object, loc: string, tmp: string | null = null;
-  if (!/^[\w.-]+\/[\w.-]+$/.test(input) && await fs.stat(path.resolve(input)).then(s => s.isDirectory(), () => false)) {
+  let source: object,
+    loc: string,
+    tmp: string | null = null;
+  if (
+    !/^[\w.-]+\/[\w.-]+$/.test(input) &&
+    (await fs.stat(path.resolve(input)).then(
+      s => s.isDirectory(),
+      () => false,
+    ))
+  ) {
     loc = path.resolve(input);
     source = { source: 'directory', path: loc };
   } else {
@@ -208,11 +284,19 @@ export async function addMarketplace(input: string, home = os.homedir()): Promis
     source = /^[\w.-]+\/[\w.-]+$/.test(input) ? { source: 'github', repo: input.replace(/\.git$/, '') } : { source: 'git', url };
     tmp = loc = path.join(dir, 'marketplaces', `.yeni-${Date.now()}`);
     await fs.mkdir(path.dirname(tmp), { recursive: true });
-    try { await git(['clone', '--depth', '1', url, tmp]); } catch (e) { await fs.rm(tmp, { recursive: true, force: true }); throw new Error(t('git clone başarısız: {0}', gitError(e))); }
+    try {
+      await git(['clone', '--depth', '1', url, tmp]);
+    } catch (e) {
+      await fs.rm(tmp, { recursive: true, force: true });
+      throw new Error(t('git clone başarısız: {0}', gitError(e)));
+    }
   }
   const j = await readJson(path.join(loc, '.claude-plugin', 'marketplace.json'));
   const name = typeof j?.name === 'string' && /^[\w.-]+$/.test(j.name) ? j.name : null;
-  const fail = async (msg: string) => { if (tmp) await fs.rm(tmp, { recursive: true, force: true }); throw new Error(msg); };
+  const fail = async (msg: string) => {
+    if (tmp) await fs.rm(tmp, { recursive: true, force: true });
+    throw new Error(msg);
+  };
   if (!name || !Array.isArray(j.plugins)) return fail(t('.claude-plugin/marketplace.json bulunamadı ya da "name"/"plugins" eksik.'));
   if (known[name]) return fail(`"${name}" pazar yeri zaten ekli.`);
   if (tmp) {
@@ -231,7 +315,11 @@ export async function updateMarketplace(name: string, home = os.homedir()) {
   const k = known[name];
   if (!k) throw new Error(t('"{0}" pazar yeri yok.', name));
   if (await exists(path.join(k.installLocation, '.git'))) {
-    try { await git(['pull', '--ff-only'], k.installLocation); } catch (e) { throw new Error(t('git pull başarısız: {0}', gitError(e))); }
+    try {
+      await git(['pull', '--ff-only'], k.installLocation);
+    } catch (e) {
+      throw new Error(t('git pull başarısız: {0}', gitError(e)));
+    }
   }
   k.lastUpdated = new Date().toISOString();
   await writeJson(knownFile, known);
@@ -249,13 +337,17 @@ export async function removeMarketplace(name: string, home = os.homedir()) {
 
 /** Pazardaki plugin'i cache/<pazar>/<ad>/<sürüm> altına kurar ve etkinleştirir; kuruluysa yeniden kurar. */
 export async function installPlugin(id: string, home = os.homedir()): Promise<Plugin> {
-  const at = id.lastIndexOf('@'), name = id.slice(0, at), mk = id.slice(at + 1);
+  const at = id.lastIndexOf('@'),
+    name = id.slice(0, at),
+    mk = id.slice(at + 1);
   const market = (await listMarketplaces(home)).find(m => m.name === mk);
   const entry = market?.plugins.find(p => p.name === name);
   if (at <= 0 || !market || !entry) throw new Error(t('{0} bulunamadı (ad@pazar).', id));
-  const dir = pluginsDir(home), work = path.join(dir, 'cache', `.yeni-${Date.now()}`);
+  const dir = pluginsDir(home),
+    work = path.join(dir, 'cache', `.yeni-${Date.now()}`);
   await fs.mkdir(path.dirname(work), { recursive: true });
-  let sha: string | undefined, src = work;
+  let sha: string | undefined,
+    src = work;
   try {
     const s = entry.source;
     if (typeof s === 'string') {
@@ -267,9 +359,14 @@ export async function installPlugin(id: string, home = os.homedir()): Promise<Pl
       if (!url) throw new Error(t('Kaynakta url/repo yok.'));
       try {
         await git(['clone', '--depth', '1', ...(s.ref ? ['--branch', s.ref] : []), url, work]);
-        if (s.sha) { await git(['fetch', '--depth', '1', 'origin', s.sha], work); await git(['checkout', '-q', s.sha], work); }
+        if (s.sha) {
+          await git(['fetch', '--depth', '1', 'origin', s.sha], work);
+          await git(['checkout', '-q', s.sha], work);
+        }
         sha = await git(['rev-parse', 'HEAD'], work);
-      } catch (e) { throw new Error(`git: ${gitError(e)}`); }
+      } catch (e) {
+        throw new Error(`git: ${gitError(e)}`);
+      }
       if (s.source === 'git-subdir') {
         src = path.resolve(work, s.path ?? '');
         if (!inside(work, src) || !(await exists(src))) throw new Error(t('Depoda "{0}" klasörü yok.', s.path));
@@ -286,14 +383,17 @@ export async function installPlugin(id: string, home = os.homedir()): Promise<Pl
     await fs.rm(dest, { recursive: true, force: true });
     await fs.mkdir(path.dirname(dest), { recursive: true });
     await fs.rename(src, dest);
-    if (prev?.installPath && !samePath(prev.installPath, dest) && inside(path.join(dir, 'cache'), prev.installPath)) await fs.rm(prev.installPath, { recursive: true, force: true });
+    if (prev?.installPath && !samePath(prev.installPath, dest) && inside(path.join(dir, 'cache'), prev.installPath))
+      await fs.rm(prev.installPath, { recursive: true, force: true });
     const now = new Date().toISOString();
     list.plugins[id] = [
       ...(list.plugins[id] ?? []).filter((x: any) => x?.scope !== 'user'),
       { scope: 'user', installPath: dest, version, installedAt: prev?.installedAt ?? now, lastUpdated: now, ...(sha ? { gitCommitSha: sha } : {}) },
     ];
     await writeJson(listFile, list);
-    await editUserSettings(home, j => { j.enabledPlugins = { ...j.enabledPlugins, [id]: true }; });
+    await editUserSettings(home, j => {
+      j.enabledPlugins = { ...j.enabledPlugins, [id]: true };
+    });
   } finally {
     await fs.rm(work, { recursive: true, force: true });
   }
@@ -303,15 +403,22 @@ export async function installPlugin(id: string, home = os.homedir()): Promise<Pl
 }
 
 export async function uninstallPlugin(id: string, home = os.homedir()) {
-  const dir = pluginsDir(home), listFile = path.join(dir, 'installed_plugins.json');
+  const dir = pluginsDir(home),
+    listFile = path.join(dir, 'installed_plugins.json');
   const list = (await readJson(listFile)) ?? { version: 2, plugins: {} };
   const entries: any[] = list.plugins?.[id] ?? [];
-  for (const e of entries.filter(x => x?.scope === 'user')) if (e.installPath && inside(path.join(dir, 'cache'), e.installPath)) await fs.rm(e.installPath, { recursive: true, force: true });
+  for (const e of entries.filter(x => x?.scope === 'user'))
+    if (e.installPath && inside(path.join(dir, 'cache'), e.installPath)) await fs.rm(e.installPath, { recursive: true, force: true });
   const rest = entries.filter(x => x?.scope !== 'user');
-  if (rest.length) list.plugins[id] = rest; else delete list.plugins?.[id];
+  if (rest.length) list.plugins[id] = rest;
+  else delete list.plugins?.[id];
   await writeJson(listFile, list);
-  await editUserSettings(home, j => { if (j.enabledPlugins && typeof j.enabledPlugins === 'object') delete j.enabledPlugins[id]; });
+  await editUserSettings(home, j => {
+    if (j.enabledPlugins && typeof j.enabledPlugins === 'object') delete j.enabledPlugins[id];
+  });
 }
 
 export const setPluginEnabled = (id: string, on: boolean, home = os.homedir()) =>
-  editUserSettings(home, j => { j.enabledPlugins = { ...(j.enabledPlugins && typeof j.enabledPlugins === 'object' && !Array.isArray(j.enabledPlugins) ? j.enabledPlugins : {}), [id]: on }; });
+  editUserSettings(home, j => {
+    j.enabledPlugins = { ...(j.enabledPlugins && typeof j.enabledPlugins === 'object' && !Array.isArray(j.enabledPlugins) ? j.enabledPlugins : {}), [id]: on };
+  });

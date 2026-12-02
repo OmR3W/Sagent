@@ -17,7 +17,10 @@ export function useGit(root: string | null): Git {
   const top = useRef<{ root: string; top: string } | null>(null);
 
   const refresh = useCallback(async () => {
-    if (!root) { setStatus(null); return; }
+    if (!root) {
+      setStatus(null);
+      return;
+    }
     const git = (args: string[]): Promise<GitResult> => window.sagentAPI.git(root, args);
     if (top.current?.root !== root) {
       const r = await git(['rev-parse', '--show-toplevel']);

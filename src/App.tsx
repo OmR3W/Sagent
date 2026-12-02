@@ -43,9 +43,20 @@ type Layout = { side: number; pane: number; center: number; bottom: number };
 const LIMITS: Record<keyof Layout, [number, number]> = { side: [200, 480], pane: [320, 1400], center: [320, 900], bottom: [100, 1200] };
 
 const load = <T,>(key: string, def: T): T => {
-  try { const v = localStorage.getItem(key); return v ? (typeof def === 'object' ? { ...def, ...JSON.parse(v) } : JSON.parse(v)) : def; } catch { return def; }
+  try {
+    const v = localStorage.getItem(key);
+    return v ? (typeof def === 'object' ? { ...def, ...JSON.parse(v) } : JSON.parse(v)) : def;
+  } catch {
+    return def;
+  }
 };
-const keep = (key: string, v: unknown) => { try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* depolama kapalı */ } };
+const keep = (key: string, v: unknown) => {
+  try {
+    localStorage.setItem(key, JSON.stringify(v));
+  } catch {
+    /* depolama kapalı */
+  }
+};
 
 /** Sürüklenebilir ayırıcı; onDrag piksel farkını verir. */
 const Splitter: React.FC<{ axis: 'x' | 'y'; className?: string; onDrag: (delta: number) => void }> = ({ axis, className = '', onDrag }) => (
@@ -84,14 +95,36 @@ const BINDABLE = [
   { id: 'keys', label: t('Bu liste'), def: ['Ctrl+Slash'] },
 ] as const;
 type BindId = (typeof BINDABLE)[number]['id'];
-const CODE_LABEL: Record<string, string> = { Backslash: '\\', Backquote: '`', Slash: '/', Minus: '-', Equal: '=', Comma: ',', Period: '.', Semicolon: ';', Quote: "'", BracketLeft: '[', BracketRight: ']' };
+const CODE_LABEL: Record<string, string> = {
+  Backslash: '\\',
+  Backquote: '`',
+  Slash: '/',
+  Minus: '-',
+  Equal: '=',
+  Comma: ',',
+  Period: '.',
+  Semicolon: ';',
+  Quote: "'",
+  BracketLeft: '[',
+  BracketRight: ']',
+};
 const comboOf = (e: KeyboardEvent) => `${e.ctrlKey ? 'Ctrl+' : ''}${e.shiftKey ? 'Shift+' : ''}${e.code}`;
 /** "Ctrl+Shift+KeyG" → "Ctrl Shift G" */
-const showCombo = (c: string) => c.split('+').map(p => CODE_LABEL[p] ?? p.replace(/^(Key|Digit)/, '')).join(' ');
+const showCombo = (c: string) =>
+  c
+    .split('+')
+    .map(p => CODE_LABEL[p] ?? p.replace(/^(Key|Digit)/, ''))
+    .join(' ');
 
 const FIXED: [string, string][] = [
-  [t('Önceki ya da sonraki sohbet'), 'Alt ↑ ↓'], [t('Dosyayı kaydet'), 'Ctrl S'], [t('Satır içi düzenle'), 'Ctrl K'], [t('Markdown önizleme'), 'Ctrl Shift V'],
-  [t('Hata ayıklama'), 'F5 · F9'], [t('Yakınlaştır · uzaklaştır · sıfırla'), 'Ctrl = · Ctrl - · Ctrl 0'], [t('İzin modu'), 'Shift Tab'], [t('Ajanı durdur · zaman çizelgesi'), 'Esc · Esc Esc'],
+  [t('Önceki ya da sonraki sohbet'), 'Alt ↑ ↓'],
+  [t('Dosyayı kaydet'), 'Ctrl S'],
+  [t('Satır içi düzenle'), 'Ctrl K'],
+  [t('Markdown önizleme'), 'Ctrl Shift V'],
+  [t('Hata ayıklama'), 'F5 · F9'],
+  [t('Yakınlaştır · uzaklaştır · sıfırla'), 'Ctrl = · Ctrl - · Ctrl 0'],
+  [t('İzin modu'), 'Shift Tab'],
+  [t('Ajanı durdur · zaman çizelgesi'), 'Esc · Esc Esc'],
 ];
 const kbds = (keys: string) => keys.split(' ').map((k, i) => (k === '·' ? <span key={i}> · </span> : <kbd key={i}>{k}</kbd>));
 
@@ -103,10 +136,15 @@ function App() {
   const project = useProject(() => editorRef.current?.closeAll() ?? true);
   const root = project.root;
   /** Çalışma alanına eklenen ek klasörler (ana klasörün ayarında saklanır); ajan da bunları okuyup düzenleyebilir. */
-  const wsKey = root ? Object.keys(settings.workspaceFolders ?? {}).find(k => samePath(k, root)) ?? root : null;
-  const extraRoots = useMemo(() => (wsKey ? (settings.workspaceFolders?.[wsKey] ?? []).filter(d => !samePath(d, root!)) : []), [settings.workspaceFolders, wsKey, root]);
+  const wsKey = root ? (Object.keys(settings.workspaceFolders ?? {}).find(k => samePath(k, root)) ?? root) : null;
+  const extraRoots = useMemo(
+    () => (wsKey ? (settings.workspaceFolders?.[wsKey] ?? []).filter(d => !samePath(d, root!)) : []),
+    [settings.workspaceFolders, wsKey, root],
+  );
   const roots = useMemo(() => (root ? [root, ...extraRoots] : []), [root, extraRoots]);
-  useEffect(() => { if (roots.length) window.sagentAPI.watchRoot(roots); }, [roots]);
+  useEffect(() => {
+    if (roots.length) window.sagentAPI.watchRoot(roots);
+  }, [roots]);
   const setExtraRoots = (dirs: string[]) => wsKey && updateSetting('workspaceFolders', { ...settings.workspaceFolders, [wsKey]: dirs });
   const addRoot = async () => {
     const dir: string | null = await window.sagentAPI.selectFolder();
@@ -146,11 +184,17 @@ function App() {
   useEffect(() => keep('sagent.mode', mode), [mode]);
   useEffect(() => keep('sagent.view', view), [view]);
 
-  const debug = useDebug(root, f => { showPanel('debug'); openFile(f.file!, lineAt(f.line)); });
+  const debug = useDebug(root, f => {
+    showPanel('debug');
+    openFile(f.file!, lineAt(f.line));
+  });
   const debugRef = useRef({ debug, activeFile });
   debugRef.current = { debug, activeFile };
 
-  const showPane = (t: PaneTab) => { setPaneTab(t); setPaneOpen(true); };
+  const showPane = (t: PaneTab) => {
+    setPaneTab(t);
+    setPaneOpen(true);
+  };
   /** Alt panel: editör düzeninde aşağıda açılır, sohbet düzeninde sağ panelin "Terminal" sekmesinde. */
   const showPanel = (p: Panel) => {
     setBottom(p);
@@ -160,7 +204,8 @@ function App() {
   const togglePanel = (p: Panel) => {
     const shown = modeRef.current === 'ide' ? bottomRef.current.open : paneRef.current.open && paneRef.current.tab === 'panel';
     if (shown && bottomRef.current.p === p) {
-      if (modeRef.current === 'ide') setBottomOpen(false); else setPaneOpen(false);
+      if (modeRef.current === 'ide') setBottomOpen(false);
+      else setPaneOpen(false);
     } else showPanel(p);
   };
   const modeRef = useRef(mode);
@@ -173,7 +218,10 @@ function App() {
   const switchMode = (m: 'chat' | 'ide') => {
     setMode(m);
     // Editör düzeninde ana alan editördür; terminal aşağıda.
-    if (m === 'ide') { setPaneTab('editor'); if (paneTab === 'panel') setBottomOpen(true); }
+    if (m === 'ide') {
+      setPaneTab('editor');
+      if (paneTab === 'panel') setBottomOpen(true);
+    }
   };
 
   const showSide = (t: SideTab) => {
@@ -184,7 +232,9 @@ function App() {
   const permMode = settings.permissionMode ?? 'default';
   /** Sohbet ajanı seçicisi için ACP ajanları (özel ajanlar değişince yenilenir). */
   const [agents, setAgents] = useState<AcpAgentInfo[]>([]);
-  useEffect(() => { window.sagentAPI.acpAgents().then((r: { agents: AcpAgentInfo[] }) => setAgents(r.agents)); }, [settings.acpAgents]);
+  useEffect(() => {
+    window.sagentAPI.acpAgents().then((r: { agents: AcpAgentInfo[] }) => setAgents(r.agents));
+  }, [settings.acpAgents]);
   const [settingsSection, setSettingsSection] = useState<string>();
   const chat = useChat({
     currentPath: root,
@@ -194,8 +244,11 @@ function App() {
     onModeChange: m => updateSetting('permissionMode', m),
     saveSession,
     deleteSession,
-    getIdeContext: () => (ide ? editorRef.current?.context() ?? null : null),
-    openSettings: section => { setSettingsSection(section); setShowSettings(true); },
+    getIdeContext: () => (ide ? (editorRef.current?.context() ?? null) : null),
+    openSettings: section => {
+      setSettingsSection(section);
+      setShowSettings(true);
+    },
     openFile: p => openFile(p),
     model: settings.apiModel,
     localModels: ['local', 'ollama', 'llamacpp'].includes(settings.apiProvider),
@@ -204,7 +257,9 @@ function App() {
 
   /** Ajanın çalıştığı klasör: worktree sohbetinde kopyası. Değişiklikler paneli buna bakar. */
   const workRoot = chat.worktree?.path ?? root;
-  const background = Object.entries(chat.busy).filter(([id]) => id !== chat.chatId).map(([, s]) => s);
+  const background = Object.entries(chat.busy)
+    .filter(([id]) => id !== chat.chatId)
+    .map(([, s]) => s);
   const current = sessions.find(s => s.id === chat.chatId);
   const title = current?.title ?? t('Yeni sohbet');
   const todos = latestTodos(chat.messages);
@@ -212,8 +267,9 @@ function App() {
   const [unreviewed, setUnreviewed] = useState(0);
 
   /** Kenar çubuğundaki klasörler: eklenenler, açık klasör ve sohbeti olan klasörler. */
-  const folders = [...settings.folders ?? [], ...root ? [root] : [], ...sessions.map(s => s.project).filter((p): p is string => !!p)]
-    .filter((f, i, all) => all.findIndex(x => samePath(x, f)) === i);
+  const folders = [...(settings.folders ?? []), ...(root ? [root] : []), ...sessions.map(s => s.project).filter((p): p is string => !!p)].filter(
+    (f, i, all) => all.findIndex(x => samePath(x, f)) === i,
+  );
 
   useEffect(() => setTimeline(false), [chat.chatId]);
 
@@ -226,9 +282,16 @@ function App() {
     return !!s;
   };
   const focusComposer = () => requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus());
-  const addToComposer = (text: string) => { chat.setInput(chat.input.trim() ? `${chat.input.trimEnd()}
+  const addToComposer = (text: string) => {
+    chat.setInput(
+      chat.input.trim()
+        ? `${chat.input.trimEnd()}
 
-${text}` : text); focusComposer(); };
+${text}`
+        : text,
+    );
+    focusComposer();
+  };
   const newChat = (folder?: string) => {
     if (!enter(folder)) return;
     chat.loadChat(null, []);
@@ -236,7 +299,7 @@ ${text}` : text); focusComposer(); };
   };
   const addFolder = async () => {
     const dir = await project.selectFolder();
-    if (dir && !(settings.folders ?? []).some(f => samePath(f, dir))) updateSetting('folders', [...settings.folders ?? [], dir]);
+    if (dir && !(settings.folders ?? []).some(f => samePath(f, dir))) updateSetting('folders', [...(settings.folders ?? []), dir]);
   };
   const openTimeline = () => {
     setTimeline(null);
@@ -247,8 +310,7 @@ ${text}` : text); focusComposer(); };
     focusComposer();
   };
 
-  const resize = (key: keyof Layout, delta: number) =>
-    setLayout(l => ({ ...l, [key]: Math.min(LIMITS[key][1], Math.max(LIMITS[key][0], l[key] + delta)) }));
+  const resize = (key: keyof Layout, delta: number) => setLayout(l => ({ ...l, [key]: Math.min(LIMITS[key][1], Math.max(LIMITS[key][0], l[key] + delta)) }));
 
   // Dosyalar sekmesi: açık klasördeki sohbetlerin değiştirdiği ve henüz commit edilmemiş dosyalar (pathKey → sohbet adı).
   const [marks, setMarks] = useState<Map<string, string>>(new Map());
@@ -259,13 +321,17 @@ ${text}` : text); focusComposer(); };
     const open = git.status ? new Set(git.status.files.map(f => pathKey(joinPath(git.status!.top, f.path)))) : null;
     Promise.all(list.map(async s => [s.title, await window.sagentAPI.agentCheckpoints(s.id, root)] as [string, Checkpoint[]])).then(rs => {
       const m = new Map<string, string>();
-      for (const [t, cps] of rs) for (const c of cps) for (const f of c.files) {
-        const k = pathKey(isAbs(f) ? f : joinPath(root, f)); // kökün içindekiler göreli gelir
-        if (!m.has(k) && (!open || open.has(k))) m.set(k, t);
-      }
+      for (const [t, cps] of rs)
+        for (const c of cps)
+          for (const f of c.files) {
+            const k = pathKey(isAbs(f) ? f : joinPath(root, f)); // kökün içindekiler göreli gelir
+            if (!m.has(k) && (!open || open.has(k))) m.set(k, t);
+          }
       if (live) setMarks(m);
     });
-    return () => { live = false; };
+    return () => {
+      live = false;
+    };
   }, [sideTab, root, sessions, git.status]);
 
   // Kullanıcının atadığı tuş varsayılanın yerine geçer; boş dize kısayolu kaldırır.
@@ -281,7 +347,8 @@ ${text}` : text); focusComposer(); };
     e.stopPropagation();
     if (e.key === 'Escape') return setRecording(null);
     if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key) || !e.ctrlKey || e.altKey || e.metaKey) return; // Ctrl'li bir tuş beklenir
-    const combo = comboOf(e.nativeEvent), next = { ...settings.keybindings, [recording]: combo };
+    const combo = comboOf(e.nativeEvent),
+      next = { ...settings.keybindings, [recording]: combo };
     for (const b of BINDABLE) if (b.id !== recording && binds(b.id).includes(combo)) next[b.id] = ''; // aynı tuş tek eylemde kalır
     updateSetting('keybindings', next);
     setRecording(null);
@@ -293,12 +360,21 @@ ${text}` : text); focusComposer(); };
     // Hata ayıklama: F5 başlat/devam, Shift+F5 durdur, Ctrl+Shift+F5 yeniden, F6 duraklat, F10/F11/Shift+F11 adımlar
     if (/^F(5|6|10|11)$/.test(e.key) && !e.altKey && !e.metaKey) {
       const { debug: d, activeFile: file } = debugRef.current;
-      const start = () => { showPanel('debug'); void d.start(file); };
+      const start = () => {
+        showPanel('debug');
+        void d.start(file);
+      };
       const on = (cmd: DebugCmd, when: boolean) => (when ? () => d.command(cmd) : null);
-      const idle = d.status === 'idle', paused = d.status === 'paused';
+      const idle = d.status === 'idle',
+        paused = d.status === 'paused';
       const acts: Record<string, (() => void) | null> = {
-        F5: idle ? start : on('continue', paused), 'Shift+F5': on('stop', !idle), 'Ctrl+Shift+F5': idle ? null : start,
-        F6: on('pause', d.status === 'running'), F10: on('stepOver', paused), F11: on('stepInto', paused), 'Shift+F11': on('stepOut', paused),
+        F5: idle ? start : on('continue', paused),
+        'Shift+F5': on('stop', !idle),
+        'Ctrl+Shift+F5': idle ? null : start,
+        F6: on('pause', d.status === 'running'),
+        F10: on('stepOver', paused),
+        F11: on('stepInto', paused),
+        'Shift+F11': on('stepOut', paused),
       };
       const act = acts[`${e.ctrlKey ? 'Ctrl+' : ''}${e.shiftKey ? 'Shift+' : ''}${e.key}`];
       if (!act) return;
@@ -308,30 +384,35 @@ ${text}` : text); focusComposer(); };
       return;
     }
     const t = e.target instanceof Element ? e.target : null;
-    const inTerm = !!t?.closest('.xterm'), inCode = !!t?.closest('.monaco-editor');
+    const inTerm = !!t?.closest('.xterm'),
+      inCode = !!t?.closest('.monaco-editor');
     if (e.altKey && !e.ctrlKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && !inTerm && !inCode) {
-      const i = sessions.findIndex(s => s.id === chat.chatId), next = sessions[e.key === 'ArrowUp' ? i - 1 : i + 1];
+      const i = sessions.findIndex(s => s.id === chat.chatId),
+        next = sessions[e.key === 'ArrowUp' ? i - 1 : i + 1];
       if (next) void openSession(next.id);
-    } else if (!e.ctrlKey || e.altKey || e.metaKey || recording) return; // kayıtta tuş pencereye gider
+    } else if (!e.ctrlKey || e.altKey || e.metaKey || recording)
+      return; // kayıtta tuş pencereye gider
     else if (bound(comboOf(e))) {
       const b = bound(comboOf(e))!;
       if (inTerm && !('term' in b)) return; // kabuğun Ctrl+E/N/O tuşları terminalde kalsın
       if (b.id === 'keys' && inCode) return;
-      ({
-        newChat: () => newChat(),
-        mode: () => switchMode(isIde ? 'chat' : 'ide'),
-        pane: () => (isIde || (paneOpen && paneTab === 'editor') ? editorRef.current?.toggleSplit() : setPaneOpen(o => !o)),
-        view: () => setView(v => (v === 'ozet' ? 'normal' : v === 'normal' ? 'detay' : 'ozet')),
-        quickOpen: () => setQuickOpen(root ? '' : '>'),
-        palette: () => setQuickOpen('>'),
-        terminal: () => togglePanel('terminal'),
-        search: () => showSide('search'),
-        git: () => showSide('git'),
-        files: () => showSide('files'),
-        problems: () => togglePanel('problems'),
-        debug: () => togglePanel('debug'),
-        keys: () => keysRef.current?.showModal(),
-      } satisfies Record<BindId, () => void>)[b.id]();
+      (
+        ({
+          newChat: () => newChat(),
+          mode: () => switchMode(isIde ? 'chat' : 'ide'),
+          pane: () => (isIde || (paneOpen && paneTab === 'editor') ? editorRef.current?.toggleSplit() : setPaneOpen(o => !o)),
+          view: () => setView(v => (v === 'ozet' ? 'normal' : v === 'normal' ? 'detay' : 'ozet')),
+          quickOpen: () => setQuickOpen(root ? '' : '>'),
+          palette: () => setQuickOpen('>'),
+          terminal: () => togglePanel('terminal'),
+          search: () => showSide('search'),
+          git: () => showSide('git'),
+          files: () => showSide('files'),
+          problems: () => togglePanel('problems'),
+          debug: () => togglePanel('debug'),
+          keys: () => keysRef.current?.showModal(),
+        }) satisfies Record<BindId, () => void>
+      )[b.id]();
     } else if (e.key in ZOOM_KEYS || e.code === 'NumpadAdd' || e.code === 'NumpadSubtract' || e.code === 'Numpad0') {
       // Türkçe klavyede "=" Shift+0'dır; Shift'e bakılmaz
       const step = e.code === 'NumpadAdd' ? 1 : e.code === 'NumpadSubtract' ? -1 : e.code === 'Numpad0' ? 0 : ZOOM_KEYS[e.key];
@@ -375,27 +456,46 @@ ${text}` : text); focusComposer(); };
   const paneShown = isIde || paneOpen;
   const panelShown = isIde ? bottomOpen : paneShown && paneTab === 'panel';
   const tab = (t: PaneTab, label: React.ReactNode, extra?: React.ReactNode) => (
-    <button className="tab" role="tab" aria-selected={paneTab === t} onClick={() => showPane(t)}>{label}{extra}</button>
+    <button className="tab" role="tab" aria-selected={paneTab === t} onClick={() => showPane(t)}>
+      {label}
+      {extra}
+    </button>
   );
   const switcher = (
     <span className="seg seg--panel">
-      {([['terminal', 'Terminal'], ['problems', t('Sorunlar') + (counts.errors + counts.warnings ? ` ${counts.errors + counts.warnings}` : '')],
-        ['debug', debug.status === 'idle' ? t('Hata ayıklama') : debug.status === 'paused' ? t('Duraklatıldı') : t('Hata ayıklanıyor')]] as const).map(([p, label]) => (
-        <button key={p} aria-pressed={bottom === p} onClick={() => setBottom(p)}>{label}</button>
+      {(
+        [
+          ['terminal', 'Terminal'],
+          ['problems', t('Sorunlar') + (counts.errors + counts.warnings ? ` ${counts.errors + counts.warnings}` : '')],
+          ['debug', debug.status === 'idle' ? t('Hata ayıklama') : debug.status === 'paused' ? t('Duraklatıldı') : t('Hata ayıklanıyor')],
+        ] as const
+      ).map(([p, label]) => (
+        <button key={p} aria-pressed={bottom === p} onClick={() => setBottom(p)}>
+          {label}
+        </button>
       ))}
     </span>
   );
   const hidePanel = () => (isIde ? setBottomOpen(false) : setPaneOpen(false));
 
-  const settingsAt = (section?: string) => { setSettingsSection(section); setShowSettings(true); };
+  const settingsAt = (section?: string) => {
+    setSettingsSection(section);
+    setShowSettings(true);
+  };
   /** Komut paleti (Ctrl+Shift+P). Sohbet komutları giriş kutusuna yazılır; yazılı metin argüman olarak kalır (/ menüsü gibi). */
   const keyLabel = (id: BindId) => binds(id).map(c => showCombo(c).replaceAll(' ', '+'))[0];
   const commands: PaletteCommand[] = [
     { label: t('Yeni sohbet'), keys: keyLabel('newChat'), run: () => newChat() },
-    { label: t('Worktree\'de yeni sohbet'), run: chat.newWorktreeChat },
+    { label: t("Worktree'de yeni sohbet"), run: chat.newWorktreeChat },
     { label: isIde ? t('Sohbet düzenine geç') : t('Editör düzenine geç'), keys: keyLabel('mode'), run: () => switchMode(isIde ? 'chat' : 'ide') },
     ...(!isIde ? [{ label: t('Paneli aç ya da kapat'), keys: keyLabel('pane'), run: () => setPaneOpen(o => !o) }] : []),
-    { label: t('Editörü böl'), run: () => { showPane('editor'); editorRef.current?.toggleSplit(); } },
+    {
+      label: t('Editörü böl'),
+      run: () => {
+        showPane('editor');
+        editorRef.current?.toggleSplit();
+      },
+    },
     ...(Object.keys(VIEW_LABEL) as ChatView[]).map(v => ({ label: t('Görünüm: {0}', VIEW_LABEL[v]), run: () => setView(v) })),
     { label: 'Terminal', keys: keyLabel('terminal'), run: () => togglePanel('terminal') },
     { label: t('Sorunlar'), keys: keyLabel('problems'), run: () => togglePanel('problems') },
@@ -411,23 +511,49 @@ ${text}` : text); focusComposer(); };
     { label: t('Zaman çizelgesi'), keys: 'Esc Esc', run: openTimeline },
     { label: t('Klasör ekle ve aç'), run: addFolder },
     { label: t('Klavye kısayolları'), keys: keyLabel('keys'), run: () => keysRef.current?.showModal() },
-    ...MODES.map(m => ({ label: t('İzin modu: {0}', m.label), keys: m.value === permMode ? t('şu an') : undefined, run: () => updateSetting('permissionMode', m.value) })),
+    ...MODES.map(m => ({
+      label: t('İzin modu: {0}', m.label),
+      keys: m.value === permMode ? t('şu an') : undefined,
+      run: () => updateSetting('permissionMode', m.value),
+    })),
     { label: t('Ayarlar'), run: () => settingsAt() },
     ...SETTINGS_TABS.map(([id, label]) => ({ label: t('Ayarlar: {0}', label), run: () => settingsAt(id) })),
-    ...BUILTIN.map(c => ({ label: `/${c.name} · ${c.description}`, run: () => { chat.setInput(`/${c.name} ${chat.input.trimStart()}`); focusComposer(); } })),
+    ...BUILTIN.map(c => ({
+      label: `/${c.name} · ${c.description}`,
+      run: () => {
+        chat.setInput(`/${c.name} ${chat.input.trimStart()}`);
+        focusComposer();
+      },
+    })),
   ];
 
   return (
     <div
       className={`app ${isIde ? 'ide' : ''} ${paneShown ? '' : 'nopane'}`}
-      style={{ gridTemplateColumns: isIde ? `${layout.side}px minmax(0, 1fr) ${layout.center}px` : `${layout.side}px minmax(0, 1fr) ${paneShown ? layout.pane : 0}px` }}
+      style={{
+        gridTemplateColumns: isIde ? `${layout.side}px minmax(0, 1fr) ${layout.center}px` : `${layout.side}px minmax(0, 1fr) ${paneShown ? layout.pane : 0}px`,
+      }}
     >
       <header className="titlebar">
         <span className="brand">{t('Sagent')}</span>
         <button className="cmdk" onClick={() => setQuickOpen(root ? '' : '>')} title={t('Dosya aç (Ctrl+P) · komutlar (Ctrl+Shift+P)')}>
-          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3.5 3.5" /></svg>
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.5" />
+            <path d="m10.5 10.5 3.5 3.5" />
+          </svg>
           <span className="tt">{root ? t('{0} içinde dosya aç', baseName(root)) : t('Komut ara')}</span>
-          {root ? <><kbd>{t('Ctrl')}</kbd><kbd>{t('P')}</kbd></> : <><kbd>{t('Ctrl')}</kbd><kbd>{t('Shift')}</kbd><kbd>{t('P')}</kbd></>}
+          {root ? (
+            <>
+              <kbd>{t('Ctrl')}</kbd>
+              <kbd>{t('P')}</kbd>
+            </>
+          ) : (
+            <>
+              <kbd>{t('Ctrl')}</kbd>
+              <kbd>{t('Shift')}</kbd>
+              <kbd>{t('P')}</kbd>
+            </>
+          )}
         </button>
       </header>
 
@@ -437,16 +563,36 @@ ${text}` : text); focusComposer(); };
           onTab={showSide}
           keys={{ files: keyLabel('files'), search: keyLabel('search'), git: keyLabel('git') }}
           gitCount={git.status ? new Set(git.status.files.map(f => f.path)).size : 0}
-          search={root && (
-            <SearchPanel
-              roots={roots}
-              focusKey={searchFocus}
-              onOpen={openFile}
-              transform={(p, fn) => editorRef.current?.transform(p, fn) ?? Promise.resolve(t('Editör hazır değil.'))}
-            />
-          )}
-          tests={root && <TestPanel roots={roots} visible={sideTab === 'tests'} onOpen={(p, line) => openFile(p, lineAt(line))} runInTerminal={runInTerminal} />}
-          git={gitRoot && <GitPanel key={gitRoot} root={gitRoot} roots={roots} onRoot={setGitPick} git={git} onOpen={p => openFile(p)} onDiff={d => { setDiff(d); showPane('diff'); }} onPrompt={addToComposer} />}
+          search={
+            root && (
+              <SearchPanel
+                roots={roots}
+                focusKey={searchFocus}
+                onOpen={openFile}
+                transform={(p, fn) => editorRef.current?.transform(p, fn) ?? Promise.resolve(t('Editör hazır değil.'))}
+              />
+            )
+          }
+          tests={
+            root && <TestPanel roots={roots} visible={sideTab === 'tests'} onOpen={(p, line) => openFile(p, lineAt(line))} runInTerminal={runInTerminal} />
+          }
+          git={
+            gitRoot && (
+              <GitPanel
+                key={gitRoot}
+                root={gitRoot}
+                roots={roots}
+                onRoot={setGitPick}
+                git={git}
+                onOpen={p => openFile(p)}
+                onDiff={d => {
+                  setDiff(d);
+                  showPane('diff');
+                }}
+                onPrompt={addToComposer}
+              />
+            )
+          }
           sessions={sessions}
           folders={folders}
           currentSessionId={chat.chatId}
@@ -463,7 +609,11 @@ ${text}` : text); focusComposer(); };
           onDeleteSession={async id => {
             const s = await loadSession(id);
             chat.discard(id);
-            if (s?.worktree && window.confirm(t('Bu sohbetin worktree\'si ({0}) de silinsin mi?\n\nProjeye birleştirilmemiş değişiklikler kaybolur.', s.worktree.branch))) await window.sagentAPI.worktreeRemove(s.worktree);
+            if (
+              s?.worktree &&
+              window.confirm(t("Bu sohbetin worktree'si ({0}) de silinsin mi?\n\nProjeye birleştirilmemiş değişiklikler kaybolur.", s.worktree.branch))
+            )
+              await window.sagentAPI.worktreeRemove(s.worktree);
             await deleteSession(id);
           }}
           onNewChat={newChat}
@@ -486,13 +636,27 @@ ${text}` : text); focusComposer(); };
             <h1 title={title}>{title}</h1>
             <span className="chips">
               {git.status && (
-                <button className="chip" onClick={() => showSide('git')} title={`Git: ${git.status.branch}${git.status.upstream ? ` ↔ ${git.status.upstream}` : ''} (Ctrl+Shift+G)`}>
-                  {git.status.branch}{git.status.ahead ? ` ↑${git.status.ahead}` : ''}{git.status.behind ? ` ↓${git.status.behind}` : ''}
+                <button
+                  className="chip"
+                  onClick={() => showSide('git')}
+                  title={`Git: ${git.status.branch}${git.status.upstream ? ` ↔ ${git.status.upstream}` : ''} (Ctrl+Shift+G)`}
+                >
+                  {git.status.branch}
+                  {git.status.ahead ? ` ↑${git.status.ahead}` : ''}
+                  {git.status.behind ? ` ↓${git.status.behind}` : ''}
                 </button>
               )}
-              {chat.worktree && <span className="chip run" title={chat.worktree.path}>{t('worktree ·')} {chat.worktree.branch}</span>}
+              {chat.worktree && (
+                <span className="chip run" title={chat.worktree.path}>
+                  {t('worktree ·')} {chat.worktree.branch}
+                </span>
+              )}
               {background.length > 0 && (
-                <button className={`chip ${background.includes('ask') ? 'wait' : 'run'}`} onClick={() => showSide('chats')} title={t('Başka sohbetlerde çalışan ajanlar')}>
+                <button
+                  className={`chip ${background.includes('ask') ? 'wait' : 'run'}`}
+                  onClick={() => showSide('chats')}
+                  title={t('Başka sohbetlerde çalışan ajanlar')}
+                >
                   {background.includes('ask') ? t('onay bekleyen sohbet var') : t('{0} sohbet çalışıyor', background.length)}
                 </button>
               )}
@@ -500,28 +664,57 @@ ${text}` : text); focusComposer(); };
           </div>
           {chat.worktree && !chat.running && (
             <>
-              <button className="b xs" onClick={chat.mergeWorktree} title={t('Worktree\'deki değişiklikleri projeye al (hazırlanmış/staged olarak)')}>{t('Birleştir')}</button>
-              <button className="b xs ghost" onClick={chat.removeWorktree} title={t('Worktree\'yi ve dalını sil')}>{t('Worktree\'yi sil')}</button>
+              <button className="b xs" onClick={chat.mergeWorktree} title={t("Worktree'deki değişiklikleri projeye al (hazırlanmış/staged olarak)")}>
+                {t('Birleştir')}
+              </button>
+              <button className="b xs ghost" onClick={chat.removeWorktree} title={t("Worktree'yi ve dalını sil")}>
+                {t("Worktree'yi sil")}
+              </button>
             </>
           )}
           <div className="seg" title={t('Sohbet ya da editör düzeni (Ctrl+E)')}>
-            <button aria-pressed={!isIde} onClick={() => switchMode('chat')}>{t('Sohbet')}</button>
-            <button aria-pressed={isIde} onClick={() => switchMode('ide')}>{t('Editör')}</button>
+            <button aria-pressed={!isIde} onClick={() => switchMode('chat')}>
+              {t('Sohbet')}
+            </button>
+            <button aria-pressed={isIde} onClick={() => switchMode('ide')}>
+              {t('Editör')}
+            </button>
           </div>
           {!isIde && (
             <select className="gsel" value={view} onChange={e => setView(e.target.value as ChatView)} aria-label={t('Görünüm')} title={t('Görünüm (Ctrl+O)')}>
-              {(Object.keys(VIEW_LABEL) as ChatView[]).map(v => <option key={v} value={v}>{VIEW_LABEL[v]} {t('görünüm')}</option>)}
+              {(Object.keys(VIEW_LABEL) as ChatView[]).map(v => (
+                <option key={v} value={v}>
+                  {VIEW_LABEL[v]} {t('görünüm')}
+                </option>
+              ))}
             </select>
           )}
-          <button className="ib" onClick={openTimeline} title={t('Zaman çizelgesi: önceki mesaja git, oradan dallan ya da geri al (Esc Esc)')} aria-label={t('Zaman çizelgesi')}>
-            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9M2.5 2.5v2.6h2.6M8 5v3.2l2 1.3" /></svg>
+          <button
+            className="ib"
+            onClick={openTimeline}
+            title={t('Zaman çizelgesi: önceki mesaja git, oradan dallan ya da geri al (Esc Esc)')}
+            aria-label={t('Zaman çizelgesi')}
+          >
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+              <path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9M2.5 2.5v2.6h2.6M8 5v3.2l2 1.3" />
+            </svg>
           </button>
-          <button className="ib" aria-pressed={paneShown && paneTab === 'browser'} onClick={() => (paneOpen && paneTab === 'browser' && !isIde ? setPaneOpen(false) : showPane('browser'))} title={t('Tarayıcı paneli')} aria-label={t('Tarayıcı paneli')}>
-            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6" /><path d="M2 8h12M8 2c1.8 1.7 2.6 3.7 2.6 6S9.8 12.3 8 14M8 2C6.2 3.7 5.4 5.7 5.4 8s.8 4.3 2.6 6" /></svg>
+          <button
+            className="ib"
+            aria-pressed={paneShown && paneTab === 'browser'}
+            onClick={() => (paneOpen && paneTab === 'browser' && !isIde ? setPaneOpen(false) : showPane('browser'))}
+            title={t('Tarayıcı paneli')}
+            aria-label={t('Tarayıcı paneli')}
+          >
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+              <circle cx="8" cy="8" r="6" />
+              <path d="M2 8h12M8 2c1.8 1.7 2.6 3.7 2.6 6S9.8 12.3 8 14M8 2C6.2 3.7 5.4 5.7 5.4 8s.8 4.3 2.6 6" />
+            </svg>
           </button>
           {!isIde && (
             <button className="b ghost" aria-pressed={paneOpen} onClick={() => setPaneOpen(o => !o)} title={t('Paneli aç ya da kapat (Ctrl+\\)')}>
-              {t('Panel')}{!paneOpen && unreviewed > 0 && <span className="n">{unreviewed}</span>}
+              {t('Panel')}
+              {!paneOpen && unreviewed > 0 && <span className="n">{unreviewed}</span>}
             </button>
           )}
         </header>
@@ -530,9 +723,18 @@ ${text}` : text); focusComposer(); };
             messages={chat.messages}
             files={timeline}
             running={chat.running}
-            onGo={index => { closeTimeline(); setFocusMsg({ index, query: '', n: Date.now() }); }}
-            onFork={id => { closeTimeline(); chat.fork(id); }}
-            onRewind={(id, how) => { closeTimeline(); chat.rewind(id, how); }}
+            onGo={index => {
+              closeTimeline();
+              setFocusMsg({ index, query: '', n: Date.now() });
+            }}
+            onFork={id => {
+              closeTimeline();
+              chat.fork(id);
+            }}
+            onRewind={(id, how) => {
+              closeTimeline();
+              chat.rewind(id, how);
+            }}
             onClose={closeTimeline}
           />
         )}
@@ -560,14 +762,30 @@ ${text}` : text); focusComposer(); };
           focus={focusMsg}
         />
         {chat.bestOf.map(g => (
-          <BestOfPanel key={g.id} group={g} busy={chat.busy} current={chat.chatId} onOpen={openSession} onPick={aid => chat.pickBest(g.id, aid)} onCancel={() => chat.cancelBestOf(g.id)} />
+          <BestOfPanel
+            key={g.id}
+            group={g}
+            busy={chat.busy}
+            current={chat.chatId}
+            onOpen={openSession}
+            onPick={aid => chat.pickBest(g.id, aid)}
+            onCancel={() => chat.cancelBestOf(g.id)}
+          />
         ))}
         {chat.goal && (
           <div className="chat-goal" title={chat.goal.text}>
             <span className="chat-goal-label">{t('Hedef')}</span>
             <span className="chat-goal-text">{chat.goal.text}</span>
             <span className="chat-goal-check">{chat.goal.check ? t('denetim: {0}', chat.goal.check) : t('model denetler')}</span>
-            <button className="ib" onClick={chat.clearGoal} disabled={chat.running} title={chat.running ? t('Önce ajanı durdur') : t('Hedefi kaldır')} aria-label={t('Hedefi kaldır')}>✕</button>
+            <button
+              className="ib"
+              onClick={chat.clearGoal}
+              disabled={chat.running}
+              title={chat.running ? t('Önce ajanı durdur') : t('Hedefi kaldır')}
+              aria-label={t('Hedefi kaldır')}
+            >
+              ✕
+            </button>
           </div>
         )}
         <ChatInput
@@ -602,7 +820,7 @@ ${text}` : text); focusComposer(); };
           contextChats={chat.contextChats}
           onToggleContextChat={chat.toggleContextChat}
           onTimeline={openTimeline}
-          model={settings.chatAgent ? agents.find(a => a.id === settings.chatAgent)?.name ?? settings.chatAgent : isConnected ? modelName : null}
+          model={settings.chatAgent ? (agents.find(a => a.id === settings.chatAgent)?.name ?? settings.chatAgent) : isConnected ? modelName : null}
           onSettings={() => setShowSettings(true)}
           onStartAi={settings.apiProvider === 'ollama' && !settings.chatAgent ? async () => (await window.sagentAPI.startAi()).error : undefined}
           onStopAi={settings.apiProvider === 'ollama' && !settings.chatAgent ? () => window.sagentAPI.stopAi() : undefined}
@@ -613,22 +831,54 @@ ${text}` : text); focusComposer(); };
       <aside className="pane">
         <div className="tabs" role="tablist">
           {tab('changes', t('Değişiklikler'), unreviewed > 0 && <span className="n w">{unreviewed}</span>)}
-          {tab('plan', 'Plan', todos && <span className="n">{todos.filter(t => t.status === 'completed').length}/{todos.length}</span>)}
+          {tab(
+            'plan',
+            'Plan',
+            todos && (
+              <span className="n">
+                {todos.filter(t => t.status === 'completed').length}/{todos.length}
+              </span>
+            ),
+          )}
           {!isIde && tab('panel', 'Terminal')}
           {tab('browser', t('Tarayıcı'))}
           {diff && (
             <span className="ftab">
-              <button className="tab" role="tab" aria-selected={paneTab === 'diff'} onClick={() => showPane('diff')} title={diff.title}>{t('Fark ·')} {baseName(diff.path)}</button>
-              <button className="tx" onClick={() => { setDiff(null); if (paneTab === 'diff') setPaneTab('changes'); }} aria-label={t('Farkı kapat')}>✕</button>
+              <button className="tab" role="tab" aria-selected={paneTab === 'diff'} onClick={() => showPane('diff')} title={diff.title}>
+                {t('Fark ·')} {baseName(diff.path)}
+              </button>
+              <button
+                className="tx"
+                onClick={() => {
+                  setDiff(null);
+                  if (paneTab === 'diff') setPaneTab('changes');
+                }}
+                aria-label={t('Farkı kapat')}
+              >
+                ✕
+              </button>
             </span>
           )}
           <span className="tsep" />
           <span ref={setTabsHost} className="fhost" />
-          <button className="ib" onClick={() => { showPane('editor'); editorRef.current?.toggleSplit(); }} title={t('Editörü böl (Ctrl+\\ editör düzeninde)')} aria-label={t('Editörü böl')}>
-            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.5" /><path d="M8 2.5v11" /></svg>
+          <button
+            className="ib"
+            onClick={() => {
+              showPane('editor');
+              editorRef.current?.toggleSplit();
+            }}
+            title={t('Editörü böl (Ctrl+\\ editör düzeninde)')}
+            aria-label={t('Editörü böl')}
+          >
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+              <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+              <path d="M8 2.5v11" />
+            </svg>
           </button>
           {!isIde && (
-            <button className="ib" onClick={() => setPaneOpen(false)} title={t('Paneli kapat (Ctrl+\\)')} aria-label={t('Paneli kapat')}>✕</button>
+            <button className="ib" onClick={() => setPaneOpen(false)} title={t('Paneli kapat (Ctrl+\\)')} aria-label={t('Paneli kapat')}>
+              ✕
+            </button>
           )}
         </div>
         <div className="pmain">
@@ -655,7 +905,10 @@ ${text}` : text); focusComposer(); };
                 tabsHost={tabsHost}
                 shown={paneShown && paneTab === 'editor'}
                 onShow={() => showPane('editor')}
-                onContextChange={c => { setActiveFile(c?.path ?? null); setIde(c); }}
+                onContextChange={c => {
+                  setActiveFile(c?.path ?? null);
+                  setIde(c);
+                }}
                 onCursor={setCursor}
                 onError={text => chat.setNotice({ kind: 'error', text })}
                 trackChanges={chat.projectRunning}
@@ -669,14 +922,30 @@ ${text}` : text); focusComposer(); };
               />
             </div>
             {browserMounted && <BrowserPanel visible={paneShown && paneTab === 'browser'} onClose={() => setPaneTab('changes')} onPick={chat.setElement} />}
-            {diff && paneTab === 'diff' && <DiffView spec={diff} onOpen={() => openFile(diff.path)} onClose={() => { setDiff(null); setPaneTab('changes'); }} />}
+            {diff && paneTab === 'diff' && (
+              <DiffView
+                spec={diff}
+                onOpen={() => openFile(diff.path)}
+                onClose={() => {
+                  setDiff(null);
+                  setPaneTab('changes');
+                }}
+              />
+            )}
           </div>
           {isIde && bottomOpen && <Splitter axis="y" onDrag={d => resize('bottom', -d)} />}
           <div className="bottom" hidden={!panelShown} style={isIde ? { height: layout.bottom } : undefined}>
             <TerminalPanel ref={terminalRef} root={root} visible={panelShown && bottom === 'terminal'} switcher={switcher} onHide={hidePanel} />
             {bottom === 'problems' && <ProblemsPanel root={root} problems={problems} switcher={switcher} onOpen={openFile} onHide={hidePanel} />}
             {bottom === 'debug' && (
-              <DebugPanel debug={debug} root={root} activeFile={activeFile} switcher={switcher} onOpen={(p, line) => openFile(p, lineAt(line))} onHide={hidePanel} />
+              <DebugPanel
+                debug={debug}
+                root={root}
+                activeFile={activeFile}
+                switcher={switcher}
+                onOpen={(p, line) => openFile(p, lineAt(line))}
+                onHide={hidePanel}
+              />
             )}
           </div>
         </div>
@@ -690,24 +959,50 @@ ${text}` : text); focusComposer(); };
           </button>
         )}
         {debug.status !== 'idle' && (
-          <button className="run" onClick={() => showPanel('debug')}>{debug.status === 'paused' ? t('Duraklatıldı') : t('Hata ayıklanıyor')}</button>
+          <button className="run" onClick={() => showPanel('debug')}>
+            {debug.status === 'paused' ? t('Duraklatıldı') : t('Hata ayıklanıyor')}
+          </button>
         )}
         <span className="sp" />
-        {cursor && paneShown && paneTab === 'editor' && <><span>{t('Sat')} {cursor.line}{t(', Süt')} {cursor.col}</span><span>{cursor.lang}</span></>}
-        <button onClick={() => setQuickOpen('>')} title={t('Komut paleti (Ctrl+Shift+P)')}>{t('Komutlar')}</button>
+        {cursor && paneShown && paneTab === 'editor' && (
+          <>
+            <span>
+              {t('Sat')} {cursor.line}
+              {t(', Süt')} {cursor.col}
+            </span>
+            <span>{cursor.lang}</span>
+          </>
+        )}
+        <button onClick={() => setQuickOpen('>')} title={t('Komut paleti (Ctrl+Shift+P)')}>
+          {t('Komutlar')}
+        </button>
       </footer>
 
       {quickOpen !== null && <QuickOpen roots={roots} initial={quickOpen} commands={commands} onOpen={openFile} onClose={() => setQuickOpen(null)} />}
 
       <dialog
-        ref={keysRef} className="keys" aria-labelledby="keys-title"
-        onClick={e => { if (e.target === e.currentTarget) e.currentTarget.close(); }}
-        onKeyDown={record} onCancel={e => { if (recording) e.preventDefault(); }} onClose={() => setRecording(null)}
+        ref={keysRef}
+        className="keys"
+        aria-labelledby="keys-title"
+        onClick={e => {
+          if (e.target === e.currentTarget) e.currentTarget.close();
+        }}
+        onKeyDown={record}
+        onCancel={e => {
+          if (recording) e.preventDefault();
+        }}
+        onClose={() => setRecording(null)}
       >
         <div className="dh">
           <b id="keys-title">{t('Klavye kısayolları')}</b>
-          {Object.keys(settings.keybindings ?? {}).length > 0 && <button className="b ghost" onClick={() => updateSetting('keybindings', {})}>{t('Varsayılanlar')}</button>}
-          <button className="b ghost" onClick={() => keysRef.current?.close()}>{t('Kapat')}</button>
+          {Object.keys(settings.keybindings ?? {}).length > 0 && (
+            <button className="b ghost" onClick={() => updateSetting('keybindings', {})}>
+              {t('Varsayılanlar')}
+            </button>
+          )}
+          <button className="b ghost" onClick={() => keysRef.current?.close()}>
+            {t('Kapat')}
+          </button>
         </div>
         <table>
           <tbody>
@@ -715,13 +1010,22 @@ ${text}` : text); focusComposer(); };
               <tr key={b.id}>
                 <td>{b.label}</td>
                 <td>
-                  <button className={`rebind ${recording === b.id ? 'on' : ''}`} title={t('Değiştirmek için tıkla, sonra Ctrl\'li yeni tuşa bas (Esc vazgeçer)')} onClick={() => setRecording(recording === b.id ? null : b.id)}>
+                  <button
+                    className={`rebind ${recording === b.id ? 'on' : ''}`}
+                    title={t("Değiştirmek için tıkla, sonra Ctrl'li yeni tuşa bas (Esc vazgeçer)")}
+                    onClick={() => setRecording(recording === b.id ? null : b.id)}
+                  >
                     {recording === b.id ? t('Tuşa bas…') : binds(b.id).length ? kbds(binds(b.id).map(showCombo).join(' · ')) : '—'}
                   </button>
                 </td>
               </tr>
             ))}
-            {FIXED.map(([label, keys]) => <tr key={label}><td>{label}</td><td>{kbds(keys)}</td></tr>)}
+            {FIXED.map(([label, keys]) => (
+              <tr key={label}>
+                <td>{label}</td>
+                <td>{kbds(keys)}</td>
+              </tr>
+            ))}
           </tbody>
         </table>
       </dialog>
@@ -730,11 +1034,22 @@ ${text}` : text); focusComposer(); };
         <SettingsModal
           settings={settings}
           onUpdate={updateSetting}
-          onClose={() => { setShowSettings(false); setSettingsSection(undefined); }}
+          onClose={() => {
+            setShowSettings(false);
+            setSettingsSection(undefined);
+          }}
           root={root}
           section={settingsSection}
-          onRunInTerminal={cmd => { setShowSettings(false); setSettingsSection(undefined); runInTerminal(cmd); }}
-          onOpenFile={p => { setShowSettings(false); setSettingsSection(undefined); openFile(p); }}
+          onRunInTerminal={cmd => {
+            setShowSettings(false);
+            setSettingsSection(undefined);
+            runInTerminal(cmd);
+          }}
+          onOpenFile={p => {
+            setShowSettings(false);
+            setSettingsSection(undefined);
+            openFile(p);
+          }}
         />
       )}
       <ElicitDialog />

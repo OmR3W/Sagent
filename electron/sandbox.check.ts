@@ -5,10 +5,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { runCommand } from './agent/tools.ts';
 
-if (process.platform !== 'win32') { console.log('sandbox.check: yalnız Windows, atlandı'); process.exit(0); }
+if (process.platform !== 'win32') {
+  console.log('sandbox.check: yalnız Windows, atlandı');
+  process.exit(0);
+}
 
 const base = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-check-'));
-const proj = path.join(base, 'proj'), lib = path.join(base, 'lib'), out = path.join(base, 'disari');
+const proj = path.join(base, 'proj'),
+  lib = path.join(base, 'lib'),
+  out = path.join(base, 'disari');
 for (const d of [proj, lib, out]) fs.mkdirSync(d);
 fs.writeFileSync(path.join(out, 'gizli.txt'), 'GIZLI');
 const sb = [proj, lib];

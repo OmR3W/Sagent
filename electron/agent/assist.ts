@@ -20,12 +20,22 @@ export function cleanCompletion(text: string, suffix: string, prefix = ''): stri
   let out = text;
   // imleçten önce boşluk varsa modelin başa koyduğu boşluk çift olur ("return ␣␣a")
   if (/[ \t]$/.test(prefix)) out = out.replace(/^[ \t]+/, '');
-  for (const s of FIM_STOP) { const i = out.indexOf(s); if (i >= 0) out = out.slice(0, i); }
-  const line = prefix.slice(prefix.lastIndexOf('\n') + 1), base = indentOf(line);
-  const next = suffix.split('\n').find(l => l.trim())?.trim();
-  if (!fimMultiline(prefix)) out = out.split('\n')[0]; // satır ortası: yalnız o satır
-  else { // blok: imlecin girintisinin altına (boş satır) / açılan bloğun dışına (`{` `:` sonrası) çıkınca biter
-    const opener = !!line.trim(), lines = out.split('\n');
+  for (const s of FIM_STOP) {
+    const i = out.indexOf(s);
+    if (i >= 0) out = out.slice(0, i);
+  }
+  const line = prefix.slice(prefix.lastIndexOf('\n') + 1),
+    base = indentOf(line);
+  const next = suffix
+    .split('\n')
+    .find(l => l.trim())
+    ?.trim();
+  if (!fimMultiline(prefix))
+    out = out.split('\n')[0]; // satır ortası: yalnız o satır
+  else {
+    // blok: imlecin girintisinin altına (boş satır) / açılan bloğun dışına (`{` `:` sonrası) çıkınca biter
+    const opener = !!line.trim(),
+      lines = out.split('\n');
     const end = lines.findIndex((l, k) => k > 0 && l.trim() && (opener ? indentOf(l) <= base : indentOf(l) < base));
     // kapanış dahil; editör onu zaten eklediyse (sonek aynı kapanışla başlıyor) tekrar yazılmaz
     if (end > 0) out = lines.slice(0, end + (opener && /^\s*[}\])]/.test(lines[end]) && lines[end].trim() !== next ? 1 : 0)).join('\n');
@@ -38,13 +48,21 @@ export function cleanCompletion(text: string, suffix: string, prefix = ''): stri
   return out.replace(/\s+$/, '');
 }
 
-export const COMPLETE_SYSTEM = 'You are a code completion engine. The user sends a file with <CURSOR> marking the cursor. Reply with only the text to insert at the cursor: no explanations, no markdown fences, and do not repeat the code around the cursor. Reply with nothing if no completion is needed.';
+export const COMPLETE_SYSTEM =
+  'You are a code completion engine. The user sends a file with <CURSOR> marking the cursor. Reply with only the text to insert at the cursor: no explanations, no markdown fences, and do not repeat the code around the cursor. Reply with nothing if no completion is needed.';
 
 export const EDIT_SYSTEM = `You are a code editing engine inside an IDE. The user selected some code and gave an instruction.
 Reply with ONLY the code that replaces the selection: no explanations, no markdown fences, no line numbers.
 Keep the indentation and style of the surrounding code. If the selection is empty, reply with the code to insert there.`;
 
-export interface InlineEditRequest { path: string; language: string; before: string; selection: string; after: string; instruction: string }
+export interface InlineEditRequest {
+  path: string;
+  language: string;
+  before: string;
+  selection: string;
+  after: string;
+  instruction: string;
+}
 
 export const editPrompt = (r: InlineEditRequest) => `File: ${r.path} (${r.language})
 
@@ -90,7 +108,14 @@ export const NEXT_EDIT_SYSTEM = `You predict the developer's next edit inside an
 Rewrite ONLY the text between <|region_start|> and <|region_end|>, applying the edit the developer most likely makes next (e.g. finishing a rename, updating call sites, adding the matching change). <|cursor|> marks the cursor.
 Reply with the rewritten region only: no markers, no explanations, no markdown fences. If no edit is needed, reply with the region unchanged.`;
 
-export interface NextEditRequest { path: string; language: string; history: string; before: string; region: string; after: string }
+export interface NextEditRequest {
+  path: string;
+  language: string;
+  history: string;
+  before: string;
+  region: string;
+  after: string;
+}
 
 export const nextEditPrompt = (r: NextEditRequest) => `File: ${r.path} (${r.language})
 
@@ -103,5 +128,8 @@ ${r.region}
 <|region_end|>${r.after}`;
 
 /** Tahmin çıktısından çit, işaret satırları ve imleç işaretini atar. */
-export const cleanNextEdit = (s: string) => stripFence(s)
-  .replace(/^[^\n]*<\|region_start\|>[^\n]*\n?/, '').replace(/\n?[^\n]*<\|region_end\|>[^\n]*$/, '').replaceAll('<|cursor|>', '');
+export const cleanNextEdit = (s: string) =>
+  stripFence(s)
+    .replace(/^[^\n]*<\|region_start\|>[^\n]*\n?/, '')
+    .replace(/\n?[^\n]*<\|region_end\|>[^\n]*$/, '')
+    .replaceAll('<|cursor|>', '');

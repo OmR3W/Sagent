@@ -15,7 +15,9 @@ export function useSettings() {
       try {
         const s = await window.sagentAPI.getSettings();
         if (s) setSettingsState(prev => ({ ...prev, ...s }));
-      } catch (e) { console.error('Settings load error:', e); }
+      } catch (e) {
+        console.error('Settings load error:', e);
+      }
     })();
   }, []);
 

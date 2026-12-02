@@ -10,11 +10,27 @@ import { parseRules, type Rule } from './rules.ts';
 import { enabledPlugins, pluginEnv, pluginHookConfigs } from './plugins.ts';
 import { t } from '../i18n.ts';
 
-const EVENTS = ['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'UserPromptSubmit', 'Stop', 'SubagentStart', 'SubagentStop', 'SessionStart', 'SessionEnd', 'PreCompact', 'Notification'] as const;
-export type HookEvent = typeof EVENTS[number];
+const EVENTS = [
+  'PreToolUse',
+  'PostToolUse',
+  'PostToolUseFailure',
+  'UserPromptSubmit',
+  'Stop',
+  'SubagentStart',
+  'SubagentStop',
+  'SessionStart',
+  'SessionEnd',
+  'PreCompact',
+  'Notification',
+] as const;
+export type HookEvent = (typeof EVENTS)[number];
 
 export interface Hook {
-  event: HookEvent; matcher: string; command: string; timeout: number; scope: 'user' | 'project';
+  event: HookEvent;
+  matcher: string;
+  command: string;
+  timeout: number;
+  scope: 'user' | 'project';
   /** Plugin hook'u: CLAUDE_PLUGIN_ROOT/CLAUDE_PLUGIN_DATA. */
   env?: Record<string, string>;
 }
@@ -36,24 +52,31 @@ export const settingsPath = (scope: SettingsScope, root: string, home = os.homed
 /** Ayar dosyasındaki permissions[kind] listesine kural ekler/çıkarır; diğer alanlar korunur, bozuk JSON'un üzerine yazılmaz. */
 /** Ayar dosyasını okuyup fn ile değiştirir, diğer anahtarlara dokunmadan yazar. */
 export async function editSettings(file: string, fn: (j: any) => void): Promise<void> {
-  const raw = await fs.readFile(file, 'utf8').catch((e: NodeJS.ErrnoException) => { if (e.code === 'ENOENT') return '{}'; throw e; });
+  const raw = await fs.readFile(file, 'utf8').catch((e: NodeJS.ErrnoException) => {
+    if (e.code === 'ENOENT') return '{}';
+    throw e;
+  });
   const j = JSON.parse(raw);
   fn(j);
   await fs.mkdir(path.dirname(file), { recursive: true });
   await fs.writeFile(file, `${JSON.stringify(j, null, 2)}\n`);
 }
 
-export const editPermission = (file: string, kind: Rule['kind'], text: string, add: boolean) => editSettings(file, j => {
-  const p = (j.permissions ??= {});
-  const list: string[] = Array.isArray(p[kind]) ? p[kind] : [];
-  p[kind] = add ? [...new Set([...list, text])] : list.filter(t => t !== text);
-});
+export const editPermission = (file: string, kind: Rule['kind'], text: string, add: boolean) =>
+  editSettings(file, j => {
+    const p = (j.permissions ??= {});
+    const list: string[] = Array.isArray(p[kind]) ? p[kind] : [];
+    p[kind] = add ? [...new Set([...list, text])] : list.filter(t => t !== text);
+  });
 
 export async function loadHooks(root: string | null, home = os.homedir()): Promise<HookSet> {
   const files: [string, Hook['scope']][] = [[settingsPath('user', '', home), 'user']];
   if (root) files.push([settingsPath('project', root), 'project'], [settingsPath('local', root), 'project']);
-  const hooks: Hook[] = [], rules: Rule[] = [], errors: string[] = [];
-  let disabled = false, outputStyle: string | undefined;
+  const hooks: Hook[] = [],
+    rules: Rule[] = [],
+    errors: string[] = [];
+  let disabled = false,
+    outputStyle: string | undefined;
   const addGroups = (config: unknown, scope: Hook['scope'], env?: Record<string, string>) => {
     for (const [event, groups] of Object.entries(config && typeof config === 'object' ? config : {})) {
       if (!EVENTS.includes(event as HookEvent) || !Array.isArray(groups)) continue;
@@ -61,7 +84,14 @@ export async function loadHooks(root: string | null, home = os.homedir()): Promi
         for (const h of Array.isArray(g?.hooks) ? g.hooks : []) {
           if (h?.type !== 'command' || typeof h.command !== 'string' || !h.command.trim()) continue;
           const timeout = Number(h.timeout) > 0 ? Number(h.timeout) : 60;
-          hooks.push({ event: event as HookEvent, matcher: typeof g.matcher === 'string' ? g.matcher : '', command: h.command, timeout, scope, ...(env ? { env } : {}) });
+          hooks.push({
+            event: event as HookEvent,
+            matcher: typeof g.matcher === 'string' ? g.matcher : '',
+            command: h.command,
+            timeout,
+            scope,
+            ...(env ? { env } : {}),
+          });
         }
       }
     }
@@ -70,7 +100,12 @@ export async function loadHooks(root: string | null, home = os.homedir()): Promi
     const text = await fs.readFile(file, 'utf8').catch(() => null);
     if (text === null) continue;
     let j;
-    try { j = JSON.parse(text); } catch (e) { errors.push(`${file}: ${(e as Error).message}`); continue; }
+    try {
+      j = JSON.parse(text);
+    } catch (e) {
+      errors.push(`${file}: ${(e as Error).message}`);
+      continue;
+    }
     if (j?.disableAllHooks === true) disabled = true;
     if (typeof j?.outputStyle === 'string') outputStyle = j.outputStyle;
     rules.push(...parseRules(j?.permissions, scope));
@@ -82,15 +117,40 @@ export async function loadHooks(root: string | null, home = os.homedir()): Promi
   const project = hooks.filter(h => h.scope === 'project');
   // Proje allow kuralları da onaya tabi: klonlanan bir depo kendine komut izni veremesin. deny/ask sadece kısıtlar.
   const allow = rules.filter(r => r.scope === 'project' && r.kind === 'allow').map(r => r.text);
-  const projectKey = project.length || allow.length
-    ? crypto.createHash('sha256').update(JSON.stringify(allow.length ? [root, project, allow] : [root, project])).digest('hex').slice(0, 16) : null;
+  const projectKey =
+    project.length || allow.length
+      ? crypto
+          .createHash('sha256')
+          .update(JSON.stringify(allow.length ? [root, project, allow] : [root, project]))
+          .digest('hex')
+          .slice(0, 16)
+      : null;
   return { hooks, rules, projectKey, errors, outputStyle };
 }
 
 /** Claude Code'daki araç adları: kullanıcıların mevcut matcher'ları (Edit|Write, Bash…) çalışsın. */
 const CC_NAMES: Record<string, string> = {
-  read_file: 'Read', edit_file: 'Edit', write_file: 'Write', glob: 'Glob', grep: 'Grep', codebase_search: 'CodebaseSearch', bash: 'Bash', bash_output: 'BashOutput',
-  kill_shell: 'KillShell', todo_write: 'TodoWrite', web_fetch: 'WebFetch', web_search: 'WebSearch', skill: 'Skill', exit_plan_mode: 'ExitPlanMode', lsp: 'LSP', agent: 'Task', ask_user: 'AskUserQuestion', notebook_edit: 'NotebookEdit', cron_create: 'CronCreate', cron_list: 'CronList', cron_delete: 'CronDelete',
+  read_file: 'Read',
+  edit_file: 'Edit',
+  write_file: 'Write',
+  glob: 'Glob',
+  grep: 'Grep',
+  codebase_search: 'CodebaseSearch',
+  bash: 'Bash',
+  bash_output: 'BashOutput',
+  kill_shell: 'KillShell',
+  todo_write: 'TodoWrite',
+  web_fetch: 'WebFetch',
+  web_search: 'WebSearch',
+  skill: 'Skill',
+  exit_plan_mode: 'ExitPlanMode',
+  lsp: 'LSP',
+  agent: 'Task',
+  ask_user: 'AskUserQuestion',
+  notebook_edit: 'NotebookEdit',
+  cron_create: 'CronCreate',
+  cron_list: 'CronList',
+  cron_delete: 'CronDelete',
 };
 export const hookToolName = (name: string) => CC_NAMES[name] ?? name;
 
@@ -127,14 +187,24 @@ export interface HookOutcome {
 
 /** Tek hook'un sonucunu Claude Code kurallarıyla sonuca işler. */
 export function interpret(event: HookEvent, code: number | null, stdout: string, stderr: string, out: HookOutcome, label: string) {
-  if (code === 2) { out.block ??= stderr.trim() || `Blocked by a ${event} hook.`; return; }
+  if (code === 2) {
+    out.block ??= stderr.trim() || `Blocked by a ${event} hook.`;
+    return;
+  }
   if (code !== 0) {
-    out.notices.push(t('{0} hook\'u başarısız ({1}): {2}', event, label, stderr.trim().split('\n')[0] || (code === null ? t('zaman aşımı') : t('çıkış kodu {0}', code))));
+    out.notices.push(
+      t("{0} hook'u başarısız ({1}): {2}", event, label, stderr.trim().split('\n')[0] || (code === null ? t('zaman aşımı') : t('çıkış kodu {0}', code))),
+    );
     return;
   }
   const text = stdout.trim();
   let j = null;
-  if (text.startsWith('{')) try { j = JSON.parse(text); } catch { /* düz metin */ }
+  if (text.startsWith('{'))
+    try {
+      j = JSON.parse(text);
+    } catch {
+      /* düz metin */
+    }
   if (!j || typeof j !== 'object') {
     if (text && (event === 'UserPromptSubmit' || event === 'SessionStart')) out.context.push(text);
     return;
@@ -152,16 +222,28 @@ const hookShell = (): Shell => (process.platform !== 'win32' || findGitBash() ? 
 
 async function exec(h: Hook, input: string, root: string, signal: AbortSignal): Promise<{ code: number | null; stdout: string; stderr: string }> {
   const proc = spawnShell(h.command, root, hookShell(), 'pipe', { CLAUDE_PROJECT_DIR: root, ...h.env });
-  let stdout = '', stderr = '', timedOut = false;
-  proc.stdout!.setEncoding('utf8').on('data', d => { if (stdout.length < 200_000) stdout += d; });
-  proc.stderr!.setEncoding('utf8').on('data', d => { if (stderr.length < 200_000) stderr += d; });
+  let stdout = '',
+    stderr = '',
+    timedOut = false;
+  proc.stdout!.setEncoding('utf8').on('data', d => {
+    if (stdout.length < 200_000) stdout += d;
+  });
+  proc.stderr!.setEncoding('utf8').on('data', d => {
+    if (stderr.length < 200_000) stderr += d;
+  });
   proc.stdin!.on('error', () => {}); // komut stdin'i okumadan bitebilir
   proc.stdin!.end(input);
   const kill = () => killTree(proc);
-  const timer = setTimeout(() => { timedOut = true; kill(); }, h.timeout * 1000);
+  const timer = setTimeout(() => {
+    timedOut = true;
+    kill();
+  }, h.timeout * 1000);
   signal.addEventListener('abort', kill, { once: true });
   const code = await new Promise<number | null>(res => {
-    proc.on('error', e => { stderr += String(e); res(1); });
+    proc.on('error', e => {
+      stderr += String(e);
+      res(1);
+    });
     proc.on('close', res);
   });
   clearTimeout(timer);
@@ -170,7 +252,12 @@ async function exec(h: Hook, input: string, root: string, signal: AbortSignal): 
 }
 
 /** Olaya (ve araç adına) uyan hook'ları paralel çalıştırır. Uyan yoksa hiçbir şey başlatmaz. */
-export async function runHooks(hooks: Hook[], event: HookEvent, input: Record<string, unknown>, o: { root: string; signal: AbortSignal; names?: string[] }): Promise<HookOutcome> {
+export async function runHooks(
+  hooks: Hook[],
+  event: HookEvent,
+  input: Record<string, unknown>,
+  o: { root: string; signal: AbortSignal; names?: string[] },
+): Promise<HookOutcome> {
   const out: HookOutcome = { context: [], notices: [] };
   const list = hooks.filter(h => h.event === event && (!o.names || matches(h.matcher, o.names)));
   if (!list.length) return out;

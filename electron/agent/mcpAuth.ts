@@ -26,24 +26,36 @@ interface AuthData {
 }
 
 export class NeedsAuthError extends Error {
-  constructor() { super(t('Giriş gerekli: Ayarlar → MCP → Giriş yap')); }
+  constructor() {
+    super(t('Giriş gerekli: Ayarlar → MCP → Giriş yap'));
+  }
 }
 
 let store: { file: string; encrypt(s: string): string; decrypt(s: string): string } | undefined;
 let writing: Promise<unknown> = Promise.resolve();
 
-export function setMcpAuthStore(s: typeof store) { store = s; }
+export function setMcpAuthStore(s: typeof store) {
+  store = s;
+}
 
 export const authKey = (server: string, url: string) => `${server}|${url}`;
 
 async function readAll(): Promise<Record<string, string>> {
   if (!store) return {};
-  try { return JSON.parse(await fs.readFile(store.file, 'utf8')); } catch { return {}; }
+  try {
+    return JSON.parse(await fs.readFile(store.file, 'utf8'));
+  } catch {
+    return {};
+  }
 }
 
 async function read(key: string): Promise<AuthData> {
   const v = (await readAll())[key];
-  try { return v && store ? JSON.parse(store.decrypt(v)) : {}; } catch { return {}; }
+  try {
+    return v && store ? JSON.parse(store.decrypt(v)) : {};
+  } catch {
+    return {};
+  }
 }
 
 /** Yazmalar sıraya girer (yenileme ve giriş aynı anda dosyaya yazmasın). Depo yoksa (testler) hiçbir şey saklanmaz. */
@@ -122,14 +134,20 @@ async function callbackServer(port: number, fallback: boolean, state: string) {
     }
     const error = p.get('error') ? [p.get('error'), p.get('error_description')].filter(Boolean).join(': ') : p.get('code') ? undefined : 'yetki kodu gelmedi';
     res.writeHead(error ? 400 : 200, { 'content-type': 'text/html; charset=utf-8' });
-    res.end(`<!doctype html><meta charset="utf-8"><title>Sagent</title><p style="font:16px system-ui;margin:40px">${
-      error ? t('Giriş başarısız: {0}', escapeHtml(error)) : t('Giriş tamamlandı. Bu sekmeyi kapatıp Sagent\'a dönebilirsin.')}</p>`);
+    res.end(
+      `<!doctype html><meta charset="utf-8"><title>Sagent</title><p style="font:16px system-ui;margin:40px">${
+        error ? t('Giriş başarısız: {0}', escapeHtml(error)) : t("Giriş tamamlandı. Bu sekmeyi kapatıp Sagent'a dönebilirsin.")
+      }</p>`,
+    );
     settle(error ? { error } : { code: p.get('code')! });
   };
   const open: http.Server[] = [];
   const listen = async (p: number, host: string) => {
     const s = http.createServer(handler);
-    await new Promise<void>((ok, fail) => { s.once('error', fail); s.listen(p, host, ok); });
+    await new Promise<void>((ok, fail) => {
+      s.once('error', fail);
+      s.listen(p, host, ok);
+    });
     open.push(s);
     return (s.address() as AddressInfo).port;
   };
@@ -144,12 +162,24 @@ async function callbackServer(port: number, fallback: boolean, state: string) {
   return {
     port: actual,
     result,
-    close() { for (const s of open) { s.close(); s.closeAllConnections(); } },
+    close() {
+      for (const s of open) {
+        s.close();
+        s.closeAllConnections();
+      }
+    },
   };
 }
 
 /** Tarayıcıda giriş yapılır, gelen yetki koduyla token alınıp saklanır. */
-export async function loginOAuth(key: string, serverUrl: string, oauth: OAuthConfig | undefined, openUrl: (url: string) => unknown, signal?: AbortSignal, timeoutMs = 300_000): Promise<void> {
+export async function loginOAuth(
+  key: string,
+  serverUrl: string,
+  oauth: OAuthConfig | undefined,
+  openUrl: (url: string) => unknown,
+  signal?: AbortSignal,
+  timeoutMs = 300_000,
+): Promise<void> {
   if (!store) throw new Error(t('MCP giriş deposu yapılandırılmadı.'));
   const prev = (await read(key)).redirectUrl;
   const state = crypto.randomUUID();
@@ -168,7 +198,9 @@ export async function loginOAuth(key: string, serverUrl: string, oauth: OAuthCon
     if ((await auth(provider, { serverUrl })) === 'AUTHORIZED') return; // geçerli token zaten varmış
     const r = await Promise.race([
       cb.result,
-      new Promise<never>((_, fail) => { timer = setTimeout(() => fail(new Error(t('Giriş zaman aşımına uğradı.'))), timeoutMs); }),
+      new Promise<never>((_, fail) => {
+        timer = setTimeout(() => fail(new Error(t('Giriş zaman aşımına uğradı.'))), timeoutMs);
+      }),
       new Promise<never>((_, fail) => {
         if (signal?.aborted) fail(new Error(t('Giriş iptal edildi.')));
         signal?.addEventListener('abort', () => fail(new Error(t('Giriş iptal edildi.'))), { once: true });

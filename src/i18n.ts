@@ -12,12 +12,13 @@ if (typeof window !== 'undefined') window.sagentAPI?.setLang?.(lang);
 export const langSetting = (saved === 'tr' || saved === 'en' ? saved : 'auto') as Lang | 'auto';
 
 export function setLang(l: Lang | 'auto') {
-  if (l === 'auto') localStorage.removeItem('sagent.lang'); else localStorage.setItem('sagent.lang', l);
+  if (l === 'auto') localStorage.removeItem('sagent.lang');
+  else localStorage.setItem('sagent.lang', l);
   location.reload();
 }
 
 /** t('{0} dosya', n): {i} yer tutucuları sırayla doldurulur. */
 export function t(s: string, ...a: unknown[]): string {
-  const m = lang === 'en' ? en[s] ?? s : s;
+  const m = lang === 'en' ? (en[s] ?? s) : s;
   return a.length ? m.replace(/\{(\d+)\}/g, (k, i) => (+i < a.length ? String(a[+i]) : k)) : m;
 }

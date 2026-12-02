@@ -3,7 +3,7 @@ import type { ElicitField, McpElicit } from '../types';
 import { t } from '../i18n';
 
 const initial = (f: ElicitField) =>
-  f.kind === 'boolean' ? f.default === true : f.kind === 'multi' ? f.default ?? [] : f.default !== undefined ? String(f.default) : '';
+  f.kind === 'boolean' ? f.default === true : f.kind === 'multi' ? (f.default ?? []) : f.default !== undefined ? String(f.default) : '';
 
 /** MCP sunucusunun kullanıcıya sorusu (elicitation); birden fazlaysa sırayla. Doğrulama main'de yapılır. */
 export const ElicitDialog: React.FC = () => {
@@ -37,7 +37,11 @@ const ElicitForm: React.FC<{ q: McpElicit }> = ({ q }) => {
       return (
         <select className="settings-input" autoFocus={first} value={String(v ?? '')} onChange={e => set(f.key, e.target.value)}>
           <option value="">—</option>
-          {f.options!.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+          {f.options!.map(o => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
         </select>
       );
     }
@@ -45,7 +49,11 @@ const ElicitForm: React.FC<{ q: McpElicit }> = ({ q }) => {
       const list = (v as string[]) ?? [];
       return f.options!.map(o => (
         <label key={o.value} className="settings-checkbox-group">
-          <input type="checkbox" checked={list.includes(o.value)} onChange={e => set(f.key, e.target.checked ? [...list, o.value] : list.filter(x => x !== o.value))} />
+          <input
+            type="checkbox"
+            checked={list.includes(o.value)}
+            onChange={e => set(f.key, e.target.checked ? [...list, o.value] : list.filter(x => x !== o.value))}
+          />
           {o.label}
         </label>
       ));
@@ -64,27 +72,61 @@ const ElicitForm: React.FC<{ q: McpElicit }> = ({ q }) => {
   };
 
   return (
-    <div className="settings-overlay" onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); reply('cancel'); } }}>
-      <form className="settings-modal elicit-modal" noValidate onSubmit={e => { e.preventDefault(); reply('accept'); }}>
-        <div className="settings-header"><h3>{q.server} {t('soruyor')}</h3></div>
+    <div
+      className="settings-overlay"
+      onKeyDown={e => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          reply('cancel');
+        }
+      }}
+    >
+      <form
+        className="settings-modal elicit-modal"
+        noValidate
+        onSubmit={e => {
+          e.preventDefault();
+          reply('accept');
+        }}
+      >
+        <div className="settings-header">
+          <h3>
+            {q.server} {t('soruyor')}
+          </h3>
+        </div>
         <p className="elicit-message">{q.message}</p>
-        {'url' in q ? <code className="mcp-target">{q.url}</code> : q.fields.map((f, i) => (
-          <div key={f.key} className="settings-group">
-            {f.kind === 'boolean' ? (
-              <label className="settings-checkbox-group">
-                <input type="checkbox" autoFocus={i === 0} checked={values[f.key] === true} onChange={e => set(f.key, e.target.checked)} />
-                {f.title}
-              </label>
-            ) : <label>{f.title}{f.required ? ' *' : ''}</label>}
-            {input(f, i === 0)}
-            {f.description && <span className="settings-hint">{f.description}</span>}
-          </div>
-        ))}
+        {'url' in q ? (
+          <code className="mcp-target">{q.url}</code>
+        ) : (
+          q.fields.map((f, i) => (
+            <div key={f.key} className="settings-group">
+              {f.kind === 'boolean' ? (
+                <label className="settings-checkbox-group">
+                  <input type="checkbox" autoFocus={i === 0} checked={values[f.key] === true} onChange={e => set(f.key, e.target.checked)} />
+                  {f.title}
+                </label>
+              ) : (
+                <label>
+                  {f.title}
+                  {f.required ? ' *' : ''}
+                </label>
+              )}
+              {input(f, i === 0)}
+              {f.description && <span className="settings-hint">{f.description}</span>}
+            </div>
+          ))
+        )}
         {error && <span className="settings-hint mcp-error">{error}</span>}
         <div className="permission-actions">
-          <button type="submit" className="perm-btn perm-btn--primary" autoFocus={'url' in q}>{'url' in q ? t('Adresi aç') : t('Gönder')}</button>
-          <button type="button" className="perm-btn" onClick={() => reply('decline')}>{t('Reddet')}</button>
-          <button type="button" className="perm-btn" onClick={() => reply('cancel')}>{t('Vazgeç')}</button>
+          <button type="submit" className="perm-btn perm-btn--primary" autoFocus={'url' in q}>
+            {'url' in q ? t('Adresi aç') : t('Gönder')}
+          </button>
+          <button type="button" className="perm-btn" onClick={() => reply('decline')}>
+            {t('Reddet')}
+          </button>
+          <button type="button" className="perm-btn" onClick={() => reply('cancel')}>
+            {t('Vazgeç')}
+          </button>
         </div>
       </form>
     </div>

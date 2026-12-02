@@ -9,7 +9,20 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
-import { CreateMessageRequestSchema, ListRootsRequestSchema, LoggingMessageNotificationSchema, type CreateMessageResult, ElicitRequestSchema, ErrorCode, McpError, type ElicitResult, type Prompt, type Resource, type ResourceTemplate, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import {
+  CreateMessageRequestSchema,
+  ListRootsRequestSchema,
+  LoggingMessageNotificationSchema,
+  type CreateMessageResult,
+  ElicitRequestSchema,
+  ErrorCode,
+  McpError,
+  type ElicitResult,
+  type Prompt,
+  type Resource,
+  type ResourceTemplate,
+  type Tool,
+} from '@modelcontextprotocol/sdk/types.js';
 import type { ElicitField, McpServerStatus, Message, PermissionMode } from '../../src/types.ts';
 import type { ToolDef } from './llm.ts';
 import { enabledPlugins, pluginMcpServers } from './plugins.ts';
@@ -74,7 +87,9 @@ let currentRoot: string | null = null;
 export type ElicitPrompt = { server: string; message: string } & ({ fields: ElicitField[] } | { url: string });
 let elicitHandler: ((req: ElicitPrompt, signal: AbortSignal) => Promise<ElicitResult>) | undefined;
 /** Ayarlanmazsa sorular reddedilir. */
-export function setMcpElicitHandler(fn: typeof elicitHandler) { elicitHandler = fn; }
+export function setMcpElicitHandler(fn: typeof elicitHandler) {
+  elicitHandler = fn;
+}
 
 /** Sunucunun isteği sürerken araç süresi işlemez; araç çağrısı biterse istek iptal edilir. */
 async function hold<T>(e: Entry, signal: AbortSignal, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
@@ -101,7 +116,9 @@ async function elicit(e: Entry, params: any, signal: AbortSignal): Promise<Elici
 export type SampleRequest = { server: string; system?: string; messages: Message[]; maxTokens: number; temperature?: number };
 let samplingHandler: ((req: SampleRequest, signal: AbortSignal) => Promise<{ text: string; model: string; truncated: boolean }>) | undefined;
 /** Ayarlanmazsa sampling istekleri reddedilir. */
-export function setMcpSamplingHandler(fn: typeof samplingHandler) { samplingHandler = fn; }
+export function setMcpSamplingHandler(fn: typeof samplingHandler) {
+  samplingHandler = fn;
+}
 
 async function sample(e: Entry, params: any, signal: AbortSignal): Promise<CreateMessageResult> {
   // Onay: kullanıcının izin verdiği bir araç çağrısı sürerken. Sunucu kendiliğinden (arka planda) modeli kullanamaz.
@@ -111,20 +128,28 @@ async function sample(e: Entry, params: any, signal: AbortSignal): Promise<Creat
     const parts: any[] = Array.isArray(m.content) ? m.content : [m.content];
     return {
       role: m.role === 'assistant' ? 'assistant' : 'user',
-      content: parts.filter(c => c.type === 'text').map(c => c.text).join('\n'),
+      content: parts
+        .filter(c => c.type === 'text')
+        .map(c => c.text)
+        .join('\n'),
       images: parts.filter(c => c.type === 'image').map(c => `data:${c.mimeType};base64,${c.data}`),
     };
   });
-  const r = await hold(e, signal, s => samplingHandler!({ server: e.name, system: params.systemPrompt, messages, maxTokens: params.maxTokens, temperature: params.temperature }, s));
+  const r = await hold(e, signal, s =>
+    samplingHandler!({ server: e.name, system: params.systemPrompt, messages, maxTokens: params.maxTokens, temperature: params.temperature }, s),
+  );
   return { role: 'assistant', content: { type: 'text', text: r.text }, model: r.model, stopReason: r.truncated ? 'maxTokens' : 'endTurn' };
 }
 
 /** ${VAR} ve ${VAR:-varsayılan}: anahtarları .mcp.json'a yazmadan kullanmak için. */
 const expand = (v: unknown): unknown =>
-  typeof v === 'string' ? v.replace(/\$\{(\w+)(?::-([^}]*))?\}/g, (_, k: string, d?: string) => process.env[k] ?? d ?? '')
-  : Array.isArray(v) ? v.map(expand)
-  : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, expand(x)]))
-  : v;
+  typeof v === 'string'
+    ? v.replace(/\$\{(\w+)(?::-([^}]*))?\}/g, (_, k: string, d?: string) => process.env[k] ?? d ?? '')
+    : Array.isArray(v)
+      ? v.map(expand)
+      : v && typeof v === 'object'
+        ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, expand(x)]))
+        : v;
 
 const safe = (s: string) => s.replace(/[^a-zA-Z0-9_-]/g, '_');
 // ponytail: OpenAI'nin 64 karakter sınırında kesilir; aynı öneke sahip çok uzun adlar çakışabilir
@@ -142,13 +167,18 @@ async function readServers(file: string): Promise<Record<string, McpServerConfig
 
 const toolEntry = (server: string, t: Tool): Entry['tools'][number] => {
   const { $schema: _, ...parameters } = t.inputSchema as Record<string, unknown>;
-  return { tool: t.name, readOnly: !!t.annotations?.readOnlyHint, destructive: !t.annotations?.readOnlyHint && t.annotations?.destructiveHint === true, def: { name: mcpToolName(server, t.name), description: t.description ?? t.title ?? t.name, parameters } };
+  return {
+    tool: t.name,
+    readOnly: !!t.annotations?.readOnlyHint,
+    destructive: !t.annotations?.readOnlyHint && t.annotations?.destructiveHint === true,
+    def: { name: mcpToolName(server, t.name), description: t.description ?? t.title ?? t.name, parameters },
+  };
 };
 
 /** Bir listenin tamamı (sayfalı); sunucu o özelliği bildirmediyse boş. */
 async function fetchList<K extends keyof Lists>(e: Entry, client: Client, kind: K): Promise<Lists[K]> {
   const caps = client.getServerCapabilities() ?? {};
-  if (!caps[kind === 'templates' ? 'resources' : kind as 'tools' | 'resources' | 'prompts']) return [];
+  if (!caps[kind === 'templates' ? 'resources' : (kind as 'tools' | 'resources' | 'prompts')]) return [];
   const [method, key] = LIST[kind];
   const items: any[] = [];
   let cursor: string | undefined;
@@ -171,14 +201,19 @@ async function connect(e: Entry, config: McpServerConfig, root: string | null) {
     }
   };
   const changed = (kinds: (keyof Lists)[]) => ({ autoRefresh: false, onChanged: () => void refresh(kinds) });
-  const client = new Client({ name: 'sagent', version: '1.0.0' }, {
-    capabilities: { elicitation: { form: {}, url: {} }, sampling: {}, roots: { listChanged: true } },
-    listChanged: { tools: changed(['tools']), prompts: changed(['prompts']), resources: changed(['resources', 'templates']) },
-  });
+  const client = new Client(
+    { name: 'sagent', version: '1.0.0' },
+    {
+      capabilities: { elicitation: { form: {}, url: {} }, sampling: {}, roots: { listChanged: true } },
+      listChanged: { tools: changed(['tools']), prompts: changed(['prompts']), resources: changed(['resources', 'templates']) },
+    },
+  );
   client.setRequestHandler(ElicitRequestSchema, (req, extra) => elicit(e, req.params, extra.signal));
   client.setRequestHandler(CreateMessageRequestSchema, (req, extra) => sample(e, req.params, extra.signal));
   // roots: sunucu çalışma klasörünü sorar (dosya sistemi sunucuları erişimi buna göre sınırlar).
-  client.setRequestHandler(ListRootsRequestSchema, () => ({ roots: currentRoot ? [{ uri: pathToFileURL(currentRoot).href, name: path.basename(currentRoot) }] : [] }));
+  client.setRequestHandler(ListRootsRequestSchema, () => ({
+    roots: currentRoot ? [{ uri: pathToFileURL(currentRoot).href, name: path.basename(currentRoot) }] : [],
+  }));
   client.setNotificationHandler(LoggingMessageNotificationSchema, n => {
     const { level, logger, data } = n.params;
     e.logs.push(`[${level}]${logger ? ` ${logger}:` : ''} ${typeof data === 'string' ? data : JSON.stringify(data)}`);
@@ -195,9 +230,11 @@ async function connect(e: Entry, config: McpServerConfig, root: string | null) {
       transport = c.type === 'sse' ? new SSEClientTransport(new URL(c.url), opts) : new StreamableHTTPClientTransport(new URL(c.url), opts);
     } else {
       if (!c.command) throw new Error(t('"command" ya da "url" gerekli'));
-      const cwd = c.cwd ? path.resolve(root ?? '.', c.cwd) : e.scope === 'project' ? root ?? undefined : undefined;
+      const cwd = c.cwd ? path.resolve(root ?? '.', c.cwd) : e.scope === 'project' ? (root ?? undefined) : undefined;
       transport = new StdioClientTransport({ command: c.command, args: c.args, env: c.env, cwd, stderr: 'pipe' });
-      transport.stderr?.on('data', (d: Buffer) => { stderr = (stderr + d.toString()).slice(-2000); });
+      transport.stderr?.on('data', (d: Buffer) => {
+        stderr = (stderr + d.toString()).slice(-2000);
+      });
     }
     await client.connect(transport, { timeout: 60_000 }); // ilk npx indirmesi uzun sürebilir
     // Araç listesi okunamazsa bağlantı başarısız; kaynak/prompt listesi bozuksa araçlar yine çalışsın.
@@ -207,7 +244,10 @@ async function connect(e: Entry, config: McpServerConfig, root: string | null) {
       fetchList(e, client, 'templates').catch(() => []),
       fetchList(e, client, 'prompts').catch(() => []),
     ]);
-    if (servers.get(e.name) !== e) { await client.close(); return; } // bağlanırken yapılandırma değişti
+    if (servers.get(e.name) !== e) {
+      await client.close();
+      return;
+    } // bağlanırken yapılandırma değişti
     Object.assign(e, { tools, resources, templates, prompts, instructions: client.getInstructions()?.trim() || undefined });
     e.client = client;
     e.state = 'connected';
@@ -217,7 +257,10 @@ async function connect(e: Entry, config: McpServerConfig, root: string | null) {
     // ping: yanıt vermeyen (asılı süreç, kopmuş HTTP) bağlantı kapatılır, onclose yeniden bağlar. Araç sürerken yoklanmaz.
     const every = Number(process.env.SAGENT_MCP_PING_MS) || 60_000; // testler kısaltır
     const pinger = setInterval(() => {
-      if (!e.calls) client.ping({ timeout: Math.min(15_000, every) }).catch(() => { if (e.client === client) void client.close(); });
+      if (!e.calls)
+        client.ping({ timeout: Math.min(15_000, every) }).catch(() => {
+          if (e.client === client) void client.close();
+        });
     }, every).unref();
     client.onclose = () => {
       clearInterval(pinger);
@@ -241,14 +284,20 @@ const MAX_RETRIES = 5;
 /** Kopan bağlantıyı 1, 2, 4, 8, 16 sn arayla yeniden dener; yapılandırma değişir/kapanırsa vazgeçer. */
 function reconnect(e: Entry, config: McpServerConfig, root: string | null) {
   const n = e.retries ?? 0;
-  if (n >= MAX_RETRIES) { e.error += t('\n{0} yeniden bağlanma denemesi başarısız.', MAX_RETRIES); return; }
+  if (n >= MAX_RETRIES) {
+    e.error += t('\n{0} yeniden bağlanma denemesi başarısız.', MAX_RETRIES);
+    return;
+  }
   e.retries = n + 1;
-  setTimeout(() => {
-    if (servers.get(e.name) !== e) return;
-    e.ready = connect(e, config, root).then(() => {
-      if (e.state === 'failed' && servers.get(e.name) === e) reconnect(e, config, root);
-    });
-  }, 1000 * 2 ** n).unref();
+  setTimeout(
+    () => {
+      if (servers.get(e.name) !== e) return;
+      e.ready = connect(e, config, root).then(() => {
+        if (e.state === 'failed' && servers.get(e.name) === e) reconnect(e, config, root);
+      });
+    },
+    1000 * 2 ** n,
+  ).unref();
 }
 
 /** Sunucuyu kapatır (ad verilmezse hepsini). Bir sonraki syncMcp yeniden bağlar. */
@@ -270,19 +319,34 @@ async function configured(root: string | null, userFile: string, isApproved: (ke
     try {
       for (const [name, config] of Object.entries(await readServers(file))) desired.set(name, { scope, config });
     } catch (e) {
-      problems.push({ name: path.basename(file), scope, state: 'failed', error: t('Yapılandırma okunamadı: {0}', (e as Error).message), tools: [], target: file });
+      problems.push({
+        name: path.basename(file),
+        scope,
+        state: 'failed',
+        error: t('Yapılandırma okunamadı: {0}', (e as Error).message),
+        tools: [],
+        target: file,
+      });
     }
   };
   await load(userFile, 'user');
   // Plugin sunucuları (plugin_<plugin>_<ad>): kullanıcı kurdu, onaysız.
   for (const p of await enabledPlugins(root, home)) {
-    try { for (const [name, config] of Object.entries(await pluginMcpServers(p))) desired.set(name, { scope: 'user', config }); } catch { /* bozuk yapılandırma: plugin'in diğer parçaları çalışsın */ }
+    try {
+      for (const [name, config] of Object.entries(await pluginMcpServers(p))) desired.set(name, { scope: 'user', config });
+    } catch {
+      /* bozuk yapılandırma: plugin'in diğer parçaları çalışsın */
+    }
   }
   if (root) await load(path.join(root, '.mcp.json'), 'project');
   const wanted = [...desired].map(([name, { scope, config }]) => {
-    const hash = crypto.createHash('sha256').update(JSON.stringify([scope === 'project' ? root : '', config])).digest('hex').slice(0, 16);
+    const hash = crypto
+      .createHash('sha256')
+      .update(JSON.stringify([scope === 'project' ? root : '', config]))
+      .digest('hex')
+      .slice(0, 16);
     const approvalKey = `${name}:${hash}`;
-    const state = config.disabled ? 'disabled' as const : scope === 'project' && !isApproved(approvalKey) ? 'pending' as const : 'on' as const;
+    const state = config.disabled ? ('disabled' as const) : scope === 'project' && !isApproved(approvalKey) ? ('pending' as const) : ('on' as const);
     return { name, scope, config, hash, approvalKey, state };
   });
   return { wanted, problems };
@@ -291,10 +355,12 @@ async function configured(root: string | null, userFile: string, isApproved: (ke
 /** Açık (onaylı, kapatılmamış) sunucuların ${VAR}'ları açılmış yapılandırması: dış ajanlara (ACP) geçirmek için. */
 export async function activeMcpConfigs(root: string | null, userFile: string, isApproved: (key: string) => boolean, home?: string) {
   const { wanted } = await configured(root, userFile, isApproved, home);
-  return wanted.filter(w => w.state === 'on').map(w => {
-    const c = expand(w.config) as McpServerConfig;
-    return { name: w.name, config: { ...c, cwd: c.cwd ? path.resolve(root ?? '.', c.cwd) : w.scope === 'project' ? root ?? undefined : undefined } };
-  });
+  return wanted
+    .filter(w => w.state === 'on')
+    .map(w => {
+      const c = expand(w.config) as McpServerConfig;
+      return { name: w.name, config: { ...c, cwd: c.cwd ? path.resolve(root ?? '.', c.cwd) : w.scope === 'project' ? (root ?? undefined) : undefined } };
+    });
 }
 
 /** Yapılandırmayı okur, değişen/silinen sunucuları kapatır, yenilerini bağlar ve durumları döndürür. */
@@ -308,31 +374,49 @@ export async function syncMcp(root: string | null, userFile: string, isApproved:
     const w = wanted.find(x => x.name === name);
     if (!w || w.state !== 'on' || w.hash !== e.hash) closeMcp(name);
   }
-  await Promise.all(wanted.filter(w => w.state === 'on').map(w => {
-    let e = servers.get(w.name);
-    if (!e) {
-      e = { name: w.name, scope: w.scope, hash: w.hash, state: 'failed', tools: [], resources: [], templates: [], prompts: [], calls: 0, elicits: new Set(), logs: [] };
-      servers.set(w.name, e);
-      e.ready = connect(e, w.config, root);
-    }
-    return e.ready;
-  }));
+  await Promise.all(
+    wanted
+      .filter(w => w.state === 'on')
+      .map(w => {
+        let e = servers.get(w.name);
+        if (!e) {
+          e = {
+            name: w.name,
+            scope: w.scope,
+            hash: w.hash,
+            state: 'failed',
+            tools: [],
+            resources: [],
+            templates: [],
+            prompts: [],
+            calls: 0,
+            elicits: new Set(),
+            logs: [],
+          };
+          servers.set(w.name, e);
+          e.ready = connect(e, w.config, root);
+        }
+        return e.ready;
+      }),
+  );
 
   return [
-    ...await Promise.all(wanted.map(async (w): Promise<McpServerStatus> => {
-      const e = w.state === 'on' ? servers.get(w.name) : undefined;
-      return {
-        name: w.name,
-        scope: w.scope,
-        target: targetOf(w.config),
-        state: e ? e.state : w.state === 'on' ? 'failed' : w.state,
-        error: e?.error,
-        tools: e?.tools.map(t => t.tool) ?? [],
-        logs: e?.logs.length ? [...e.logs] : undefined,
-        approvalKey: w.state === 'pending' ? w.approvalKey : undefined,
-        signedIn: e?.url ? await hasOAuthTokens(authKey(e.name, e.url)) : undefined,
-      };
-    })),
+    ...(await Promise.all(
+      wanted.map(async (w): Promise<McpServerStatus> => {
+        const e = w.state === 'on' ? servers.get(w.name) : undefined;
+        return {
+          name: w.name,
+          scope: w.scope,
+          target: targetOf(w.config),
+          state: e ? e.state : w.state === 'on' ? 'failed' : w.state,
+          error: e?.error,
+          tools: e?.tools.map(t => t.tool) ?? [],
+          logs: e?.logs.length ? [...e.logs] : undefined,
+          approvalKey: w.state === 'pending' ? w.approvalKey : undefined,
+          signedIn: e?.url ? await hasOAuthTokens(authKey(e.name, e.url)) : undefined,
+        };
+      }),
+    )),
     ...problems,
   ];
 }
@@ -357,13 +441,18 @@ const live = () => [...servers.values()].filter(e => e.client);
 const RESOURCE_TOOLS: ToolDef[] = [
   {
     name: 'list_mcp_resources',
-    description: 'List the resources (documents, files, data) that connected MCP servers expose, plus the URI templates they accept. Read one with read_mcp_resource.',
+    description:
+      'List the resources (documents, files, data) that connected MCP servers expose, plus the URI templates they accept. Read one with read_mcp_resource.',
     parameters: { type: 'object', properties: { server: { type: 'string', description: "Only list this server's resources" } } },
   },
   {
     name: 'read_mcp_resource',
     description: 'Read a resource from an MCP server by URI (from list_mcp_resources, or a URI template with its {placeholders} filled in).',
-    parameters: { type: 'object', properties: { server: { type: 'string', description: 'MCP server name' }, uri: { type: 'string', description: 'Resource URI' } }, required: ['server', 'uri'] },
+    parameters: {
+      type: 'object',
+      properties: { server: { type: 'string', description: 'MCP server name' }, uri: { type: 'string', description: 'Resource URI' } },
+      required: ['server', 'uri'],
+    },
   },
 ];
 
@@ -389,13 +478,19 @@ function resourceText(r: { uri: string; mimeType?: string; text?: string; blob?:
 }
 
 function contentText(parts: any[], images?: string[]): string {
-  return parts.map(c =>
-    c.type === 'text' ? c.text
-    : c.type === 'image' && images && VISION.test(c.mimeType) ? (images.push(`data:${c.mimeType};base64,${c.data}`), `[image ${images.length}]`)
-    : c.type === 'resource' ? resourceText(c.resource, images)
-    : c.type === 'resource_link' ? `[${c.name ?? 'link'}: ${c.uri}]`
-    : `[${c.type} content omitted]`,
-  ).join('\n');
+  return parts
+    .map(c =>
+      c.type === 'text'
+        ? c.text
+        : c.type === 'image' && images && VISION.test(c.mimeType)
+          ? (images.push(`data:${c.mimeType};base64,${c.data}`), `[image ${images.length}]`)
+          : c.type === 'resource'
+            ? resourceText(c.resource, images)
+            : c.type === 'resource_link'
+              ? `[${c.name ?? 'link'}: ${c.uri}]`
+              : `[${c.type} content omitted]`,
+    )
+    .join('\n');
 }
 
 export async function readMcpResource(server: string, uri: string, signal?: AbortSignal, timeoutSec = 60, images?: string[]): Promise<string> {
@@ -407,7 +502,15 @@ export async function readMcpResource(server: string, uri: string, signal?: Abor
 
 function resourceList(server?: string) {
   const list = live().filter(e => !server || e.name === server);
-  if (server && !list.length) return { text: `MCP server "${server}" is not connected. Connected: ${live().map(e => e.name).join(', ') || 'none'}`, isError: true };
+  if (server && !list.length)
+    return {
+      text: `MCP server "${server}" is not connected. Connected: ${
+        live()
+          .map(e => e.name)
+          .join(', ') || 'none'
+      }`,
+      isError: true,
+    };
   const lines = list.flatMap(e => [
     ...e.resources.map(r => `${e.name}: ${r.uri} — ${r.title ?? r.name}${r.mimeType ? ` (${r.mimeType})` : ''}${r.description ? `: ${r.description}` : ''}`),
     ...e.templates.map(t => `${e.name}: ${t.uriTemplate} (template) — ${t.title ?? t.name}${t.description ? `: ${t.description}` : ''}`),
@@ -419,10 +522,13 @@ type McpRun = (args: Record<string, unknown>, signal: AbortSignal, timeoutSec: n
 
 /** ask: false → salt-okunur kaynak aracı, izin sorulmaz. */
 export function mcpTool(name: string): { server: string; tool: string; ask: boolean; destructive?: boolean; readOnly?: boolean; run: McpRun } | undefined {
-  if (name === 'list_mcp_resources') return { server: '', tool: name, ask: false, run: async args => ({ ...resourceList(args.server ? String(args.server) : undefined), images: [] }) };
+  if (name === 'list_mcp_resources')
+    return { server: '', tool: name, ask: false, run: async args => ({ ...resourceList(args.server ? String(args.server) : undefined), images: [] }) };
   if (name === 'read_mcp_resource') {
     return {
-      server: '', tool: name, ask: false,
+      server: '',
+      tool: name,
+      ask: false,
       async run(args, signal, timeoutSec) {
         const images: string[] = [];
         return { text: await readMcpResource(String(args.server), String(args.uri), signal, timeoutSec, images), isError: false, images };
@@ -443,23 +549,29 @@ export function mcpTool(name: string): { server: string; tool: string; ask: bool
         // Süre kendi sayacımızla: ilerleme bildirimi sıfırlar, kullanıcıya soru açıkken (elicitation) dolmaz.
         const ac = new AbortController();
         let timer: NodeJS.Timeout;
-        const arm = () => { clearTimeout(timer); timer = setTimeout(() => (e.elicits.size ? arm() : ac.abort(new Error(t('MCP aracı {0} sn içinde yanıt vermedi.', timeoutSec)))), timeoutSec * 1000); };
+        const arm = () => {
+          clearTimeout(timer);
+          timer = setTimeout(() => (e.elicits.size ? arm() : ac.abort(new Error(t('MCP aracı {0} sn içinde yanıt vermedi.', timeoutSec)))), timeoutSec * 1000);
+        };
         arm();
         e.calls++;
         let res: { content?: any[]; structuredContent?: unknown; isError?: boolean; toolResult?: unknown };
         try {
-          res = await client.callTool({ name: entry.tool, arguments: args }, undefined, {
-            signal: AbortSignal.any([signal, ac.signal]), timeout: 2 ** 31 - 1, onprogress: arm,
-          }) as typeof res;
+          res = (await client.callTool({ name: entry.tool, arguments: args }, undefined, {
+            signal: AbortSignal.any([signal, ac.signal]),
+            timeout: 2 ** 31 - 1,
+            onprogress: arm,
+          })) as typeof res;
         } finally {
           clearTimeout(timer!);
           // Çağrı bittiyse cevapsız kalan sorular kapanır (sunucu iptal etmese bile pencere asılı kalmasın).
           if (--e.calls === 0) for (const q of e.elicits) q.abort();
         }
         const images: string[] = [];
-        const text = contentText(res.content ?? [], images)
-          || (res.structuredContent !== undefined ? JSON.stringify(res.structuredContent, null, 2) : '')
-          || (res.toolResult !== undefined ? JSON.stringify(res.toolResult, null, 2) : '(no output)');
+        const text =
+          contentText(res.content ?? [], images) ||
+          (res.structuredContent !== undefined ? JSON.stringify(res.structuredContent, null, 2) : '') ||
+          (res.toolResult !== undefined ? JSON.stringify(res.toolResult, null, 2) : '(no output)');
         return { text, isError: !!res.isError, images };
       },
     };
@@ -495,11 +607,13 @@ export async function mcpMentions(text: string, signal?: AbortSignal): Promise<s
 
 /** Slash menüsü için MCP prompt'ları: /mcp__sunucu__prompt. */
 export function mcpPrompts() {
-  return live().flatMap(e => e.prompts.map(p => ({
-    name: mcpToolName(e.name, p.name),
-    description: p.description ?? p.title ?? p.name,
-    hint: p.arguments?.map(a => (a.required ? `<${a.name}>` : `[${a.name}]`)).join(' ') || undefined,
-  })));
+  return live().flatMap(e =>
+    e.prompts.map(p => ({
+      name: mcpToolName(e.name, p.name),
+      description: p.description ?? p.title ?? p.name,
+      hint: p.arguments?.map(a => (a.required ? `<${a.name}>` : `[${a.name}]`)).join(' ') || undefined,
+    })),
+  );
 }
 
 /** "/mcp__sunucu__prompt argümanlar": argümanlar boşlukla sırayla eşlenir (fazlası sonuncuya). Böyle prompt yoksa undefined. */
@@ -510,9 +624,13 @@ export async function mcpPrompt(name: string, args: string, signal?: AbortSignal
     const defs = p.arguments ?? [];
     const words = args.trim() ? args.trim().split(/\s+/) : [];
     const values: Record<string, string> = {};
-    defs.forEach((a, i) => { const v = i === defs.length - 1 ? words.slice(i).join(' ') : words[i]; if (v) values[a.name] = v; });
+    defs.forEach((a, i) => {
+      const v = i === defs.length - 1 ? words.slice(i).join(' ') : words[i];
+      if (v) values[a.name] = v;
+    });
     const missing = defs.filter(a => a.required && !values[a.name]).map(a => a.name);
-    if (missing.length) throw new Error(t('/{0}: eksik argüman: {1} (kullanım: /{2} {3})', name, missing.join(', '), name, defs.map(a => `<${a.name}>`).join(' ')));
+    if (missing.length)
+      throw new Error(t('/{0}: eksik argüman: {1} (kullanım: /{2} {3})', name, missing.join(', '), name, defs.map(a => `<${a.name}>`).join(' ')));
     const r = await e.client!.getPrompt({ name: p.name, arguments: values }, { signal, timeout: 60_000 });
     return r.messages.map(m => `${r.messages.length > 1 ? `[${m.role}]\n` : ''}${contentText([m.content])}`).join('\n\n');
   }
@@ -529,7 +647,10 @@ export async function mcpComplete(name: string, args: string[]): Promise<string[
     const i = Math.min(args.length, defs.length) - 1;
     if (i < 0 || !e.client!.getServerCapabilities()?.completions) return [];
     const context = { arguments: Object.fromEntries(defs.slice(0, i).map((a, j) => [a.name, args[j]])) };
-    const r = await e.client!.complete({ ref: { type: 'ref/prompt', name: p.name }, argument: { name: defs[i].name, value: args.slice(i).join(' ') }, context }, { timeout: 5_000 });
+    const r = await e.client!.complete(
+      { ref: { type: 'ref/prompt', name: p.name }, argument: { name: defs[i].name, value: args.slice(i).join(' ') }, context },
+      { timeout: 5_000 },
+    );
     return r.completion.values.slice(0, 20);
   }
   return [];
@@ -537,6 +658,10 @@ export async function mcpComplete(name: string, args: string[]): Promise<string[
 
 /** Sunucuların bildirdiği kullanım talimatları (sistem prompt'una, Claude Code gibi). */
 export function mcpInstructions(): string {
-  const parts = live().filter(e => e.instructions).map(e => `## ${e.name}\n${e.instructions!.slice(0, 4000)}`);
-  return parts.length ? `# MCP Server Instructions\nThe following MCP servers have provided instructions for how to use their tools and resources:\n\n${parts.join('\n\n')}` : '';
+  const parts = live()
+    .filter(e => e.instructions)
+    .map(e => `## ${e.name}\n${e.instructions!.slice(0, 4000)}`);
+  return parts.length
+    ? `# MCP Server Instructions\nThe following MCP servers have provided instructions for how to use their tools and resources:\n\n${parts.join('\n\n')}`
+    : '';
 }

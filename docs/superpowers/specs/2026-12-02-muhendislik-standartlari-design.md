@@ -49,11 +49,13 @@
 ## Yaklaşımlar ve seçimler
 
 **Biçimlendirici:**
+
 - **Seçilen: Prettier 3.** Endüstri varsayılanı, editör desteği yaygın, kuralları oturmuş.
 - **Elenen: oxfmt.** Hızlı ve oxlint ile aynı aileden, ama hâlâ 0.x sürümünde.
 - **Elenen: Biome.** Kendi linter'ı oxlint ile çakışıyor.
 
 **Uçtan uca test:**
+
 - **Seçilen: `playwright-core`'un `_electron` API'si.** Standart araç ve tarayıcı indirmiyor.
 - **Elenen: mevcut CDP betikleri + node:test.** Yeni bağımlılık gerektirmez, ama standart değil ve bakımı bize kalır.
 
@@ -76,11 +78,13 @@
 ### 42 — Biçimlendirme
 
 Şu dosyalar eklenir:
+
 - `.gitattributes` (`* text=auto eol=lf`; ikili dosyalar `binary` olarak işaretlenir).
 - `.prettierrc`: depodaki baskın stile en yakın ayarlarla. Mevcut kod tek tırnak kullanıyor. Noktalı virgül klasöre göre değil dosyaya göre değişiyor: ~119 dosyanın 103'ünde var, `main.ts`, `dap.ts`, `debug.ts`, `ide.ts`, `tests.ts`, bench/ ve bin/ betiklerinde yok. Klasör bazlı `overrides` bu yüzden işe yaramaz; tek stil seçilir: noktalı virgüllü (çoğunluk). Biçimlendirme commit'i blame'den hariç tutulduğu için tek seferlik diff büyüklüğü sorun değil (benim kararım).
 - `.prettierignore`: dist, dist-electron, release, node_modules, package-lock.json, test_proj, research_notes, reports, design/*.html.
 
 Şu script'ler eklenir:
+
 - `format` → `prettier --write .`
 - `format:check` → `prettier --check .`
 
@@ -95,6 +99,7 @@ Biçimlendirme tek commit'te yapılır, ardından `git add --renormalize .` çal
 **Kapsam.** `test:coverage` script'i `node --test --experimental-test-coverage` ile çalışır. CI testleri bu script ile çalıştırır, böylece kapsam tablosu logda görünür.
 
 **Uçtan uca test.** Dosya `e2e/smoke.e2e.mjs`, script'i `test:e2e`. Test şu adımları izler:
+
 1. `node:http` ile Ollama taklidi yapan bir sunucu açılır:
    - `/api/tags` sabit tek bir model döndürür.
    - `/api/chat` NDJSON akışıyla sabit bir yanıt döndürür, araç çağrısı yapmaz.
@@ -113,12 +118,14 @@ CI'da ayrı bir `e2e` işi açılır. Bu iş Electron ikili dosyasını indirir.
 **Ayar.** `crashReports: boolean` ayarı eklenir, varsayılanı `false`. Arayüzde Ayarlar → Ajan sekmesinde, kum havuzu seçeneğinin altında açıklamalı bir onay kutusu olur (Genel sekmesi yok; benim kararım). Açıklama şöyle: "Çökmeleri bu bilgisayarda bir klasöre kaydeder; hiçbir yere gönderilmez".
 
 **Açıkken ana süreç şunları yapar:**
+
 - `crashReporter.start({ uploadToServer: false })` çağrılır. Native dump'lar Electron'un `crashDumps` yoluna düşer, bu yol `userData/crashes/` olarak ayarlanır.
 - `process.on('uncaughtException' | 'unhandledRejection')` olayları `userData/crashes/<tarih>.log` dosyasına yazılır.
 - `app.on('render-process-gone' | 'child-process-gone')` olayları da aynı dosyaya yazılır.
 - Arayüzden gelen hatalar (ErrorBoundary `componentDidCatch`, `window.onerror`, `unhandledrejection`) yeni bir IPC kanalıyla ana sürece gönderilir ve aynı yere yazılır.
 
 **Bir kaydın içeriği:**
+
 - zaman
 - uygulama sürümü
 - Electron/Node sürümü

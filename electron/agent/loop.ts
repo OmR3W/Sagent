@@ -15,7 +15,26 @@ import { decide, toolDenied, type Check, type Rule } from './rules.ts';
 import { repoMap } from './repomap.ts';
 import { instructionDocs, loadRules, memorySection, scopedInstructions, type InstructionRule } from './memory.ts';
 import { autoRisk } from './auto.ts';
-import { callProblem, clipMiddle, finishedNotes, inWorkspace, isInside, resolvePath, runCommand, runTool, shellLabel, skillText, startAgentTask, toolDefs, toolSearchDef, type ChatState, type PermAsk, type Shell, type ToolContext, type ToolResult } from './tools.ts';
+import {
+  callProblem,
+  clipMiddle,
+  finishedNotes,
+  inWorkspace,
+  isInside,
+  resolvePath,
+  runCommand,
+  runTool,
+  shellLabel,
+  skillText,
+  startAgentTask,
+  toolDefs,
+  toolSearchDef,
+  type ChatState,
+  type PermAsk,
+  type Shell,
+  type ToolContext,
+  type ToolResult,
+} from './tools.ts';
 import { t } from '../i18n.ts';
 
 const execFileAsync = promisify(execFile);
@@ -49,13 +68,31 @@ Always respond in the language the user writes in.
 
 /** Hangi işe hangi araç: yalnız bu turda sunulan araçlar için satır (olmayan aracı anıp modeli şaşırtmaz). */
 const TOOL_GUIDE: [string, string][] = [
-  ['lsp', 'To find where a symbol is defined or used, prefer lsp (definition, references) over grep: it follows imports and scopes. Results of edit_file/write_file include language-server errors for that file when a server is available; fix them before moving on.'],
+  [
+    'lsp',
+    'To find where a symbol is defined or used, prefer lsp (definition, references) over grep: it follows imports and scopes. Results of edit_file/write_file include language-server errors for that file when a server is available; fix them before moving on.',
+  ],
   ['codebase_search', 'When you do not know the names involved, start with codebase_search (search by meaning); use grep for exact text and known names.'],
-  ['browser', 'For web UI work, start the dev server with run_in_background, then open the page with the browser tool and check it (snapshot, console errors) before saying it works.'],
-  ['browser', 'When the user asks for a simulation, animation, game, chart or any visual demo, write it as an HTML file in the project and show it with browser open path=<file>. It reloads by itself after every edit, so keep improving the same file and check console for errors after each change. The user controls it in the panel, so controls are part of the request, not extra features: give every parameter that matters a control that applies live, and show live readouts of the results. Keep the core logic (math, rules, state) apart from the drawing so you can check it on its own. Test a control the way the user uses it: set it, fire its event, then read back what it changed. If you cannot see the page, measure what the user would see: where each element ends up on screen, its size and its color, and compare that with what you meant.'],
-  ['agent', 'Hand broad searches across many files and independent subtasks to the agent tool; launch independent ones in the same response so they run in parallel. Do a simple lookup yourself.'],
-  ['web_search', 'When the answer depends on the exact API or version of a library or tool, check the installed version (manifest, lockfile, --version) and read its docs with web_search/web_fetch instead of answering from memory.'],
-  ['skill', 'When the user asks how to do something in Sagent itself (its settings, panels, shortcuts, slash commands), load the sagent-guide skill instead of guessing. It is not needed for coding tasks.'],
+  [
+    'browser',
+    'For web UI work, start the dev server with run_in_background, then open the page with the browser tool and check it (snapshot, console errors) before saying it works.',
+  ],
+  [
+    'browser',
+    'When the user asks for a simulation, animation, game, chart or any visual demo, write it as an HTML file in the project and show it with browser open path=<file>. It reloads by itself after every edit, so keep improving the same file and check console for errors after each change. The user controls it in the panel, so controls are part of the request, not extra features: give every parameter that matters a control that applies live, and show live readouts of the results. Keep the core logic (math, rules, state) apart from the drawing so you can check it on its own. Test a control the way the user uses it: set it, fire its event, then read back what it changed. If you cannot see the page, measure what the user would see: where each element ends up on screen, its size and its color, and compare that with what you meant.',
+  ],
+  [
+    'agent',
+    'Hand broad searches across many files and independent subtasks to the agent tool; launch independent ones in the same response so they run in parallel. Do a simple lookup yourself.',
+  ],
+  [
+    'web_search',
+    'When the answer depends on the exact API or version of a library or tool, check the installed version (manifest, lockfile, --version) and read its docs with web_search/web_fetch instead of answering from memory.',
+  ],
+  [
+    'skill',
+    'When the user asks how to do something in Sagent itself (its settings, panels, shortcuts, slash commands), load the sagent-guide skill instead of guessing. It is not needed for coding tasks.',
+  ],
 ];
 export const toolGuide = (names: Set<string>) => {
   const lines = TOOL_GUIDE.filter(([n]) => names.has(n)).map(([, l]) => `- ${l}`);
@@ -70,10 +107,24 @@ const COMPACT_PROMPT = `You are Sagent, a coding agent working in the user's pro
 - Make the smallest change that solves the task, then verify it with a build or test when you can. A check that passed is done; do not repeat it.
 - If a tool fails, read the error and try something different.
 - Be brief. When done, say what you changed, and link anything viewable in a browser (file:/// path or local URL).`;
-const COMPACT_TOOLS = new Set(['read_file', 'edit_file', 'write_file', 'glob', 'grep', 'codebase_search', 'bash', 'bash_output', 'todo_write', 'exit_plan_mode', 'list_mcp_resources', 'read_mcp_resource']);
+const COMPACT_TOOLS = new Set([
+  'read_file',
+  'edit_file',
+  'write_file',
+  'glob',
+  'grep',
+  'codebase_search',
+  'bash',
+  'bash_output',
+  'todo_write',
+  'exit_plan_mode',
+  'list_mcp_resources',
+  'read_mcp_resource',
+]);
 
 /** Sonraki isteğe eklenir, konuşmaya yazılmaz. */
-const CONTINUE_NUDGE = '[Your previous reply was cut off by the output token limit. Continue exactly where it stopped, without repeating anything or adding an introduction.]';
+const CONTINUE_NUDGE =
+  '[Your previous reply was cut off by the output token limit. Continue exactly where it stopped, without repeating anything or adding an introduction.]';
 const THINK_NUDGE = '[Your reasoning used up the whole output budget before you answered. Think briefly this time and give your answer.]';
 
 /** Kodlama talimatları istenmeyen çıktı stilinin altındaki temel (Claude Code'da keep-coding-instructions: false). */
@@ -85,11 +136,52 @@ The user wants to review a plan before anything changes. Do not modify files or 
 const SUBAGENT_PROMPT = `# You are a subagent
 The main agent gave you the task in the user message. Work on it autonomously with your tools; you cannot ask the user anything, so if something blocks you, say so in your report. When you are done, reply with a concise final report: what you found or changed, with file paths (path:line) and the key facts. The report is the only thing the main agent sees.`;
 
-const MANIFESTS = ['pyproject.toml', 'requirements.txt', 'setup.py', 'Cargo.toml', 'go.mod', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'CMakeLists.txt', 'composer.json', 'Gemfile', 'deno.json', 'pubspec.yaml', 'Package.swift'];
-const CLI_TOOLS = ['git', 'gh', 'node', 'npm', 'pnpm', 'yarn', 'bun', 'deno', 'python', 'py', 'uv', 'pip', 'cargo', 'go', 'dotnet', 'java', 'mvn', 'gradle', 'cmake', 'make', 'docker', 'rg'];
+const MANIFESTS = [
+  'pyproject.toml',
+  'requirements.txt',
+  'setup.py',
+  'Cargo.toml',
+  'go.mod',
+  'pom.xml',
+  'build.gradle',
+  'build.gradle.kts',
+  'CMakeLists.txt',
+  'composer.json',
+  'Gemfile',
+  'deno.json',
+  'pubspec.yaml',
+  'Package.swift',
+];
+const CLI_TOOLS = [
+  'git',
+  'gh',
+  'node',
+  'npm',
+  'pnpm',
+  'yarn',
+  'bun',
+  'deno',
+  'python',
+  'py',
+  'uv',
+  'pip',
+  'cargo',
+  'go',
+  'dotnet',
+  'java',
+  'mvn',
+  'gradle',
+  'cmake',
+  'make',
+  'docker',
+  'rg',
+];
 
 /** Windows'un Microsoft Store'a yönlendiren python.exe kısayolu kurulu sayılmaz. */
-const onPath = (c: string) => { const p = which(c); return !!p && !/[\\/]WindowsApps[\\/]python3?\.exe$/i.test(p); };
+const onPath = (c: string) => {
+  const p = which(c);
+  return !!p && !/[\\/]WindowsApps[\\/]python3?\.exe$/i.test(p);
+};
 
 /** Kökteki manifestlerden çıkan, modelin tahmin etmemesi gereken bilgiler: paket yöneticisi, betikler, make hedefleri, PATH'teki araçlar. */
 // ponytail: yalnız kök klasör; monorepo alt paketleri ve README'deki komutlar okunmaz.
@@ -99,10 +191,22 @@ export async function projectFacts(root: string, has = onPath): Promise<string> 
   const out: string[] = [];
   const pkg = await read('package.json');
   if (pkg) {
-    const pm = (await exists('pnpm-lock.yaml')) ? 'pnpm' : (await exists('yarn.lock')) ? 'yarn' : (await exists('bun.lock')) || (await exists('bun.lockb')) ? 'bun' : 'npm';
+    const pm = (await exists('pnpm-lock.yaml'))
+      ? 'pnpm'
+      : (await exists('yarn.lock'))
+        ? 'yarn'
+        : (await exists('bun.lock')) || (await exists('bun.lockb'))
+          ? 'bun'
+          : 'npm';
     let scripts: Record<string, string> = {};
-    try { scripts = JSON.parse(pkg).scripts ?? {}; } catch { /* bozuk package.json: yalnız yönetici */ }
-    const list = Object.entries(scripts).slice(0, 20).map(([k, v]) => `  ${pm} run ${k}: ${String(v).length > 100 ? String(v).slice(0, 99) + '…' : v}`);
+    try {
+      scripts = JSON.parse(pkg).scripts ?? {};
+    } catch {
+      /* bozuk package.json: yalnız yönetici */
+    }
+    const list = Object.entries(scripts)
+      .slice(0, 20)
+      .map(([k, v]) => `  ${pm} run ${k}: ${String(v).length > 100 ? String(v).slice(0, 99) + '…' : v}`);
     out.push(`Node package manager: ${pm}${list.length ? `\npackage.json scripts:\n${list.join('\n')}` : ''}`);
   }
   const make = await read('Makefile');
@@ -117,10 +221,19 @@ export async function projectFacts(root: string, has = onPath): Promise<string> 
 }
 
 /** Ortam + proje talimatları. Sohbet başına bir kez hesaplanır ki prompt öneki sabit kalsın. */
-export async function environment(chat: Pick<ChatState, 'root' | 'dirs' | 'sandbox' | 'project' | 'headless'>, shell: Shell, memoryDir?: string, rules?: InstructionRule[]): Promise<string> {
+export async function environment(
+  chat: Pick<ChatState, 'root' | 'dirs' | 'sandbox' | 'project' | 'headless'>,
+  shell: Shell,
+  memoryDir?: string,
+  rules?: InstructionRule[],
+): Promise<string> {
   const { root, dirs, sandbox } = chat;
   const git = async (...args: string[]) => {
-    try { return (await execFileAsync('git', args, { cwd: root, timeout: 5000, windowsHide: true })).stdout.trim(); } catch { return ''; }
+    try {
+      return (await execFileAsync('git', args, { cwd: root, timeout: 5000, windowsHide: true })).stdout.trim();
+    } catch {
+      return '';
+    }
   };
   const status = await git('status', '--short', '--branch');
   const lines = status.split('\n');
@@ -130,14 +243,17 @@ Project root: ${root}${dirs?.length ? `\nAdditional working directories (part of
 Platform: ${process.platform}
 Shell for the bash tool: ${shellLabel(shell)}${sandbox ? '\nSandbox: commands can write only inside the workspace folders and %TEMP%; writing elsewhere fails with "Access denied". The network is not blocked, but HTTPS via curl.exe/Invoke-WebRequest fails; use web_fetch.' : ''}
 Date: ${new Date().toLocaleDateString('sv')}`;
-  if (chat.project) env += `\nThis folder is a separate git worktree of the project at ${chat.project}, so parallel work does not collide. Your changes stay here until the user merges them; do not edit the original folder and do not commit. Ignored files (node_modules, build output, .env) are not copied here: install dependencies in this folder if a command needs them.`;
-  if (chat.headless) env += '\nHeadless run (sagent -p): nobody is watching. You cannot ask the user anything and every action that needs approval is denied, so do what the permission mode allows and end with a final answer that says what you did and what you could not do. In plan mode, give the plan as your final answer.';
+  if (chat.project)
+    env += `\nThis folder is a separate git worktree of the project at ${chat.project}, so parallel work does not collide. Your changes stay here until the user merges them; do not edit the original folder and do not commit. Ignored files (node_modules, build output, .env) are not copied here: install dependencies in this folder if a command needs them.`;
+  if (chat.headless)
+    env +=
+      '\nHeadless run (sagent -p): nobody is watching. You cannot ask the user anything and every action that needs approval is denied, so do what the permission mode allows and end with a final answer that says what you did and what you could not do. In plan mode, give the plan as your final answer.';
   if (status) env += `\nGit status:\n${lines.slice(0, 20).join('\n')}${lines.length > 20 ? `\n… (${lines.length - 20} more)` : ''}`;
   if (log) env += `\nRecent commits:\n${log}`;
   env += `\n\n${await projectFacts(root)}`;
 
   const docs = await instructionDocs(root);
-  for (const r of rules ?? await loadRules(root)) if (!r.paths) docs.push(`## ${r.label}\n${r.text}`);
+  for (const r of rules ?? (await loadRules(root))) if (!r.paths) docs.push(`## ${r.label}\n${r.text}`);
   if (docs.length) env += `\n\n# Project instructions\nThe user wrote these instructions for this project. Follow them.\n\n${docs.join('\n\n')}`;
   if (memoryDir) env += `\n\n${await memorySection(memoryDir)}`;
   return env;
@@ -154,7 +270,7 @@ export function autoAllowed(mode: PermissionMode, ask: PermAsk, chat: ChatState)
   if (ask.kind === 'read' && ask.path && inWorkspace(chat, ask.path)) return true;
   if ((ask.kind === 'read' || ask.kind === 'edit') && ask.path && chat.memoryDir && isInside(chat.memoryDir, ask.path)) return true;
   if (mode === 'bypass') return true;
-  if (mode === 'auto' && !autoRisk(ask, [chat.root, ...chat.dirs ?? []])) return true;
+  if (mode === 'auto' && !autoRisk(ask, [chat.root, ...(chat.dirs ?? [])])) return true;
   if (ask.kind === 'edit' && mode === 'acceptEdits' && ask.path && inWorkspace(chat, ask.path)) return true;
   if (ask.kind === 'bash' && ask.key && SAFE_COMMAND.test(ask.key) && !/--output/.test(ask.request.command ?? '')) return true;
   return !!ask.key && chat.allow.has(ask.key);
@@ -164,12 +280,18 @@ export function autoAllowed(mode: PermissionMode, ask: PermAsk, chat: ChatState)
 function ruleCheck(ask: PermAsk): Check | null {
   const t = ask.request.tool;
   switch (ask.kind) {
-    case 'bash': return { tools: ['Bash', t], command: ask.request.command ?? '' };
-    case 'edit': return { tools: ['Edit', hookToolName(t), t], path: ask.path };
-    case 'read': return { tools: ['Read', t], path: ask.path };
-    case 'fetch': return { tools: ['WebFetch', t], domain: ask.key?.slice(6) };
-    case 'mcp': return { tools: [t] };
-    default: return null;
+    case 'bash':
+      return { tools: ['Bash', t], command: ask.request.command ?? '' };
+    case 'edit':
+      return { tools: ['Edit', hookToolName(t), t], path: ask.path };
+    case 'read':
+      return { tools: ['Read', t], path: ask.path };
+    case 'fetch':
+      return { tools: ['WebFetch', t], domain: ask.key?.slice(6) };
+    case 'mcp':
+      return { tools: [t] };
+    default:
+      return null;
   }
 }
 
@@ -196,7 +318,8 @@ export function alwaysRule(ask: PermAsk): string | undefined {
 
 const MUTATING = new Set(['edit_file', 'write_file', 'notebook_edit']);
 /** Ardışık boş tekrar LOOP_NOTE'a varınca model uyarılır; LOOP_ASK'inci tekrardan önce kullanıcıya sorulur. */
-export const LOOP_NOTE = 3, LOOP_ASK = 5;
+export const LOOP_NOTE = 3,
+  LOOP_ASK = 5;
 /** stallSec: akış başladıktan sonra bu kadar sn parça gelmezse istek takılmış sayılır (Ollama'da 5 katı). Ampirik; denetim kısaltır. */
 export const timing = { stallSec: 120 };
 /** Çalışan araç çağrıları (kimlik → iptal): kullanıcı tek bir komutu durdurabilir, ajan sonucu görüp devam eder. */
@@ -215,11 +338,17 @@ export function repeatGuard() {
     count: (c: ToolCall) => streak.get(keyOf(c))?.n ?? 0,
     /** Çalıştırdıktan sonra: güncel seri uzunluğu. */
     record(c: ToolCall, out: string, ok: boolean): number {
-      if (ok && MUTATING.has(c.name)) { streak.clear(); reads.clear(); return 0; }
-      const k = keyOf(c), prev = streak.get(k);
+      if (ok && MUTATING.has(c.name)) {
+        streak.clear();
+        reads.clear();
+        return 0;
+      }
+      const k = keyOf(c),
+        prev = streak.get(k);
       let same = prev?.out === out;
       if (k.startsWith('read_file\0')) {
-        const from = Number(c.args.offset) || 1, to = from + (Number(c.args.limit) || 2000) - 1;
+        const from = Number(c.args.offset) || 1,
+          to = from + (Number(c.args.limit) || 2000) - 1;
         const seen = reads.get(k) ?? [];
         same = seen.some(([a, b]) => from <= b && a <= to);
         reads.set(k, [...seen, [from, to]]);
@@ -235,18 +364,27 @@ export function repeatGuard() {
 
 // ---------- Bağlam yönetimi ----------
 
-const TRIGGER = 0.8, TRIM_TARGET = 0.6, TAIL = 0.3;
+const TRIGGER = 0.8,
+  TRIM_TARGET = 0.6,
+  TAIL = 0.3;
 const TRIMMED_STUB = '[Old tool output removed to save context. Run the tool again if you need it.]';
 const FILE_TOOLS = new Set(['read_file', 'edit_file', 'write_file']);
 
 const charsOf = (m: Message) =>
-  (m.content?.length ?? 0) + (m.attached?.length ?? 0) + (m.toolCalls ? JSON.stringify(m.toolCalls).length : 0)
-  + ((m.images?.length ?? 0) + (m.image ? 1 : 0)) * 3000 + 20;
+  (m.content?.length ?? 0) +
+  (m.attached?.length ?? 0) +
+  (m.toolCalls ? JSON.stringify(m.toolCalls).length : 0) +
+  ((m.images?.length ?? 0) + (m.image ? 1 : 0)) * 3000 +
+  20;
 
 /** Modelin gördüğü kısım: son özetten itibaren; düşürülmüş araç çıktıları kısa bir notla. */
 export function modelView(transcript: Message[]): Message[] {
   let start = 0;
-  for (let i = transcript.length - 1; i >= 0; i--) if (transcript[i].summary) { start = i; break; }
+  for (let i = transcript.length - 1; i >= 0; i--)
+    if (transcript[i].summary) {
+      start = i;
+      break;
+    }
   const view = transcript.slice(start);
   const lastShot = view.findLastIndex(m => m.role === 'tool' && m.images?.length);
   return view.map((m, i) => {
@@ -255,7 +393,8 @@ export function modelView(transcript: Message[]): Message[] {
     const rules = m.rules ? `\n\n${m.rules.text}` : '';
     if (m.trimmed) return { ...m, content: TRIMMED_STUB + rules };
     // ponytail: yalnız son ekran görüntüsü modele gider (her biri binlerce token); yenisi gelince önek değişir, önbellek bir kez bozulur.
-    if (m.role === 'tool' && m.images?.length && i !== lastShot) return { ...m, images: undefined, content: `${m.content}\n[older screenshot omitted]${rules}` };
+    if (m.role === 'tool' && m.images?.length && i !== lastShot)
+      return { ...m, images: undefined, content: `${m.content}\n[older screenshot omitted]${rules}` };
     return rules ? { ...m, content: m.content + rules } : m;
   });
 }
@@ -277,19 +416,22 @@ const viewStart = (t: Message[]) => {
 
 /** Özetlenecek kısmın sonu: kuyruk bütçenin ~%30'u kadar kalır, araç sonucu ortadan bölünmez. */
 export function cutIndex(transcript: Message[], from: number, tailChars: number): number {
-  let k = transcript.length, acc = 0;
+  let k = transcript.length,
+    acc = 0;
   while (k > from + 1 && acc + charsOf(transcript[k - 1]) <= tailChars) acc += charsOf(transcript[--k]);
   while (k < transcript.length && transcript[k].role === 'tool') k++;
   return k;
 }
 
 function flatten(messages: Message[]): string {
-  return messages.map(m => {
-    const body = m.trimmed ? TRIMMED_STUB : (m.content ?? '');
-    if (m.role === 'tool') return `[tool result: ${m.name}]\n${body.length > 2000 ? body.slice(0, 2000) + '…' : body}`;
-    const calls = m.toolCalls?.map(c => `→ ${c.name}(${JSON.stringify(c.args).slice(0, 500)})`).join('\n') ?? '';
-    return `[${m.summary ? 'earlier summary' : m.role}]\n${body}${m.attached ? `\n(attached files omitted)` : ''}${calls ? '\n' + calls : ''}`;
-  }).join('\n\n');
+  return messages
+    .map(m => {
+      const body = m.trimmed ? TRIMMED_STUB : (m.content ?? '');
+      if (m.role === 'tool') return `[tool result: ${m.name}]\n${body.length > 2000 ? body.slice(0, 2000) + '…' : body}`;
+      const calls = m.toolCalls?.map(c => `→ ${c.name}(${JSON.stringify(c.args).slice(0, 500)})`).join('\n') ?? '';
+      return `[${m.summary ? 'earlier summary' : m.role}]\n${body}${m.attached ? `\n(attached files omitted)` : ''}${calls ? '\n' + calls : ''}`;
+    })
+    .join('\n\n');
 }
 
 const SUMMARY_PROMPT = `You are summarizing a coding session so the work can continue with a fresh context. Write compact notes covering:
@@ -310,9 +452,13 @@ export const pastChatText = (transcript: Message[], maxChars: number) => clip(fl
 /** /review: değişiklik mesaja gömülür (yerel model bir araç turu kazanır); bütçe dosya sınırında kesilir, kalanı model okur. */
 export function reviewText(r: { target: string; focus: string; stat: string; files: { path: string; patch: string }[] }, maxChars: number): string {
   let used = 0;
-  const kept: string[] = [], omitted: string[] = [];
+  const kept: string[] = [],
+    omitted: string[] = [];
   for (const f of r.files) {
-    if (used + f.patch.length <= maxChars) { kept.push(f.patch); used += f.patch.length; } else omitted.push(f.path);
+    if (used + f.patch.length <= maxChars) {
+      kept.push(f.patch);
+      used += f.patch.length;
+    } else omitted.push(f.path);
   }
   return [
     `The user ran /review. Review these changes like a senior engineer.\n\n<review_target>${r.target}</review_target>\n<diffstat>\n${r.stat.trim()}\n</diffstat>`,
@@ -326,19 +472,24 @@ export function reviewText(r: { target: string; focus: string; stat: string; fil
 - Report findings most severe first. For each: \`path:line\` — what is wrong, a concrete input or scenario that breaks it, and a short fix.
 - If nothing is worth fixing, say so in one line. End with a one-line verdict.
 - Write the review in Turkish unless the user writes in another language.`,
-  ].filter(Boolean).join('\n\n');
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 }
 
 async function summarize(llm: LlmConfig, messages: Message[], budgetChars: number, signal: AbortSignal, focus?: string): Promise<string> {
   const clipped = clip(flatten(messages), budgetChars);
-  const res = await llmChat({ ...llm, temperature: 0.2 }, {
-    system: SUMMARY_PROMPT,
-    messages: [{ role: 'user', content: `${clipped}\n\n---\nSummarize the session above.${focus ? ` Focus on: ${focus}` : ''}` }],
-    tools: [],
-    signal,
-    onDelta: () => {},
-    maxTokens: Math.min(2048, llm.maxTokens),
-  });
+  const res = await llmChat(
+    { ...llm, temperature: 0.2 },
+    {
+      system: SUMMARY_PROMPT,
+      messages: [{ role: 'user', content: `${clipped}\n\n---\nSummarize the session above.${focus ? ` Focus on: ${focus}` : ''}` }],
+      tools: [],
+      signal,
+      onDelta: () => {},
+      maxTokens: Math.min(2048, llm.maxTokens),
+    },
+  );
   if (!res.text.trim()) throw new Error(t('Özet boş döndü.'));
   return res.text.trim();
 }
@@ -354,10 +505,19 @@ const summaryMessage = (text: string, note?: string): Message => ({
 const kTokens = (chars: number, cpt: number) => `~${Math.max(1, Math.round(chars / cpt / 1000))}k`;
 /** Özet ayracı notu: "otomatik · ~48k → ~2k token · 14 sn". */
 const shrinkNote = (kind: string, before: Message[], text: string, cpt: number, t0: number) =>
-  `${kind} · ${kTokens(before.reduce((n, m) => n + charsOf(m), 0), cpt)} → ${kTokens(text.length, cpt)} token · ${t('{0} sn', Math.round((Date.now() - t0) / 1000))}`;
+  `${kind} · ${kTokens(
+    before.reduce((n, m) => n + charsOf(m), 0),
+    cpt,
+  )} → ${kTokens(text.length, cpt)} token · ${t('{0} sn', Math.round((Date.now() - t0) / 1000))}`;
 
 type Model = { llm: LlmConfig; ctx: number };
-interface Budget extends Model { fixedChars: number; signal: AbortSignal; status: (t: string) => void; summary?: () => Promise<Model | undefined>; /** Özetten hemen önce (PreCompact hook'u). */ preCompact?: () => Promise<unknown> }
+interface Budget extends Model {
+  fixedChars: number;
+  signal: AbortSignal;
+  status: (t: string) => void;
+  summary?: () => Promise<Model | undefined>;
+  /** Özetten hemen önce (PreCompact hook'u). */ preCompact?: () => Promise<unknown>;
+}
 
 /** Gerekirse eski araç çıktılarını düşürür, yetmezse eski kısmı özetler. transcript yerinde değişir. */
 async function fitContext(transcript: Message[], chat: ChatState, b: Budget): Promise<void> {
@@ -382,7 +542,8 @@ async function fitContext(transcript: Message[], chat: ChatState, b: Budget): Pr
     try {
       await b.preCompact?.();
       const s = (await b.summary?.()) ?? b;
-      const t0 = Date.now(), old = modelView(transcript.slice(0, k));
+      const t0 = Date.now(),
+        old = modelView(transcript.slice(0, k));
       const text = await summarize(s.llm, old, Math.min(budget, (s.ctx - s.llm.maxTokens) * chat.cpt) * 0.8, b.signal);
       transcript.splice(k, 0, summaryMessage(text, shrinkNote(t('bağlam doldu, otomatik'), old, text, chat.cpt, t0)));
       if (size() <= budget) return;
@@ -456,17 +617,39 @@ export interface RunOptions {
   style?: OutputStyle;
 }
 
-type Setup = Pick<RunOptions, 'chat' | 'shell' | 'timeoutSec' | 'compact' | 'rules' | 'agent' | 'style' | 'semantic'> & { /** Bağlam boyu: MCP araçları ertelenir mi. */ ctx?: number; lsp: boolean; browser?: false | 'text' | 'vision'; mode: PermissionMode; env: string };
+type Setup = Pick<RunOptions, 'chat' | 'shell' | 'timeoutSec' | 'compact' | 'rules' | 'agent' | 'style' | 'semantic'> & {
+  /** Bağlam boyu: MCP araçları ertelenir mi. */ ctx?: number;
+  lsp: boolean;
+  browser?: false | 'text' | 'vision';
+  mode: PermissionMode;
+  env: string;
+};
 const browserFlag = (b?: BrowserAccess) => (b ? (b.vision ? 'vision' : 'text') : false) as Setup['browser'];
 
 /** Turun sistem talimatı ve araçları. /btw de bunu kullanır: önek ana ajanınkiyle aynı kalır, sunucu önbelleği paylaşılır. */
 function turnSetup(o: Setup): { system: string; tools: ToolDef[] } {
-  const a = o.agent, chat = o.chat;
-  let tools: ToolDef[] = toolDefs(o.shell, a?.readOnly ? 'plan' : o.mode, o.timeoutSec, !!chat.skills?.some(s => s.model), o.lsp, a ? undefined : chat.agents, o.browser);
+  const a = o.agent,
+    chat = o.chat;
+  let tools: ToolDef[] = toolDefs(
+    o.shell,
+    a?.readOnly ? 'plan' : o.mode,
+    o.timeoutSec,
+    !!chat.skills?.some(s => s.model),
+    o.lsp,
+    a ? undefined : chat.agents,
+    o.browser,
+  );
   if (!o.semantic) tools = tools.filter(t => t.name !== 'codebase_search');
   if (o.compact) tools = tools.filter(t => COMPACT_TOOLS.has(t.name) || t.name.startsWith('mcp__'));
   if (chat.headless) tools = tools.filter(t => t.name !== 'ask_user' && t.name !== 'exit_plan_mode');
-  if (a) tools = tools.filter(t => t.name !== 'exit_plan_mode' && t.name !== 'ask_user' && !t.name.startsWith('cron_') && (!a.tools || a.tools.some(n => n === t.name || n === hookToolName(t.name))));
+  if (a)
+    tools = tools.filter(
+      t =>
+        t.name !== 'exit_plan_mode' &&
+        t.name !== 'ask_user' &&
+        !t.name.startsWith('cron_') &&
+        (!a.tools || a.tools.some(n => n === t.name || n === hookToolName(t.name))),
+    );
   if (o.rules?.length) tools = tools.filter(t => !toolDenied(o.rules!, [t.name, hookToolName(t.name), ...(t.name === 'write_file' ? ['Edit'] : [])]));
   // MCP tanımları bağlamın %10'unu aşarsa yalnız adları gider; model tool_search ile yükler (Claude Code: tool search).
   // Yüklenenler sona eklenir: öneki (sunucu önbelleği) bozmaz.
@@ -488,10 +671,16 @@ Whenever you stop, ${g.check ? `\`${g.check}\` is run, and the goal counts as ac
 const goalJudge = (g: Goal) => `[Goal check] Goal: ${g.text}
 Judge strictly from this conversation (tool results, command output, file contents) whether the goal is fully achieved now. Do not call tools. Reply with exactly one line: DONE, or CONTINUE: <what is still missing>.`;
 
-const BTW_NOTE = '[Side question (/btw) from the user. Answer briefly in plain text from what this conversation already shows. Do not call tools. Your answer is not added to the conversation.]';
+const BTW_NOTE =
+  '[Side question (/btw) from the user. Answer briefly in plain text from what this conversation already shows. Do not call tools. Your answer is not added to the conversation.]';
 
-export type SideOptions = Omit<Setup, 'env' | 'agent'> & { llm: LlmConfig; transcript: Message[]; question: string; signal: AbortSignal; /** Şu ana kadarki yanıt metni (yeniden denemede baştan). */
-  onText: (text: string) => void };
+export type SideOptions = Omit<Setup, 'env' | 'agent'> & {
+  llm: LlmConfig;
+  transcript: Message[];
+  question: string;
+  signal: AbortSignal; /** Şu ana kadarki yanıt metni (yeniden denemede baştan). */
+  onText: (text: string) => void;
+};
 
 /**
  * /btw: konuşmayı görür ama araç çalıştırmaz ve konuşmaya eklenmez. Ana ajanın önekiyle (sistem + araçlar + mesajlar)
@@ -500,7 +689,7 @@ export type SideOptions = Omit<Setup, 'env' | 'agent'> & { llm: LlmConfig; trans
 // ponytail: bağlam sığdırma yok; konuşma sınırdaysa sunucu reddedebilir (önce /compact).
 export async function sideQuestion(o: SideOptions): Promise<string> {
   // Bu oturumda henüz çalışmamış sohbet: SessionStart hook'u ajanın ilk turuna kalır, burada yalnız ortam bilgisi.
-  const env = o.chat.env ?? await environment(o.chat, o.shell);
+  const env = o.chat.env ?? (await environment(o.chat, o.shell));
   const { system, tools } = turnSetup({ ...o, env });
   const view = modelView(o.transcript);
   // Ajan araç çalıştırırken sorulduysa son çağrıların sonucu henüz yok; sağlayıcılar sonuçsuz çağrıyı reddeder.
@@ -511,7 +700,15 @@ export async function sideQuestion(o: SideOptions): Promise<string> {
   const messages: Message[] = [...view, { role: 'user', content: `${o.question}\n\n${BTW_NOTE}` }];
   const ask = (t: ToolDef[]) => {
     let text = '';
-    return llmChat(o.llm, { system, messages, tools: t, signal: o.signal, onDelta: d => { if (d.text) o.onText(text += d.text); } });
+    return llmChat(o.llm, {
+      system,
+      messages,
+      tools: t,
+      signal: o.signal,
+      onDelta: d => {
+        if (d.text) o.onText((text += d.text));
+      },
+    });
   };
   let res = await ask(tools);
   if (!res.text.trim() && res.toolCalls.length) res = await ask([]); // talimata rağmen araç istedi: araçsız bir kez daha
@@ -522,17 +719,19 @@ export async function sideQuestion(o: SideOptions): Promise<string> {
 const kTok = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 
 /** /context: bağlamın neyle dolduğu. Token ≈ karakter / sohbette ölçülen oran (henüz ölçülmediyse 3.5). */
-export async function contextReport(o: Omit<SideOptions, 'llm' | 'question' | 'signal' | 'onText'> & { ctx: number; reserved: number; memoryDir?: string; measured?: number }): Promise<string> {
+export async function contextReport(
+  o: Omit<SideOptions, 'llm' | 'question' | 'signal' | 'onText'> & { ctx: number; reserved: number; memoryDir?: string; measured?: number },
+): Promise<string> {
   const chat = o.chat;
   // Henüz çalışmamış sohbet: SessionStart hook'u ve repo haritası ilk turda eklenir, burada yok.
-  const skills = chat.skills ?? await loadSkills(chat.root);
+  const skills = chat.skills ?? (await loadSkills(chat.root));
   const env = chat.env ?? [await environment(chat, o.shell, o.memoryDir), skillList(skills), mcpInstructions()].filter(Boolean).join('\n\n');
-  const view = { ...chat, skills, agents: chat.agents ?? await loadAgents(chat.root) };
+  const view = { ...chat, skills, agents: chat.agents ?? (await loadAgents(chat.root)) };
   const { system, tools } = turnSetup({ ...o, chat: view, env });
   const deferred = view.mcpDeferred ? view.mcpDeferred.length - tools.filter(t => t.name.startsWith('mcp__')).length : 0;
   const tok = (chars: number) => Math.round(chars / chat.cpt);
   const files = (await instructionDocs(chat.root)).map(d => ({ label: d.slice(3, d.indexOf('\n')).replace(/ \(the user's .*\)$/, ''), chars: d.length }));
-  for (const r of chat.rules ?? await loadRules(chat.root)) if (!r.paths) files.push({ label: r.label, chars: r.label.length + r.text.length + 4 });
+  for (const r of chat.rules ?? (await loadRules(chat.root))) if (!r.paths) files.push({ label: r.label, chars: r.label.length + r.text.length + 4 });
   if (o.memoryDir) files.push({ label: t('MEMORY.md (otomatik hafıza ve talimatı)'), chars: (await memorySection(o.memoryDir)).length });
   const fileChars = files.reduce((n, f) => n + f.chars, 0);
   const mcp = tools.filter(t => t.name.startsWith('mcp__'));
@@ -546,11 +745,21 @@ export async function contextReport(o: Omit<SideOptions, 'llm' | 'question' | 's
   ];
   const used = parts.reduce((n, [, t]) => n + t, 0);
   const free = Math.max(0, o.ctx - o.reserved - used);
-  const width = 40, cells = (t: number) => Math.round((t / o.ctx) * width);
-  const bar = '█'.repeat(Math.min(width, cells(used))) + '▒'.repeat(Math.min(width - Math.min(width, cells(used)), cells(o.reserved))) + '░'.repeat(Math.max(0, width - cells(used) - cells(o.reserved)));
+  const width = 40,
+    cells = (t: number) => Math.round((t / o.ctx) * width);
+  const bar =
+    '█'.repeat(Math.min(width, cells(used))) +
+    '▒'.repeat(Math.min(width - Math.min(width, cells(used)), cells(o.reserved))) +
+    '░'.repeat(Math.max(0, width - cells(used) - cells(o.reserved)));
   const row = (label: string, t: number) => `  ${label.padEnd(44)} ${kTok(t).padStart(6)}  %${((t / o.ctx) * 100).toFixed(1)}`;
   return [
-    t('Bağlam: ~{0} / {1} token (%{2}){3}', kTok(used), kTok(o.ctx), Math.round((used / o.ctx) * 100), o.measured ? t(' · son istekte ölçülen {0}', kTok(o.measured)) : ''),
+    t(
+      'Bağlam: ~{0} / {1} token (%{2}){3}',
+      kTok(used),
+      kTok(o.ctx),
+      Math.round((used / o.ctx) * 100),
+      o.measured ? t(' · son istekte ölçülen {0}', kTok(o.measured)) : '',
+    ),
     `[${bar}]`,
     ...parts.filter(([, t]) => t > 0).map(([l, t]) => row(l, t)),
     row(t('Yanıta ayrılan'), o.reserved),
@@ -563,8 +772,15 @@ export async function contextReport(o: Omit<SideOptions, 'llm' | 'question' | 's
 
 /** /export: sohbetin Markdown'u (kullanıcının gördüğü her şey: araç çağrıları ve çıktıları katlanır bloklarda). */
 export function chatMarkdown(messages: Message[], date = new Date()): string {
-  const title = messages.find(m => m.role === 'user')?.content.split('\n')[0].slice(0, 80) || 'Sohbet';
-  const fence = (s: string) => { const n = Math.max(2, ...(s.match(/`+/g) ?? []).map(b => b.length)) + 1; return `${'`'.repeat(n)}\n${s}\n${'`'.repeat(n)}`; };
+  const title =
+    messages
+      .find(m => m.role === 'user')
+      ?.content.split('\n')[0]
+      .slice(0, 80) || 'Sohbet';
+  const fence = (s: string) => {
+    const n = Math.max(2, ...(s.match(/`+/g) ?? []).map(b => b.length)) + 1;
+    return `${'`'.repeat(n)}\n${s}\n${'`'.repeat(n)}`;
+  };
   const results = new Map(messages.filter(m => m.role === 'tool').map(m => [m.toolCallId, m]));
   const out = [`# ${title}`, t('_Sagent sohbeti · {0}_', date.toLocaleString(t('tr-TR')))];
   for (const m of messages) {
@@ -594,15 +810,27 @@ async function runSubagent(o: RunOptions, type: string, prompt: string, descript
     model = await o.roleLlm?.('subagent', def.model);
   } catch (e) {
     if (o.signal.aborted) throw e;
-    return { content: `Error: the model for subagent "${def.name}" could not be prepared: ${o.describeError(e)}`, meta: { isError: true, summary: t('Alt ajan modeli hazırlanamadı') } };
+    return {
+      content: `Error: the model for subagent "${def.name}" could not be prepared: ${o.describeError(e)}`,
+      meta: { isError: true, summary: t('Alt ajan modeli hazırlanamadı') },
+    };
   }
   const agentId = crypto.randomUUID();
-  const start = await runHooks(o.hooks, 'SubagentStart', { session_id: o.sessionId, cwd: o.chat.cwd, agent_id: agentId, agent_type: def.name }, { root: o.chat.root, signal: o.signal, names: [def.name] });
+  const start = await runHooks(
+    o.hooks,
+    'SubagentStart',
+    { session_id: o.sessionId, cwd: o.chat.cwd, agent_id: agentId, agent_type: def.name },
+    { root: o.chat.root, signal: o.signal, names: [def.name] },
+  );
   start.notices.forEach(message => o.emit({ type: 'info', message }));
   const transcript = await runAgent({
-    ...o, ...model,
+    ...o,
+    ...model,
     chat: { ...o.chat, todos: [] }, // okumalar, "hep izin ver"ler ve geri alma noktaları ortak; cwd ve todo'lar ayrı
-    agent: def, transcript: [], userMessage: { role: 'user', content: start.context.length ? `${prompt}\n\n${start.context.join('\n\n')}` : prompt }, drain: undefined,
+    agent: def,
+    transcript: [],
+    userMessage: { role: 'user', content: start.context.length ? `${prompt}\n\n${start.context.join('\n\n')}` : prompt },
+    drain: undefined,
     emit: e => {
       if (e.type === 'error') errors.push(e.message);
       else if (e.type === 'info') o.emit(e);
@@ -629,10 +857,18 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
   const { chat, emit, signal } = o;
   const transcript = [...o.transcript, o.userMessage];
   const publish = () => emit({ type: 'messages', messages: [...transcript] });
-  const push = (m: Message) => { transcript.push(m); publish(); };
+  const push = (m: Message) => {
+    transcript.push(m);
+    publish();
+  };
   if (o.userMessage.id) chat.checkpoints.push({ messageId: o.userMessage.id, files: new Map() });
   const hook = async (event: HookEvent, input: Record<string, unknown>, names?: string[]) => {
-    const r = await runHooks(o.hooks, event, { session_id: o.sessionId, cwd: chat.cwd, permission_mode: o.getMode(), ...input }, { root: chat.root, signal, names });
+    const r = await runHooks(
+      o.hooks,
+      event,
+      { session_id: o.sessionId, cwd: chat.cwd, permission_mode: o.getMode(), ...input },
+      { root: chat.root, signal, names },
+    );
     r.notices.forEach(message => emit({ type: 'info', message }));
     if (r.stop) emit({ type: 'info', message: t('Hook ajanı durdurdu: {0}', r.stop) });
     return r;
@@ -649,7 +885,9 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
       emit({ type: 'status', text: t('Repo haritası hazırlanıyor…') });
       map = await repoMap(chat.root, Math.min(o.repoMapTokens, o.ctx * 0.05) * 3.5).catch(() => '');
     }
-    chat.env = [await environment(chat, o.shell, o.memoryDir, chat.rules), map, skillList(chat.skills), mcpInstructions(), startContext].filter(Boolean).join('\n\n');
+    chat.env = [await environment(chat, o.shell, o.memoryDir, chat.rules), map, skillList(chat.skills), mcpInstructions(), startContext]
+      .filter(Boolean)
+      .join('\n\n');
   }
   publish();
 
@@ -659,11 +897,18 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
     if (rule?.kind === 'deny') return { allow: false, feedback: `blocked by the permission rule ${rule.rule} in the settings. Do not try to get around it.` };
     if (rule?.kind === 'allow') return { allow: true };
     if (rule?.kind !== 'ask' && autoAllowed(o.getMode(), ask, chat)) return { allow: true };
-    const why = o.getMode() === 'auto' ? autoRisk(ask, [chat.root, ...chat.dirs ?? []]) ?? undefined : undefined;
+    const why = o.getMode() === 'auto' ? (autoRisk(ask, [chat.root, ...(chat.dirs ?? [])]) ?? undefined) : undefined;
     // Otomatik modda düzenleme için "hep izin ver" modu acceptEdits'e düşürürdü; o seçenek sunulmaz.
     const label = why && ask.kind === 'edit' ? undefined : alwaysLabel(ask, chat);
     // Kullanıcıdan cevap bekleniyor: Notification hook'u (ses, masaüstü bildirimi…); kartı bekletmez.
-    void hook('Notification', { message: ask.kind === 'question' ? 'Sagent has a question for you' : `Sagent needs your permission to use ${hookToolName(ask.request.tool)}`, notification_type: 'permission_prompt' }, ['permission_prompt']).catch(() => {});
+    void hook(
+      'Notification',
+      {
+        message: ask.kind === 'question' ? 'Sagent has a question for you' : `Sagent needs your permission to use ${hookToolName(ask.request.tool)}`,
+        notification_type: 'permission_prompt',
+      },
+      ['permission_prompt'],
+    ).catch(() => {});
     const d = await o.ask({ ...ask.request, id: crypto.randomUUID(), alwaysLabel: label, why }, signal);
     if (d.allow && d.always && label) {
       if (ask.kind === 'edit') o.setMode('acceptEdits');
@@ -674,23 +919,45 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
     return d;
   };
   const toolCtx: ToolContext = {
-    chat, shell: o.shell, timeoutSec: o.timeoutSec, signal, resultCap: resultCapFor(o.ctx), permit, setMode: o.setMode, lsp: o.lsp, browser: o.browser, search: o.search, semantic: o.semantic, vision: o.browser?.vision,
-    subagent: o.agent ? undefined : async (type, prompt, description, background) => {
-      if (!background) return runSubagent(o, type, prompt, description);
-      const def = chat.agents?.find(a => a.name === type);
-      if (!def) return runSubagent(o, type, prompt, description); // bilinmeyen tür: hatayı o döndürür
-      // Ana çalışma bitse de sürer: kendi sinyali, durum satırı yok, onay kartında görev adı.
-      const id = startAgentTask(chat, def.name, description, taskSignal => runSubagent({
-        ...o,
-        signal: taskSignal,
-        emit: e => { if (e.type !== 'status') emit(e); },
-        ask: (req, s) => o.ask({ ...req, task: `${def.name}: ${description}` }, s),
-      }, type, prompt, description));
-      return {
-        content: `Started subagent ${def.name} in the background with id ${id}. Its report will be delivered to you automatically when it finishes, so do not poll or wait for it; continue with other work or end your turn. bash_output(id, timeout) waits for it if you really need it now; kill_shell(id) stops it.`,
-        meta: { summary: t('{0} arka planda başladı', id) },
-      };
-    },
+    chat,
+    shell: o.shell,
+    timeoutSec: o.timeoutSec,
+    signal,
+    resultCap: resultCapFor(o.ctx),
+    permit,
+    setMode: o.setMode,
+    lsp: o.lsp,
+    browser: o.browser,
+    search: o.search,
+    semantic: o.semantic,
+    vision: o.browser?.vision,
+    subagent: o.agent
+      ? undefined
+      : async (type, prompt, description, background) => {
+          if (!background) return runSubagent(o, type, prompt, description);
+          const def = chat.agents?.find(a => a.name === type);
+          if (!def) return runSubagent(o, type, prompt, description); // bilinmeyen tür: hatayı o döndürür
+          // Ana çalışma bitse de sürer: kendi sinyali, durum satırı yok, onay kartında görev adı.
+          const id = startAgentTask(chat, def.name, description, taskSignal =>
+            runSubagent(
+              {
+                ...o,
+                signal: taskSignal,
+                emit: e => {
+                  if (e.type !== 'status') emit(e);
+                },
+                ask: (req, s) => o.ask({ ...req, task: `${def.name}: ${description}` }, s),
+              },
+              type,
+              prompt,
+              description,
+            ),
+          );
+          return {
+            content: `Started subagent ${def.name} in the background with id ${id}. Its report will be delivered to you automatically when it finishes, so do not poll or wait for it; continue with other work or end your turn. bash_output(id, timeout) waits for it if you really need it now; kill_shell(id) stops it.`,
+            meta: { summary: t('{0} arka planda başladı', id) },
+          };
+        },
   };
 
   /** UserPromptSubmit hook'u: engellenirse null; eklediği bağlam mesaja iliştirilir. */
@@ -723,7 +990,8 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
     // "/ad argümanlar": kullanıcının çağırdığı skill mesaja gömülür (komutları izin sisteminden geçer).
     const slash = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(o.userMessage.content.trim());
     const invoked = slash && (await loadSkills(chat.root)).find(s => s.user && s.name === slash[1]);
-    let text = invoked && `The user invoked the /${invoked.name} skill. Follow its instructions:\n\n${await skillText(invoked, slash[2]?.trim() ?? '', toolCtx)}`;
+    let text =
+      invoked && `The user invoked the /${invoked.name} skill. Follow its instructions:\n\n${await skillText(invoked, slash[2]?.trim() ?? '', toolCtx)}`;
     // MCP prompt'u: /mcp__sunucu__prompt argümanlar → sunucudan alınan mesaj.
     if (!text && slash?.[1].startsWith('mcp__')) {
       try {
@@ -731,7 +999,7 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
         if (prompt !== undefined) text = `The user invoked the /${slash[1]} prompt from an MCP server:\n\n${prompt}`;
       } catch (e) {
         if (signal.aborted) return [...o.transcript];
-        emit({ type: 'error', message: t('MCP prompt\'u alınamadı: {0}', o.describeError(e)) });
+        emit({ type: 'error', message: t("MCP prompt'u alınamadı: {0}", o.describeError(e)) });
         return [...o.transcript];
       }
     }
@@ -772,11 +1040,14 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
   let nudge: { text: string; llm?: Partial<LlmConfig>; merge?: boolean } | undefined;
   let cutoffs = 0;
   // Özet modeli hazırlanamazsa özet ana modelle yapılır: bağlam kaybolmasın.
-  const summaryModel = o.roleLlm && (() => o.roleLlm!('summary').catch(e => {
-    if (signal.aborted) throw e;
-    emit({ type: 'info', message: t('Özet modeli hazırlanamadı, ana model kullanılıyor: {0}', o.describeError(e)) });
-    return undefined;
-  }));
+  const summaryModel =
+    o.roleLlm &&
+    (() =>
+      o.roleLlm!('summary').catch(e => {
+        if (signal.aborted) throw e;
+        emit({ type: 'info', message: t('Özet modeli hazırlanamadı, ana model kullanılıyor: {0}', o.describeError(e)) });
+        return undefined;
+      }));
 
   try {
     for (let turn = 1; ; turn++) {
@@ -789,7 +1060,15 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
       const mode = o.getMode();
       const { system, tools } = turnSetup({ ...o, lsp: !!o.lsp, browser: browserFlag(o.browser), mode, env: chat.env! });
       const fixedChars = system.length + JSON.stringify(tools).length;
-      await fitContext(transcript, chat, { llm: o.llm, ctx: o.ctx, fixedChars, signal, status: text => emit({ type: 'status', text }), summary: summaryModel, preCompact: () => hook('PreCompact', { trigger: 'auto', custom_instructions: '' }, ['auto']) });
+      await fitContext(transcript, chat, {
+        llm: o.llm,
+        ctx: o.ctx,
+        fixedChars,
+        signal,
+        status: text => emit({ type: 'status', text }),
+        summary: summaryModel,
+        preCompact: () => hook('PreCompact', { trigger: 'auto', custom_instructions: '' }, ['auto']),
+      });
       const view = modelView(transcript);
       // Araç sonucundan sonra (model iş ortasında) düşük temperature; kullanıcıya ilk yanıtta ayardaki değer.
       // Düşünme kontrol sonucunu yorumlarken açık; ilk yanıtta ve yazma/okuma sonrası kapalı (dosyayı düşüncede taslaklamasın).
@@ -807,15 +1086,19 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
         emit({ type: 'turn_start' });
         if (note) emit({ type: 'status', text: note });
         streamed = { text: '', reasoning: '' };
-        let lastProgress = 0, lastGen = 0;
+        let lastProgress = 0,
+          lastGen = 0;
         // Üretilen token akış sırasında karakterden tahmin edilir (araç argümanları dahil); sunucu bildirirse sonda gerçeği gelir.
-        let outChars = 0, toolChars = 0, toolDone = 0;
+        let outChars = 0,
+          toolChars = 0,
+          toolDone = 0;
         const outTokens = () => Math.round((outChars + toolDone + toolChars) / chat.cpt);
         const prompt = Math.round((fixedChars + messages.reduce((n, m) => n + charsOf(m), 0)) / chat.cpt);
         // İşlenecek kısım: önceki istemin öneki sunucu önbelleğinde sayılır. Gerçek ilerleme yalnız llama.cpp'de akar; diğerlerinde
         // yüzde önceki isteklerden ölçülen hızla tahmin edilir. ponytail: önek bozulunca (özet, kırpma) az tahmin eder, %99'da bekler.
         const todo = chat.lastPrompt && chat.lastPrompt < prompt ? prompt - chat.lastPrompt : prompt;
-        const rateKey = `${llm.kind}:${llm.url}:${llm.model}`, rate = prefillRates.get(rateKey);
+        const rateKey = `${llm.kind}:${llm.url}:${llm.model}`,
+          rate = prefillRates.get(rateKey);
         let real = false;
         emit({ type: 'progress', phase: 'prefill', tokens: prompt });
         // İlk token süresi: prompt önbellekten gelirse (önek aynı) prefill atlanır ve bu süre düşer.
@@ -823,29 +1106,62 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
         let ttftMs: number | undefined;
         // Takılma bekçisi: akış başladıktan sonra stallSec boyunca parça gelmezse istek kesilir ve bir kez yeniden denenir.
         // İlk token beklenirken yok (prefill dakikalar sürebilir). Ollama araç argümanlarını tek parça gönderir: uzun sessizlik normal.
-        const ollama = llm.kind === 'ollama', limit = timing.stallSec * (ollama ? 5 : 1);
+        const ollama = llm.kind === 'ollama',
+          limit = timing.stallSec * (ollama ? 5 : 1);
         const stall = new AbortController();
-        let last = t0, shown = note ?? '';
-        const say = (text: string) => { if (text !== shown) emit({ type: 'status', text: shown = text }); };
+        let last = t0,
+          shown = note ?? '';
+        const say = (text: string) => {
+          if (text !== shown) emit({ type: 'status', text: (shown = text) });
+        };
         const dog = setInterval(() => {
-          const idle = Math.floor((Date.now() - last) / 1000), started = ttftMs !== undefined;
-          if (!started && !real && rate && todo > 1000) emit({ type: 'progress', phase: 'prefill', tokens: prompt, pct: Math.min(99, Math.floor((Date.now() - t0) / 1000 * rate / todo * 100)), est: true });
+          const idle = Math.floor((Date.now() - last) / 1000),
+            started = ttftMs !== undefined;
+          if (!started && !real && rate && todo > 1000)
+            emit({
+              type: 'progress',
+              phase: 'prefill',
+              tokens: prompt,
+              pct: Math.min(99, Math.floor(((((Date.now() - t0) / 1000) * rate) / todo) * 100)),
+              est: true,
+            });
           if (started && idle >= limit) stall.abort();
-          else if (started && idle >= limit - 30) say(t('Akış {0} sn\'dir durgun; {1} sn içinde {2}…', idle, limit - idle, retried ? t('kesilecek') : t('yeniden denenecek')));
-          else if (ollama && idle >= 20) say(t('{0}… (Ollama araç çağrısını parça parça değil, bitince tek seferde gönderir)', started ? t('Yanıt üretiliyor') : t('İstem işleniyor ya da araç çağrısı yazılıyor')));
+          else if (started && idle >= limit - 30)
+            say(t("Akış {0} sn'dir durgun; {1} sn içinde {2}…", idle, limit - idle, retried ? t('kesilecek') : t('yeniden denenecek')));
+          else if (ollama && idle >= 20)
+            say(
+              t(
+                '{0}… (Ollama araç çağrısını parça parça değil, bitince tek seferde gönderir)',
+                started ? t('Yanıt üretiliyor') : t('İstem işleniyor ya da araç çağrısı yazılıyor'),
+              ),
+            );
         }, 1000);
         let res: LlmResult;
         try {
           res = await llmChat(llm, {
-            system, messages, tools, signal: AbortSignal.any([signal, stall.signal]),
+            system,
+            messages,
+            tools,
+            signal: AbortSignal.any([signal, stall.signal]),
             onDelta: d => {
               last = Date.now();
-              if (d.prefill) { real = true; emit({ type: 'progress', phase: 'prefill', tokens: prompt, pct: Math.floor(d.prefill.done / d.prefill.total * 100) }); }
+              if (d.prefill) {
+                real = true;
+                emit({ type: 'progress', phase: 'prefill', tokens: prompt, pct: Math.floor((d.prefill.done / d.prefill.total) * 100) });
+              }
               if (d.status) say(d.status);
               else if (shown) say(''); // akış sürdü: bekçi / sunucu durumu kalkar
               if (d.text || d.reasoning || d.toolProgress) ttftMs ??= Date.now() - t0;
-              if (d.text) { streamed.text += d.text; outChars += d.text.length; emit({ type: 'text', delta: d.text }); }
-              if (d.reasoning) { streamed.reasoning += d.reasoning; outChars += d.reasoning.length; emit({ type: 'reasoning', delta: d.reasoning }); }
+              if (d.text) {
+                streamed.text += d.text;
+                outChars += d.text.length;
+                emit({ type: 'text', delta: d.text });
+              }
+              if (d.reasoning) {
+                streamed.reasoning += d.reasoning;
+                outChars += d.reasoning.length;
+                emit({ type: 'reasoning', delta: d.reasoning });
+              }
               if (d.toolProgress) {
                 if (d.toolProgress.chars < toolChars) toolDone += toolChars; // sonraki araç çağrısı
                 toolChars = d.toolProgress.chars;
@@ -865,7 +1181,9 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
           if (!stall.signal.aborted || signal.aborted) throw e;
           if (!retried) return complete(messages, t('Akış {0} sn durdu, istek yeniden gönderiliyor…', limit), true);
           stalled = true;
-          throw new Error(t('Model {0} sn boyunca yeni çıktı üretmedi, iki denemede de takıldı; kısmi yanıt korundu. Sunucuyu kontrol edip "devam" yazabilirsin.', limit));
+          throw new Error(
+            t('Model {0} sn boyunca yeni çıktı üretmedi, iki denemede de takıldı; kısmi yanıt korundu. Sunucuyu kontrol edip "devam" yazabilirsin.', limit),
+          );
         } finally {
           clearInterval(dog);
         }
@@ -877,8 +1195,13 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
         const outputTokens = res.outputTokens ?? outTokens();
         const genMs = res.genMs ?? (ttftMs === undefined ? 0 : Date.now() - t0 - ttftMs);
         emit({
-          type: 'usage', promptTokens: res.promptTokens, cachedTokens: res.cachedTokens, contextTokens: o.ctx, ttftMs: ttftMs ?? Date.now() - t0,
-          outputTokens, tps: genMs > 500 && outputTokens ? outputTokens / (genMs / 1000) : undefined,
+          type: 'usage',
+          promptTokens: res.promptTokens,
+          cachedTokens: res.cachedTokens,
+          contextTokens: o.ctx,
+          ttftMs: ttftMs ?? Date.now() - t0,
+          outputTokens,
+          tps: genMs > 500 && outputTokens ? outputTokens / (genMs / 1000) : undefined,
         });
         return res;
       };
@@ -894,14 +1217,21 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
       for (let fix = 0; fix < 2 && res.finish !== 'length' && !signal.aborted; fix++) {
         const problems = res.toolCalls.map(c => callProblem(c, tools, chat.mcpDeferred));
         if (!problems.some(Boolean)) break;
-        res = await complete([
-          ...view,
-          { role: 'assistant', content: res.text, toolCalls: res.toolCalls },
-          ...res.toolCalls.map((c, i): Message => ({
-            role: 'tool', toolCallId: c.id, name: c.name,
-            content: problems[i] ? `Error: ${problems[i]}. Nothing was run; send the corrected call.` : 'Not run because another call in the same reply was invalid; send it again.',
-          })),
-        ], t('Araç çağrısı hatalı, model düzeltiyor…'));
+        res = await complete(
+          [
+            ...view,
+            { role: 'assistant', content: res.text, toolCalls: res.toolCalls },
+            ...res.toolCalls.map((c, i): Message => ({
+              role: 'tool',
+              toolCallId: c.id,
+              name: c.name,
+              content: problems[i]
+                ? `Error: ${problems[i]}. Nothing was run; send the corrected call.`
+                : 'Not run because another call in the same reply was invalid; send it again.',
+            })),
+          ],
+          t('Araç çağrısı hatalı, model düzeltiyor…'),
+        );
       }
 
       if (!res.text.trim() && !res.toolCalls.length) {
@@ -914,15 +1244,32 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
           turn--;
           continue;
         }
-        emit({ type: 'error', message: res.finish === 'length' ? t('Model çıktı sınırına ulaştı ama görünür yanıt üretmedi (düşünme çok uzun olabilir). Maks çıktı token\'ı artır ya da düşünme seviyesini düşür.') : t('Model boş yanıt döndü.') });
+        emit({
+          type: 'error',
+          message:
+            res.finish === 'length'
+              ? t(
+                  "Model çıktı sınırına ulaştı ama görünür yanıt üretmedi (düşünme çok uzun olabilir). Maks çıktı token'ı artır ya da düşünme seviyesini düşür.",
+                )
+              : t('Model boş yanıt döndü.'),
+        });
         if (res.reasoning) push({ role: 'assistant', content: '', reasoning: res.reasoning });
         break;
       }
       emptyRetried = false;
-      const reply: Message = { role: 'assistant', content: res.text, reasoning: res.reasoning || undefined, toolCalls: res.toolCalls.length ? res.toolCalls : undefined };
+      const reply: Message = {
+        role: 'assistant',
+        content: res.text,
+        reasoning: res.reasoning || undefined,
+        toolCalls: res.toolCalls.length ? res.toolCalls : undefined,
+      };
       const prev = transcript.at(-1);
       if (merge && !reply.toolCalls && prev?.role === 'assistant' && !prev.toolCalls) {
-        transcript[transcript.length - 1] = { ...prev, content: prev.content + reply.content, reasoning: [prev.reasoning, reply.reasoning].filter(Boolean).join('\n\n') || undefined };
+        transcript[transcript.length - 1] = {
+          ...prev,
+          content: prev.content + reply.content,
+          reasoning: [prev.reasoning, reply.reasoning].filter(Boolean).join('\n\n') || undefined,
+        };
         publish();
       } else push(reply);
       streamed = { text: '', reasoning: '' };
@@ -930,11 +1277,17 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
       if (!res.toolCalls.length) {
         if (await takeQueued()) continue; // bitirirken yazılmış mesaj varsa onunla devam
         if (res.finish === 'length') {
-          if (cutoffs < 3) { cutoffs++; nudge = { text: CONTINUE_NUDGE, merge: true }; turn--; continue; }
+          if (cutoffs < 3) {
+            cutoffs++;
+            nudge = { text: CONTINUE_NUDGE, merge: true };
+            turn--;
+            continue;
+          }
           emit({ type: 'error', message: t('Yanıt üst üste maks çıktı token sınırında kesildi. Ayarlar\'dan artırabilir ya da "devam" yazabilirsin.') });
         } else {
           const st = await hook(o.agent ? 'SubagentStop' : 'Stop', { stop_hook_active: stopHookActive });
-          if (st.block && !st.stop) { // hook bitirmeye izin vermedi: gerekçesiyle devam
+          if (st.block && !st.stop) {
+            // hook bitirmeye izin vermedi: gerekçesiyle devam
             stopHookActive = true;
             push({ role: 'user', content: `Stop hook feedback:\n${st.block}` });
             continue;
@@ -942,8 +1295,20 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
           if (o.goal && !o.agent) {
             const verdict = await checkGoal(o.goal, system, tools);
             if (verdict === true) emit({ type: 'goal_met' });
-            else if (++goalChecks < o.goal.maxChecks) { push({ role: 'user', content: verdict }); turn = 0; continue; } // her denetimden sonra tur sayacı baştan
-            else emit({ type: 'error', message: t('Hedef {0} denetimde sağlanamadı; "devam" yazarak sürdürebilir ya da hedefi kaldırabilirsin (sınır Ayarlar\'da). Son denetim:\n{1}', goalChecks, clipMiddle(verdict, 600)) });
+            else if (++goalChecks < o.goal.maxChecks) {
+              push({ role: 'user', content: verdict });
+              turn = 0;
+              continue;
+            } // her denetimden sonra tur sayacı baştan
+            else
+              emit({
+                type: 'error',
+                message: t(
+                  'Hedef {0} denetimde sağlanamadı; "devam" yazarak sürdürebilir ya da hedefi kaldırabilirsin (sınır Ayarlar\'da). Son denetim:\n{1}',
+                  goalChecks,
+                  clipMiddle(verdict, 600),
+                ),
+              });
           }
         }
         break;
@@ -955,23 +1320,46 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
         if (!FILE_TOOLS.has(call.name) || typeof call.args.path !== 'string' || !chat.rules) return undefined;
         const loaded = new Set(transcript.slice(viewStart(transcript)).flatMap(m => m.rules?.files ?? []));
         const found = (await scopedInstructions(chat.root, resolvePath(toolCtx, call.args.path), chat.rules)).filter(x => !loaded.has(x.label));
-        return found.length ? { files: found.map(x => x.label), text: `# Instructions for ${call.args.path}\nThese instruction files apply to the file you just accessed. Follow them while working on it.\n\n${found.map(x => `## ${x.label}\n${x.text}`).join('\n\n')}` } : undefined;
+        return found.length
+          ? {
+              files: found.map(x => x.label),
+              text: `# Instructions for ${call.args.path}\nThese instruction files apply to the file you just accessed. Follow them while working on it.\n\n${found.map(x => `## ${x.label}\n${x.text}`).join('\n\n')}`,
+            }
+          : undefined;
       };
       const handle = async (call: ToolCall): Promise<Message> => {
         const reply = (content: string, meta?: Message['meta']): Message => ({ role: 'tool', toolCallId: call.id, name: call.name, content, meta });
         if (stop || signal.aborted) return reply('Skipped: the run was stopped before this call.', { isError: true, summary: t('Atlandı') });
         if (call.args.__invalid !== undefined && res.finish === 'length') {
-          return reply('Error: your output hit the max output token limit, so the arguments were cut off. Split the work into smaller steps (e.g. create the file with part of the content, then add the rest with edit_file).', { isError: true, summary: t('Çıktı sınırında kesildi') });
+          return reply(
+            'Error: your output hit the max output token limit, so the arguments were cut off. Split the work into smaller steps (e.g. create the file with part of the content, then add the rest with edit_file).',
+            { isError: true, summary: t('Çıktı sınırında kesildi') },
+          );
         }
         const streak = repeats.count(call);
         if (streak >= LOOP_ASK - 1) {
           // Sert durdurma yerine karar kartı: meşru yoklama da olabilir, kullanıcı bilir.
-          const d = await o.ask({ id: crypto.randomUUID(), tool: 'loop', title: t('Model bu çağrıyı {0} kez aynı sonuçla tekrarladı; ilerleme yok gibi görünüyor.', streak), command: `${call.name} ${clipMiddle(JSON.stringify(call.args), 400)}` }, signal);
+          const d = await o.ask(
+            {
+              id: crypto.randomUUID(),
+              tool: 'loop',
+              title: t('Model bu çağrıyı {0} kez aynı sonuçla tekrarladı; ilerleme yok gibi görünüyor.', streak),
+              command: `${call.name} ${clipMiddle(JSON.stringify(call.args), 400)}`,
+            },
+            signal,
+          );
           repeats.forgive(call);
-          if (!d.allow && d.feedback) return reply(`The user paused this repeated call and said: ${d.feedback}\nFollow their direction instead of repeating the call.`, { isError: true, summary: t('Kullanıcı yönlendirdi') });
+          if (!d.allow && d.feedback)
+            return reply(`The user paused this repeated call and said: ${d.feedback}\nFollow their direction instead of repeating the call.`, {
+              isError: true,
+              summary: t('Kullanıcı yönlendirdi'),
+            });
           if (!d.allow) {
             stop = true;
-            return reply('Error: the user stopped the run because this call kept repeating with the same result.', { isError: true, summary: t('Tekrar döngüsü durduruldu') });
+            return reply('Error: the user stopped the run because this call kept repeating with the same result.', {
+              isError: true,
+              summary: t('Tekrar döngüsü durduruldu'),
+            });
           }
         }
         const names = [hookToolName(call.name), call.name];
@@ -980,13 +1368,28 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
         if (pre.stop) stop = true;
         if (pre.block || pre.stop) return reply(`Error: blocked by a PreToolUse hook: ${pre.block ?? pre.stop}`, { isError: true, summary: 'Hook engelledi' });
         // Canlı çıktı arayüze en fazla 200 ms'de bir gider (hızlı akan derleme çıktısı IPC'yi boğmasın).
-        let pending = '', timer: ReturnType<typeof setTimeout> | undefined;
-        const flushOutput = () => { timer = undefined; if (pending) emit({ type: 'tool_output', id: call.id, text: pending }); pending = ''; };
-        const onOutput = (t: string) => { pending += t; timer ??= setTimeout(flushOutput, 200); };
+        let pending = '',
+          timer: ReturnType<typeof setTimeout> | undefined;
+        const flushOutput = () => {
+          timer = undefined;
+          if (pending) emit({ type: 'tool_output', id: call.id, text: pending });
+          pending = '';
+        };
+        const onOutput = (t: string) => {
+          pending += t;
+          timer ??= setTimeout(flushOutput, 200);
+        };
         const own = new AbortController();
         runningCalls.set(call.id, own);
-        const r = await runTool(call, { ...toolCtx, signal: AbortSignal.any([signal, own.signal]), onOutput, ...(pre.allow ? { permit: async () => ({ allow: true }) } : {}) }, tools)
-          .finally(() => { runningCalls.delete(call.id); clearTimeout(timer); flushOutput(); });
+        const r = await runTool(
+          call,
+          { ...toolCtx, signal: AbortSignal.any([signal, own.signal]), onOutput, ...(pre.allow ? { permit: async () => ({ allow: true }) } : {}) },
+          tools,
+        ).finally(() => {
+          runningCalls.delete(call.id);
+          clearTimeout(timer);
+          flushOutput();
+        });
         let content = r.content;
         if (!r.meta?.isError) {
           const post = await hook('PostToolUse', { ...toolInput, tool_response: { content: r.content, success: true } }, names);
@@ -998,15 +1401,21 @@ export async function runAgent(o: RunOptions): Promise<Message[]> {
           if (fail.context.length) content += `\n\n[PostToolUseFailure hook context] ${fail.context.join('\n')}`;
           if (fail.stop) stop = true;
         }
-        if (repeats.record(call, r.content, !r.meta?.isError) === LOOP_NOTE) content += `\n\n[Note: you have made this call ${LOOP_NOTE} times with the same result and nothing changed in between. Repeating it will not help; try a different approach.]`;
+        if (repeats.record(call, r.content, !r.meta?.isError) === LOOP_NOTE)
+          content += `\n\n[Note: you have made this call ${LOOP_NOTE} times with the same result and nothing changed in between. Repeating it will not help; try a different approach.]`;
         if (r.rejected) stop = true;
         return { ...reply(content, r.meta), images: r.images, rules: r.meta?.isError ? undefined : await scopedRules(call) };
       };
       // Arka arkaya gelen agent çağrıları aynı anda çalışır; sonuçlar çağrı sırasıyla eklenir.
       const parallel: Promise<Message>[] = [];
-      const flush = async () => { for (const m of await Promise.all(parallel.splice(0))) push(m); };
+      const flush = async () => {
+        for (const m of await Promise.all(parallel.splice(0))) push(m);
+      };
       for (const call of res.toolCalls) {
-        if (call.name === 'agent') { parallel.push(handle(call)); continue; }
+        if (call.name === 'agent') {
+          parallel.push(handle(call));
+          continue;
+        }
         await flush();
         push(await handle(call));
       }

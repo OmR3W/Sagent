@@ -122,8 +122,18 @@ export interface ElicitField {
 }
 
 /** Ayarlar ve sohbet için ACP ajanı özeti. */
-export interface AcpAgentInfo { id: string; name: string; description?: string; version?: string }
-export interface AcpAuthMethod { id: string; name: string; description?: string; terminal: boolean }
+export interface AcpAgentInfo {
+  id: string;
+  name: string;
+  description?: string;
+  version?: string;
+}
+export interface AcpAuthMethod {
+  id: string;
+  name: string;
+  description?: string;
+  terminal: boolean;
+}
 
 /** MCP sunucusunun kullanıcıya sorusu: form ya da tarayıcıda açılacak adres. */
 export type McpElicit = { id: string; server: string; message: string } & ({ fields: ElicitField[] } | { url: string });
@@ -278,7 +288,12 @@ export interface PickedElement {
 }
 
 /** Sohbete giden editör bağlamı: açık dosya ve (varsa) seçili satırlar. */
-export interface IdeContext { path: string; startLine?: number; endLine?: number; text?: string }
+export interface IdeContext {
+  path: string;
+  startLine?: number;
+  endLine?: number;
+  text?: string;
+}
 
 export interface PermissionRequest {
   id: string;
@@ -328,7 +343,14 @@ export type AgentEvent =
   | { type: 'permission'; request: PermissionRequest }
   | { type: 'usage'; promptTokens?: number; cachedTokens?: number; contextTokens: number; ttftMs: number; outputTokens?: number; tps?: number }
   /** Model isteği sürerken: prefill = istem işleniyor (tahmini istem token'ı), gen = üretilen token (tahmin) ve hız. */
-  | { type: 'progress'; phase: 'prefill' | 'gen'; tokens: number; tps?: number; /** prefill: işlenen yüzde; est = önceki isteklerin hızından tahmin. */ pct?: number; est?: boolean }
+  | {
+      type: 'progress';
+      phase: 'prefill' | 'gen';
+      tokens: number;
+      tps?: number;
+      /** prefill: işlenen yüzde; est = önceki isteklerin hızından tahmin. */ pct?: number;
+      est?: boolean;
+    }
   /** Çalışan bash çağrısının yeni çıktısı (arayüzde son satırlar canlı görünür). */
   | { type: 'tool_output'; id: string; text: string }
   /** /btw yanıtının şu ana kadarki metni. */
@@ -351,15 +373,36 @@ export interface Goal {
 }
 
 /** Sohbetin ayrı çalışma kopyası: git worktree, sagent/<ad> dalı. */
-export interface Worktree { path: string; branch: string; project: string }
+export interface Worktree {
+  path: string;
+  branch: string;
+  project: string;
+}
 
 /** Test gezgini: kaynaktan bulunan test ve gruplar (children olan grup: describe ya da Test sınıfı). */
-export type TestRunner = 'node' | 'pytest' | 'vitest' | 'jest'
-export interface TestItem { name: string; line: number; children?: TestItem[] }
+export type TestRunner = 'node' | 'pytest' | 'vitest' | 'jest';
+export interface TestItem {
+  name: string;
+  line: number;
+  children?: TestItem[];
+}
 /** cwd: JS'de en yakın package.json klasörü (vitest/jest orada çalışır). */
-export interface TestFile { path: string; rel: string; root: string; cwd: string; runner: TestRunner; items: TestItem[] }
+export interface TestFile {
+  path: string;
+  rel: string;
+  root: string;
+  cwd: string;
+  runner: TestRunner;
+  items: TestItem[];
+}
 /** path: grup adları + test adı. */
-export interface TestResult { file: string; path: string[]; status: 'pass' | 'fail' | 'skip'; message?: string; ms: number }
+export interface TestResult {
+  file: string;
+  path: string[];
+  status: 'pass' | 'fail' | 'skip';
+  message?: string;
+  ms: number;
+}
 
 /** .vscode/launch.json'daki node yapılandırmasının desteklenen alanları. */
 export interface DebugConfig {
@@ -386,8 +429,19 @@ export interface DebugConfig {
   mode?: string;
 }
 /** ref: açılabilen nesnenin kimliği (Runtime.getProperties ile çocukları gelir). */
-export interface DebugVar { name: string; value: string; ref?: string }
-export interface DebugFrame { id: string; name: string; file: string | null; line: number; column: number; scopes: DebugVar[] }
+export interface DebugVar {
+  name: string;
+  value: string;
+  ref?: string;
+}
+export interface DebugFrame {
+  id: string;
+  name: string;
+  file: string | null;
+  line: number;
+  column: number;
+  scopes: DebugVar[];
+}
 export type DebugEvent =
   | { type: 'paused'; reason: string; frames: DebugFrame[] }
   | { type: 'resumed' }
@@ -404,9 +458,15 @@ export interface SessionSummary {
   project?: string;
 }
 
-export interface ChatRef { id: string; title: string }
+export interface ChatRef {
+  id: string;
+  title: string;
+}
 /** Kullanıcı mesajı başına ajanın değiştirdiği dosyalar (kronolojik). */
-export interface Checkpoint { messageId: string; files: string[] }
+export interface Checkpoint {
+  messageId: string;
+  files: string[];
+}
 
 /** Sohbet geçmişinde arama sonucu: oturum başına ilk birkaç eşleşme. */
 export interface SessionHit {

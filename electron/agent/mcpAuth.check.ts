@@ -10,7 +10,12 @@ import path from 'node:path';
 import express from 'express';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { createOAuthMetadata, getOAuthProtectedResourceMetadataUrl, mcpAuthMetadataRouter, mcpAuthRouter } from '@modelcontextprotocol/sdk/server/auth/router.js';
+import {
+  createOAuthMetadata,
+  getOAuthProtectedResourceMetadataUrl,
+  mcpAuthMetadataRouter,
+  mcpAuthRouter,
+} from '@modelcontextprotocol/sdk/server/auth/router.js';
 import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js';
 import { InvalidGrantError, InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { DemoInMemoryAuthProvider } from '@modelcontextprotocol/sdk/examples/server/demoInMemoryOAuthProvider.js';
@@ -40,10 +45,19 @@ class TestProvider extends DemoInMemoryAuthProvider {
 const tokens = () => (provider as any).tokens as Map<string, { token: string; clientId: string; scopes: string[]; expiresAt: number; type?: string }>;
 const clientCount = () => ((provider.clientsStore as any).clients as Map<string, unknown>).size;
 
-const listen = (app: express.Express) => new Promise<{ server: http.Server; url: URL }>(r => {
-  const server = http.createServer(app).listen(0, '127.0.0.1', () => r({ server, url: new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}`) }));
-});
-const freePort = () => new Promise<number>(r => { const s = http.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as AddressInfo).port; s.close(() => r(p)); }); });
+const listen = (app: express.Express) =>
+  new Promise<{ server: http.Server; url: URL }>(r => {
+    const server = http
+      .createServer(app)
+      .listen(0, '127.0.0.1', () => r({ server, url: new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}`) }));
+  });
+const freePort = () =>
+  new Promise<number>(r => {
+    const s = http.createServer().listen(0, '127.0.0.1', () => {
+      const p = (s.address() as AddressInfo).port;
+      s.close(() => r(p));
+    });
+  });
 
 // ---------- yetkilendirme sunucusu ----------
 const provider = new TestProvider();
@@ -57,18 +71,43 @@ const mcpApp = express();
 const M = await listen(mcpApp);
 const mcpUrl = new URL('/mcp', M.url);
 mcpApp.use(express.json());
-mcpApp.use(mcpAuthMetadataRouter({ oauthMetadata: createOAuthMetadata({ provider, issuerUrl: A.url, scopesSupported: ['mcp:tools'] }), resourceServerUrl: mcpUrl, scopesSupported: ['mcp:tools'], resourceName: 'Test' }));
-const verifier = { verifyAccessToken: (t: string) => provider.verifyAccessToken(t).catch(() => { throw new InvalidTokenError('token geçersiz'); }) };
-mcpApp.post('/mcp', requireBearerAuth({ verifier, requiredScopes: [], resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(mcpUrl) }), async (req: any, res: any) => {
-  const server = new McpServer({ name: 'secure', version: '1.0.0' });
-  server.registerTool('whoami', { description: 'Kim', inputSchema: {} }, async (_args, extra) => ({ content: [{ type: 'text', text: `client=${extra.authInfo?.clientId}` }] }));
-  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-  res.on('close', () => { transport.close(); server.close(); });
-  await server.connect(transport);
-  await transport.handleRequest(req, res, req.body);
+mcpApp.use(
+  mcpAuthMetadataRouter({
+    oauthMetadata: createOAuthMetadata({ provider, issuerUrl: A.url, scopesSupported: ['mcp:tools'] }),
+    resourceServerUrl: mcpUrl,
+    scopesSupported: ['mcp:tools'],
+    resourceName: 'Test',
+  }),
+);
+const verifier = {
+  verifyAccessToken: (t: string) =>
+    provider.verifyAccessToken(t).catch(() => {
+      throw new InvalidTokenError('token geçersiz');
+    }),
+};
+mcpApp.post(
+  '/mcp',
+  requireBearerAuth({ verifier, requiredScopes: [], resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(mcpUrl) }),
+  async (req: any, res: any) => {
+    const server = new McpServer({ name: 'secure', version: '1.0.0' });
+    server.registerTool('whoami', { description: 'Kim', inputSchema: {} }, async (_args, extra) => ({
+      content: [{ type: 'text', text: `client=${extra.authInfo?.clientId}` }],
+    }));
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    res.on('close', () => {
+      transport.close();
+      server.close();
+    });
+    await server.connect(transport);
+    await transport.handleRequest(req, res, req.body);
+  },
+);
+mcpApp.get('/mcp', (_q: any, res: any) => {
+  res.status(405).end();
 });
-mcpApp.get('/mcp', (_q: any, res: any) => { res.status(405).end(); });
-mcpApp.delete('/mcp', (_q: any, res: any) => { res.status(405).end(); });
+mcpApp.delete('/mcp', (_q: any, res: any) => {
+  res.status(405).end();
+});
 
 // ---------- istemci tarafı ----------
 const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sagent-mcpauth-'));
@@ -76,13 +115,16 @@ const store = path.join(dir, 'mcp-auth.json');
 setMcpAuthStore({ file: store, encrypt: s => `ENC:${Buffer.from(s).toString('base64')}`, decrypt: s => Buffer.from(s.slice(4), 'base64').toString() });
 const fixedPort = await freePort();
 const userFile = path.join(dir, 'mcp.json');
-await fs.writeFile(userFile, JSON.stringify({
-  mcpServers: {
-    secure: { type: 'http', url: mcpUrl.href },
-    keyed: { type: 'http', url: mcpUrl.href, headers: { Authorization: 'Bearer yanlis' } },
-    fixed: { type: 'http', url: mcpUrl.href, oauth: { clientId: 'sabit', callbackPort: fixedPort } },
-  },
-}));
+await fs.writeFile(
+  userFile,
+  JSON.stringify({
+    mcpServers: {
+      secure: { type: 'http', url: mcpUrl.href },
+      keyed: { type: 'http', url: mcpUrl.href, headers: { Authorization: 'Bearer yanlis' } },
+      fixed: { type: 'http', url: mcpUrl.href, oauth: { clientId: 'sabit', callbackPort: fixedPort } },
+    },
+  }),
+);
 const sync = async () => Object.fromEntries((await syncMcp(null, userFile, () => true, dir)).map(s => [s.name, s]));
 const whoami = async () => (await mcpTool('mcp__secure__whoami')!.run({}, new AbortController().signal, 10)).text;
 const opened: string[] = [];
@@ -168,17 +210,34 @@ try {
   // 8) yetkilendirme sunucusu reddederse hata; iptal edilirse geri dönüş portu kapanır
   await logoutMcp('secure');
   await sync();
-  await assert.rejects(loginMcp('secure', async url => {
-    const u = new URL(url);
-    await fetch(`${redirectOf(url).origin}/callback?error=access_denied&error_description=Kullan%C4%B1c%C4%B1+reddetti&state=${u.searchParams.get('state')}`);
-  }), /Giriş başarısız: access_denied: Kullanıcı reddetti/);
+  await assert.rejects(
+    loginMcp('secure', async url => {
+      const u = new URL(url);
+      await fetch(`${redirectOf(url).origin}/callback?error=access_denied&error_description=Kullan%C4%B1c%C4%B1+reddetti&state=${u.searchParams.get('state')}`);
+    }),
+    /Giriş başarısız: access_denied: Kullanıcı reddetti/,
+  );
   const ac = new AbortController();
   let cbOrigin = '';
-  await assert.rejects(loginMcp('secure', url => { cbOrigin = redirectOf(url).origin; setTimeout(() => ac.abort(), 50); }, ac.signal), /iptal/);
+  await assert.rejects(
+    loginMcp(
+      'secure',
+      url => {
+        cbOrigin = redirectOf(url).origin;
+        setTimeout(() => ac.abort(), 50);
+      },
+      ac.signal,
+    ),
+    /iptal/,
+  );
   await assert.rejects(fetch(`${cbOrigin}/callback`), 'iptalden sonra port kapalı');
 
   // 9) önceden kaydedilmiş istemci + sabit geri dönüş portu: dinamik kayıt yapılmaz
-  await provider.clientsStore.registerClient({ client_id: 'sabit', redirect_uris: [`http://localhost:${fixedPort}/callback`], token_endpoint_auth_method: 'none' } as any);
+  await provider.clientsStore.registerClient({
+    client_id: 'sabit',
+    redirect_uris: [`http://localhost:${fixedPort}/callback`],
+    token_endpoint_auth_method: 'none',
+  } as any);
   const clients = clientCount();
   assert.equal((await sync()).fixed.state, 'needs-auth');
   await loginMcp('fixed', browser);

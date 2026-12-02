@@ -28,10 +28,17 @@ export const AgentSettings: React.FC<Props> = ({ settings, onUpdate, onRunInTerm
       const r = await window.sagentAPI.acpAgents(force);
       setAgents(r.agents);
       setError(r.error ?? '');
-    } finally { setBusy(''); }
+    } finally {
+      setBusy('');
+    }
   };
-  useEffect(() => { load(); }, [settings.acpAgents]);
-  useEffect(() => { setMethods(null); setAuthMsg(''); }, [id]);
+  useEffect(() => {
+    load();
+  }, [settings.acpAgents]);
+  useEffect(() => {
+    setMethods(null);
+    setAuthMsg('');
+  }, [id]);
 
   const showMethods = async () => {
     setBusy(t('Ajan başlatılıyor… (ilk seferde indirilir)'));
@@ -39,8 +46,13 @@ export const AgentSettings: React.FC<Props> = ({ settings, onUpdate, onRunInTerm
     try {
       const r = await window.sagentAPI.acpAuthMethods(id);
       if (r.error) setAuthMsg(r.error);
-      else { setMethods(r.methods); if (!r.methods.length) setAuthMsg(t('Bu ajan giriş yöntemi bildirmiyor; kendi ayarlarını (ortam değişkeni, CLI girişi) kullanır.')); }
-    } finally { setBusy(''); }
+      else {
+        setMethods(r.methods);
+        if (!r.methods.length) setAuthMsg(t('Bu ajan giriş yöntemi bildirmiyor; kendi ayarlarını (ortam değişkeni, CLI girişi) kullanır.'));
+      }
+    } finally {
+      setBusy('');
+    }
   };
   const auth = async (m: AcpAuthMethod) => {
     setBusy(m.terminal ? '' : t('Giriş yapılıyor… (tarayıcı açılabilir)'));
@@ -50,7 +62,9 @@ export const AgentSettings: React.FC<Props> = ({ settings, onUpdate, onRunInTerm
       if (r.error) setAuthMsg(r.error);
       else if (r.command) onRunInTerminal(r.command);
       else setAuthMsg(t('Giriş yapıldı.'));
-    } finally { setBusy(''); }
+    } finally {
+      setBusy('');
+    }
   };
 
   return (
@@ -60,24 +74,37 @@ export const AgentSettings: React.FC<Props> = ({ settings, onUpdate, onRunInTerm
         <select className="settings-input" value={id} onChange={e => onUpdate('chatAgent', e.target.value)}>
           <option value="">{t('Sagent (seçili model)')}</option>
           {id && !sel && <option value={id}>{id}</option>}
-          {agents?.map(a => <option key={a.id} value={a.id}>{a.name}{a.version ? ` ${a.version}` : ''}</option>)}
+          {agents?.map(a => (
+            <option key={a.id} value={a.id}>
+              {a.name}
+              {a.version ? ` ${a.version}` : ''}
+            </option>
+          ))}
         </select>
         <span className="settings-hint">
-          {sel?.description ?? t('Dış ajanlar (ACP) kendi modelleri, araçları ve MCP sunucularıyla çalışır; Sagent onay kartlarını, dosya değişikliklerini ve geri almayı yönetir.')}
+          {sel?.description ??
+            t(
+              'Dış ajanlar (ACP) kendi modelleri, araçları ve MCP sunucularıyla çalışır; Sagent onay kartlarını, dosya değişikliklerini ve geri almayı yönetir.',
+            )}
         </span>
         {id && (
           <div className="permission-actions" style={{ marginTop: 8 }}>
-            <button className="perm-btn" disabled={!!busy} onClick={showMethods}>{t('Giriş yap…')}</button>
+            <button className="perm-btn" disabled={!!busy} onClick={showMethods}>
+              {t('Giriş yap…')}
+            </button>
             {methods?.map(m => (
               <button key={m.id} className="perm-btn perm-btn--primary" disabled={!!busy} title={m.description} onClick={() => auth(m)}>
-                {m.name}{m.terminal ? t(' (terminal)') : ''}
+                {m.name}
+                {m.terminal ? t(' (terminal)') : ''}
               </button>
             ))}
           </div>
         )}
         {busy && <span className="settings-hint">{busy}</span>}
         {authMsg && <pre className="mcp-error">{authMsg}</pre>}
-        <button className="perm-btn" style={{ marginTop: 8, alignSelf: 'flex-start' }} disabled={!!busy} onClick={() => load(true)}>{t('Kayıt defterini yenile')}</button>
+        <button className="perm-btn" style={{ marginTop: 8, alignSelf: 'flex-start' }} disabled={!!busy} onClick={() => load(true)}>
+          {t('Kayıt defterini yenile')}
+        </button>
         {error && <span className="settings-hint mcp-error">{error}</span>}
       </div>
 
@@ -87,11 +114,15 @@ export const AgentSettings: React.FC<Props> = ({ settings, onUpdate, onRunInTerm
           className="settings-input mcp-config"
           value={config}
           onChange={e => setConfig(e.target.value)}
-          onBlur={() => { if (config !== (settings.acpAgents ?? '')) onUpdate('acpAgents', config); }}
+          onBlur={() => {
+            if (config !== (settings.acpAgents ?? '')) onUpdate('acpAgents', config);
+          }}
           placeholder={EXAMPLE}
           spellCheck={false}
         />
-        <span className="settings-hint">{t('ACP konuşan herhangi bir komut (Zed agent_servers biçimi). Kayıt defterindeki ajanlar npx/uvx ile ya da ilk kullanımda indirilerek çalışır.')}</span>
+        <span className="settings-hint">
+          {t('ACP konuşan herhangi bir komut (Zed agent_servers biçimi). Kayıt defterindeki ajanlar npx/uvx ile ya da ilk kullanımda indirilerek çalışır.')}
+        </span>
       </div>
     </>
   );

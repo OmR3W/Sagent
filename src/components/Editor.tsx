@@ -28,7 +28,11 @@ export interface EditorHandle {
   review(files: { path: string; text: string | null }[]): Promise<number>;
 }
 
-interface Tab { path: string; dirty: boolean; conflict: boolean }
+interface Tab {
+  path: string;
+  dirty: boolean;
+  conflict: boolean;
+}
 
 interface Props {
   ref: React.Ref<EditorHandle>;
@@ -125,7 +129,25 @@ function hunkNode(removed: string[], font: monaco.editor.FontInfo, accept: () =>
   return node;
 }
 
-export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onShow, onContextChange, onCursor, onError, trackChanges, autocomplete, nextEdit, formatOnSave, vim, breakpoints, pausedAt, onBreakpoints }) => {
+export const Editor: React.FC<Props> = ({
+  ref,
+  root,
+  roots,
+  tabsHost,
+  shown,
+  onShow,
+  onContextChange,
+  onCursor,
+  onError,
+  trackChanges,
+  autocomplete,
+  nextEdit,
+  formatOnSave,
+  vim,
+  breakpoints,
+  pausedAt,
+  onBreakpoints,
+}) => {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const [diffCount, setDiffCount] = useState(0);
@@ -142,7 +164,20 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
   /** Diskteki son bilinen içerik ve kaydedildiği andaki sürüm: kirli mi, dışarıdan mı değişti? */
   const disk = useRef(new Map<string, { text: string; version: number }>());
   const views = useRef(new Map<string, monaco.editor.ICodeEditorViewState | null>());
-  const cb = useRef({ onContextChange, onCursor, onError, root, trackChanges, autocomplete, nextEdit, formatOnSave, breakpoints, pausedAt, onBreakpoints, roots });
+  const cb = useRef({
+    onContextChange,
+    onCursor,
+    onError,
+    root,
+    trackChanges,
+    autocomplete,
+    nextEdit,
+    formatOnSave,
+    breakpoints,
+    pausedAt,
+    onBreakpoints,
+    roots,
+  });
   cb.current = { onContextChange, onCursor, onError, root, trackChanges, autocomplete, nextEdit, formatOnSave, breakpoints, pausedAt, onBreakpoints, roots };
   const lastReport = useRef('');
   /** Gözden geçirilmemiş değişikliklerin tabanı (satırlar); fark = taban → şimdiki içerik. */
@@ -170,7 +205,9 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
   const box2 = useRef<HTMLDivElement>(null);
   const editor2 = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
 
-  useEffect(() => { if (!trackChanges) trackEnded.current = Date.now(); }, [trackChanges]);
+  useEffect(() => {
+    if (!trackChanges) trackEnded.current = Date.now();
+  }, [trackChanges]);
 
   const isDirty = (p: string) => {
     const m = modelOf(p);
@@ -188,7 +225,8 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
     return { path: p, startLine: sel.startLineNumber, endLine: sel.endLineNumber, text: m.getValueInRange(sel).slice(0, MAX_SELECTION) };
   };
   const report = () => {
-    const pos = editor.current?.getPosition(), m = activeRef.current && modelOf(activeRef.current);
+    const pos = editor.current?.getPosition(),
+      m = activeRef.current && modelOf(activeRef.current);
     cb.current.onCursor?.(pos && m ? { line: pos.lineNumber, col: pos.column, lang: m.getLanguageId() } : null);
     const c = context();
     const key = c ? `${c.path}:${c.startLine ?? ''}-${c.endLine ?? ''}` : '';
@@ -205,35 +243,55 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
     if (!ed) return;
     const hunks = m && base ? diffLines(base, linesOf(m)) : [];
     if (p && base && !hunks.length) bases.current.delete(p);
-    decos.current?.set(hunks.filter(h => h.b1 > h.b0).map(h => ({
-      range: new monaco.Range(h.b0 + 1, 1, h.b1, 1),
-      options: { description: 'sagent-diff', isWholeLine: true, className: 'diff-added', linesDecorationsClassName: 'diff-added-gutter' },
-    })));
+    decos.current?.set(
+      hunks
+        .filter(h => h.b1 > h.b0)
+        .map(h => ({
+          range: new monaco.Range(h.b0 + 1, 1, h.b1, 1),
+          options: { description: 'sagent-diff', isWholeLine: true, className: 'diff-added', linesDecorationsClassName: 'diff-added-gutter' },
+        })),
+    );
     const font = ed.getOption(monaco.editor.EditorOption.fontInfo);
     ed.changeViewZones(acc => {
       zones.current.forEach(z => acc.removeZone(z));
-      zones.current = hunks.map((h, i) => acc.addZone({
-        afterLineNumber: h.b0,
-        heightInLines: Math.max(1, h.a1 - h.a0),
-        domNode: hunkNode(base!.slice(h.a0, h.a1), font, () => settle((_, k) => k === i, true), () => settle((_, k) => k === i, false)),
-      }));
+      zones.current = hunks.map((h, i) =>
+        acc.addZone({
+          afterLineNumber: h.b0,
+          heightInLines: Math.max(1, h.a1 - h.a0),
+          domNode: hunkNode(
+            base!.slice(h.a0, h.a1),
+            font,
+            () => settle((_, k) => k === i, true),
+            () => settle((_, k) => k === i, false),
+          ),
+        }),
+      );
     });
     setDiffCount(hunks.length);
-    const keys = [...bases.current.keys()], i = p ? keys.indexOf(p) : -1;
-    setOthers([...keys.slice(i + 1), ...keys.slice(0, Math.max(0, i))].filter(q => {
-      const qm = modelOf(q);
-      return qm && diffLines(bases.current.get(q)!, linesOf(qm)).length;
-    }));
+    const keys = [...bases.current.keys()],
+      i = p ? keys.indexOf(p) : -1;
+    setOthers(
+      [...keys.slice(i + 1), ...keys.slice(0, Math.max(0, i))].filter(q => {
+        const qm = modelOf(q);
+        return qm && diffLines(bases.current.get(q)!, linesOf(qm)).length;
+      }),
+    );
   };
 
   /** Önceki / sonraki farka git; from verilirse o satırdan aranır (0 = ilk fark). */
   const jump = (dir: 1 | -1, from?: number) => {
-    const ed = editor.current, p = activeRef.current, m = p ? modelOf(p) : null, base = p ? bases.current.get(p) : undefined;
+    const ed = editor.current,
+      p = activeRef.current,
+      m = p ? modelOf(p) : null,
+      base = p ? bases.current.get(p) : undefined;
     if (!ed || !m || !base) return;
     const line = from ?? ed.getPosition()?.lineNumber ?? 0;
     const at = diffLines(base, linesOf(m)).map(h => Math.max(1, h.b1 > h.b0 ? h.b0 + 1 : h.b0));
     const t = dir > 0 ? at.find(l => l > line) : at.findLast(l => l < line);
-    if (t) { ed.setPosition({ lineNumber: t, column: 1 }); ed.revealLineInCenter(t); }
+    if (t) {
+      ed.setPosition({ lineNumber: t, column: 1 });
+      ed.revealLineInCenter(t);
+    }
   };
   const nextFile = () => {
     if (!others[0]) return;
@@ -250,24 +308,32 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
     }
     const m = activeRef.current ? modelOf(activeRef.current) : null;
     const base = activeRef.current ? gitBase.current.get(activeRef.current) : null;
-    gutter.current?.set(m && base ? diffLines(base, m.getLinesContent()).map(h => ({
-      range: h.b1 > h.b0 ? new monaco.Range(h.b0 + 1, 1, h.b1, 1) : new monaco.Range(Math.max(1, h.b0), 1, Math.max(1, h.b0), 1),
-      options: { description: 'sagent-git', linesDecorationsClassName: h.a1 === h.a0 ? 'git-added' : h.b1 === h.b0 ? 'git-deleted' : 'git-modified' },
-    })) : []);
+    gutter.current?.set(
+      m && base
+        ? diffLines(base, m.getLinesContent()).map(h => ({
+            range: h.b1 > h.b0 ? new monaco.Range(h.b0 + 1, 1, h.b1, 1) : new monaco.Range(Math.max(1, h.b0), 1, Math.max(1, h.b0), 1),
+            options: { description: 'sagent-git', linesDecorationsClassName: h.a1 === h.a0 ? 'git-added' : h.b1 === h.b0 ? 'git-deleted' : 'git-modified' },
+          }))
+        : [],
+    );
   };
 
   /** Merge conflict blokları: renkli bölümler ve her bloğun üstünde çözüm düğmeleri. */
   const renderConflicts = () => {
-    const ed = editor.current, m = activeRef.current ? modelOf(activeRef.current) : null;
+    const ed = editor.current,
+      m = activeRef.current ? modelOf(activeRef.current) : null;
     if (!ed) return;
     const cs = m ? parseConflicts(m.getLinesContent()) : [];
-    const deco = (from: number, to: number, className: string) => (to > from ? [{ range: new monaco.Range(from + 1, 1, to, 1), options: { description: 'sagent-conflict', isWholeLine: true, className } }] : []);
-    conflictDecos.current?.set(cs.flatMap(c => [
-      ...[c.start, c.mid, c.end, ...(c.base >= 0 ? [c.base] : [])].flatMap(l => deco(l, l + 1, 'cf-marker')),
-      ...deco(c.start + 1, c.base >= 0 ? c.base : c.mid, 'cf-ours'),
-      ...(c.base >= 0 ? deco(c.base + 1, c.mid, 'cf-base') : []),
-      ...deco(c.mid + 1, c.end, 'cf-theirs'),
-    ]));
+    const deco = (from: number, to: number, className: string) =>
+      to > from ? [{ range: new monaco.Range(from + 1, 1, to, 1), options: { description: 'sagent-conflict', isWholeLine: true, className } }] : [];
+    conflictDecos.current?.set(
+      cs.flatMap(c => [
+        ...[c.start, c.mid, c.end, ...(c.base >= 0 ? [c.base] : [])].flatMap(l => deco(l, l + 1, 'cf-marker')),
+        ...deco(c.start + 1, c.base >= 0 ? c.base : c.mid, 'cf-ours'),
+        ...(c.base >= 0 ? deco(c.base + 1, c.mid, 'cf-base') : []),
+        ...deco(c.mid + 1, c.end, 'cf-theirs'),
+      ]),
+    );
     ed.changeViewZones(acc => {
       conflictZones.current.forEach(z => acc.removeZone(z));
       conflictZones.current = cs.map((c, i) => {
@@ -284,7 +350,9 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
   };
 
   const resolveConflict = async (i: number, pick: Pick | 'ai', node?: HTMLElement) => {
-    const ed = editor.current, p = activeRef.current, m = p ? modelOf(p) : null;
+    const ed = editor.current,
+      p = activeRef.current,
+      m = p ? modelOf(p) : null;
     const c = m && parseConflicts(m.getLinesContent())[i];
     if (!ed || !p || !m || !c) return;
     const block = m.getValueInRange(lineRange(m, c.start + 1, c.end + 1));
@@ -293,14 +361,22 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
       node!.textContent = t('AI çözüyor…');
       const last = m.getLineCount();
       const res = await window.sagentAPI.inlineEdit({
-        path: relPath(cb.current.root, p), language: m.getLanguageId(),
+        path: relPath(cb.current.root, p),
+        language: m.getLanguageId(),
         before: m.getValueInRange(new monaco.Range(Math.max(1, c.start - 59), 1, c.start + 1, 1)).slice(-6000),
         selection: block,
         after: c.end + 1 < last ? m.getValueInRange(lineRange(m, c.end + 2, Math.min(last, c.end + 31))).slice(0, 3000) : '',
-        instruction: 'Resolve this git merge conflict. Keep the intent of both sides and remove every conflict marker line (<<<<<<<, |||||||, =======, >>>>>>>).',
+        instruction:
+          'Resolve this git merge conflict. Keep the intent of both sides and remove every conflict marker line (<<<<<<<, |||||||, =======, >>>>>>>).',
       });
       const fresh = modelOf(p) === m ? parseConflicts(m.getLinesContent())[i] : undefined;
-      const err = res.error ?? (typeof res.text !== 'string' ? t('Durduruldu.') : parseConflicts(res.text.split(/\r?\n/)).length || /^(<{7}|={7}|>{7})/m.test(res.text) ? t('Model çakışma işaretlerini bırakmış; elle çöz ya da yeniden dene.') : null);
+      const err =
+        res.error ??
+        (typeof res.text !== 'string'
+          ? t('Durduruldu.')
+          : parseConflicts(res.text.split(/\r?\n/)).length || /^(<{7}|={7}|>{7})/m.test(res.text)
+            ? t('Model çakışma işaretlerini bırakmış; elle çöz ya da yeniden dene.')
+            : null);
       if (err || !fresh || m.getValueInRange(lineRange(m, fresh.start + 1, fresh.end + 1)) !== block) {
         if (err) cb.current.onError(t('AI ile çözülemedi: {0}', err));
         renderConflicts();
@@ -321,14 +397,22 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
   const renderDebug = () => {
     const p = activeRef.current;
     const { breakpoints: bps, pausedAt: at } = cb.current;
-    bpDecos.current?.set((p ? bps[p] ?? [] : []).map(line => ({
-      range: new monaco.Range(line, 1, line, 1),
-      options: { description: 'sagent-bp', glyphMarginClassName: 'debug-bp', stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges },
-    })));
-    pausedDeco.current?.set(p && at && samePath(at.file, p) ? [{
-      range: new monaco.Range(at.line, 1, at.line, 1),
-      options: { isWholeLine: true, className: 'debug-paused-line', glyphMarginClassName: 'debug-paused' },
-    }] : []);
+    bpDecos.current?.set(
+      (p ? (bps[p] ?? []) : []).map(line => ({
+        range: new monaco.Range(line, 1, line, 1),
+        options: { description: 'sagent-bp', glyphMarginClassName: 'debug-bp', stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges },
+      })),
+    );
+    pausedDeco.current?.set(
+      p && at && samePath(at.file, p)
+        ? [
+            {
+              range: new monaco.Range(at.line, 1, at.line, 1),
+              options: { isWholeLine: true, className: 'debug-paused-line', glyphMarginClassName: 'debug-paused' },
+            },
+          ]
+        : [],
+    );
   };
 
   const toggleBreakpoint = (line: number) => {
@@ -347,7 +431,10 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
     const cur = linesOf(m);
     const hs = diffLines(base, cur).filter(pick).reverse(); // sondan başa: önceki indeksler kaymaz
     if (accept) {
-      bases.current.set(p, hs.reduce((b, h) => [...b.slice(0, h.a0), ...cur.slice(h.b0, h.b1), ...b.slice(h.a1)], base));
+      bases.current.set(
+        p,
+        hs.reduce((b, h) => [...b.slice(0, h.a0), ...cur.slice(h.b0, h.b1), ...b.slice(h.a1)], base),
+      );
     } else {
       const wasClean = !isDirty(p);
       applyDiskText(m, hs.reduce((c, h) => [...c.slice(0, h.b0), ...base.slice(h.a0, h.a1), ...c.slice(h.b1)], cur).join(m.getEOL()));
@@ -362,7 +449,10 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
     const p = activeRef.current;
     const m = p ? modelOf(p) : null;
     if (!ed || !p || !m) return;
-    if (closePrompt.current) { closePrompt.current(); return; }
+    if (closePrompt.current) {
+      closePrompt.current();
+      return;
+    }
     const sel = ed.getSelection()!;
     const start = sel.startLineNumber;
     const end = Math.max(start, sel.endLineNumber - (sel.endColumn === 1 && sel.endLineNumber > start ? 1 : 0));
@@ -385,7 +475,12 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
       ed.pushUndoStop();
       track.set([{ range: lineRange(m, r.startLineNumber, r.startLineNumber + text.split('\n').length - 1), options: TRACK }]);
     };
-    const revert = () => { if (original !== null) { replace(original); original = null; } };
+    const revert = () => {
+      if (original !== null) {
+        replace(original);
+        original = null;
+      }
+    };
     const close = () => {
       closePrompt.current = null;
       if (busy) window.sagentAPI.inlineEditStop();
@@ -396,15 +491,23 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
     };
     closePrompt.current = close;
     node.append(input, button('✕', close, t('Kapat (değişiklik farkta kalır)')), hint);
-    ed.changeViewZones(acc => { zone = acc.addZone({ afterLineNumber: start - 1, heightInPx: 56, domNode: node }); });
+    ed.changeViewZones(acc => {
+      zone = acc.addZone({ afterLineNumber: start - 1, heightInPx: 56, domNode: node });
+    });
 
     input.addEventListener('keydown', async e => {
       e.stopPropagation(); // editörün kısayolları yazılanı yakalamasın
-      if (e.key === 'Escape') { e.preventDefault(); revert(); close(); return; }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        revert();
+        close();
+        return;
+      }
       if (e.key !== 'Enter' || busy) return;
       e.preventDefault();
       const instruction = input.value.trim();
-      if (!instruction) { // boş Enter: sonucu kabul et
+      if (!instruction) {
+        // boş Enter: sonucu kabul et
         if (original === null) return;
         const r = track.getRange(0)!;
         settle(h => h.b0 < r.endLineNumber && Math.max(h.b1, h.b0 + 1) >= r.startLineNumber, true);
@@ -428,7 +531,10 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
       busy = false;
       input.readOnly = false;
       if (closePrompt.current !== close) return; // bu arada kapatıldı
-      if (res.error) { hint.textContent = res.error; return; }
+      if (res.error) {
+        hint.textContent = res.error;
+        return;
+      }
       if (typeof res.text !== 'string') return;
       if (!bases.current.has(p)) bases.current.set(p, linesOf(m));
       original = m.getValueInRange(track.getRange(0)!);
@@ -465,7 +571,10 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
     const ed = editor2.current!;
     ed.setModel(modelOf(p));
     setSplit(p);
-    if (at) { ed.setSelection(at); ed.revealRangeInCenterIfOutsideViewport(at); }
+    if (at) {
+      ed.setSelection(at);
+      ed.revealRangeInCenterIfOutsideViewport(at);
+    }
     requestAnimationFrame(() => ed.focus());
   };
 
@@ -474,8 +583,12 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
     const p = tabsRef.current.find(t => samePath(t.path, path))?.path ?? path;
     if (!modelOf(p) || isPreview(p)) {
       const res = await window.sagentAPI.readFile(p);
-      if (res.error) { cb.current.onError(t('{0} açılamadı: {1}', baseName(p), res.error)); return null; }
-      if (!modelOf(p) || isPreview(p)) { // okurken ikinci kez açılmış olabilir
+      if (res.error) {
+        cb.current.onError(t('{0} açılamadı: {1}', baseName(p), res.error));
+        return null;
+      }
+      if (!modelOf(p) || isPreview(p)) {
+        // okurken ikinci kez açılmış olabilir
         modelOf(p)?.dispose(); // gözat penceresinin önizlemesi yerine gerçek sekme
         const m = monaco.editor.createModel(res.content, undefined, monaco.Uri.file(p));
         disk.current.set(p, { text: res.content, version: m.getAlternativeVersionId() });
@@ -488,7 +601,10 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
   const open = async (path: string, at?: monaco.IRange) => {
     const p = await load(path);
     if (!p) return;
-    if (groupRef.current === 2 && editor2.current) { showRight(p, at); return; }
+    if (groupRef.current === 2 && editor2.current) {
+      showRight(p, at);
+      return;
+    }
     activate(p);
     if (at) {
       editor.current?.setSelection(at);
@@ -519,7 +635,8 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
 
   const closeAll = () => {
     const dirty = tabsRef.current.filter(t => isDirty(t.path));
-    if (dirty.length && !window.confirm(t('Kaydedilmemiş dosyalar var ({0}). Değişiklikler atılsın mı?', dirty.map(t => baseName(t.path)).join(', ')))) return false;
+    if (dirty.length && !window.confirm(t('Kaydedilmemiş dosyalar var ({0}). Değişiklikler atılsın mı?', dirty.map(t => baseName(t.path)).join(', '))))
+      return false;
     activeRef.current = null;
     activate(null);
     tabsRef.current.forEach(t => dispose(t.path));
@@ -533,8 +650,11 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
   const save = async (p = activeRef.current) => {
     const m = p && modelOf(p);
     if (!p || !m) return;
-    if (tabsRef.current.find(t => t.path === p)?.conflict
-      && !window.confirm(t('{0} bu arada diskte değişti (ajan ya da başka bir program). Senin sürümün üzerine yazılsın mı?', baseName(p)))) return;
+    if (
+      tabsRef.current.find(t => t.path === p)?.conflict &&
+      !window.confirm(t('{0} bu arada diskte değişti (ajan ya da başka bir program). Senin sürümün üzerine yazılsın mı?', baseName(p)))
+    )
+      return;
     const text = m.getValue();
     const version = m.getAlternativeVersionId();
     const prev = disk.current.get(p);
@@ -600,7 +720,10 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
         if (diffLines(bases.current.get(p)!, linesOf(modelOf(p)!)).length) ready.push(p);
         else bases.current.delete(p);
       }
-      if (ready[0]) { activate(ready[0]); jump(1, 0); }
+      if (ready[0]) {
+        activate(ready[0]);
+        jump(1, 0);
+      }
       return ready.length;
     },
   }));
@@ -619,14 +742,29 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
       if (cb.current.formatOnSave) await ed.getAction('editor.action.formatDocument')?.run();
       save();
     });
-    ed.addAction({ id: 'sagent.mdPreview', label: t('Sagent: Markdown önizleme'), keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyV], run: () => setMdPreview(v => !v) });
-    ed.addAction({ id: 'sagent.inlineEdit', label: t('Sagent: Satır içi düzenle'), keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK], run: inlineEdit });
-    let redraw: ReturnType<typeof setTimeout> | undefined, regutter: ReturnType<typeof setTimeout> | undefined, reblame: ReturnType<typeof setTimeout> | undefined;
+    ed.addAction({
+      id: 'sagent.mdPreview',
+      label: t('Sagent: Markdown önizleme'),
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyV],
+      run: () => setMdPreview(v => !v),
+    });
+    ed.addAction({
+      id: 'sagent.inlineEdit',
+      label: t('Sagent: Satır içi düzenle'),
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK],
+      run: inlineEdit,
+    });
+    let redraw: ReturnType<typeof setTimeout> | undefined,
+      regutter: ReturnType<typeof setTimeout> | undefined,
+      reblame: ReturnType<typeof setTimeout> | undefined;
     // Satır blame: imleç satırının sonunda soluk yazar · zaman · commit özeti (kaydedilmemiş metinle: --contents -).
     const blame = ed.createDecorationsCollection();
     let blameKey = '';
     const showBlame = async () => {
-      const p = activeRef.current, m = ed.getModel(), line = ed.getPosition()?.lineNumber, r = cb.current.root;
+      const p = activeRef.current,
+        m = ed.getModel(),
+        line = ed.getPosition()?.lineNumber,
+        r = cb.current.root;
       if (!p || !m || !line || !r) return;
       const key = `${p}:${line}:${m.getVersionId()}`;
       blameKey = key;
@@ -634,9 +772,16 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
       if (blameKey !== key || !res.ok) return;
       const b = blameLine(res.out);
       const days = b && Math.floor((Date.now() - b.time) / 86_400_000);
-      const text = !b ? t('Commit edilmemiş') : `${b.author}, ${days! < 1 ? t('bugün') : days! < 30 ? t('{0} gün önce', days) : new Date(b.time).toLocaleDateString()} · ${b.summary}`;
+      const text = !b
+        ? t('Commit edilmemiş')
+        : `${b.author}, ${days! < 1 ? t('bugün') : days! < 30 ? t('{0} gün önce', days) : new Date(b.time).toLocaleDateString()} · ${b.summary}`;
       const end = m.getLineMaxColumn(line);
-      blame.set([{ range: new monaco.Range(line, end, line, end), options: { showIfCollapsed: true, after: { content: `    ${text}`, inlineClassName: 'blame-ghost' } } }]);
+      blame.set([
+        {
+          range: new monaco.Range(line, end, line, end),
+          options: { showIfCollapsed: true, after: { content: `    ${text}`, inlineClassName: 'blame-ghost' } },
+        },
+      ]);
     };
     const nextEdit = new monaco.Emitter<void>();
     const subs = [
@@ -645,13 +790,21 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
         const p = activeRef.current;
         if (!p) return;
         // ponytail: her değişiklikte tam metin kopyası; çok büyük dosyada yavaşlarsa değişiklik olaylarından fark biriktir
-        const h = hist.current, now = Date.now();
+        const h = hist.current,
+          now = Date.now();
         if (now - h.at > 60_000) h.base = h.prev; // bir dakika sessizlik = yeni düzenleme oturumu
         h.prev = ed.getValue();
         h.at = now;
-        if (bases.current.has(p)) { clearTimeout(redraw); redraw = setTimeout(renderDiff, 150); }
+        if (bases.current.has(p)) {
+          clearTimeout(redraw);
+          redraw = setTimeout(renderDiff, 150);
+        }
         clearTimeout(regutter);
-        regutter = setTimeout(() => { renderGutter(); renderConflicts(); if (isMd(p)) setMdTick(n => n + 1); }, 250);
+        regutter = setTimeout(() => {
+          renderGutter();
+          renderConflicts();
+          if (isMd(p)) setMdTick(n => n + 1);
+        }, 250);
         // Satır eklenip silinince kesme noktaları dekorasyonla birlikte kayar
         const lines = [...new Set(bpDecos.current!.getRanges().map(r => r.startLineNumber))].sort((a, b) => a - b);
         if (lines.join() !== (cb.current.breakpoints[p] ?? []).join()) cb.current.onBreakpoints(p, lines);
@@ -660,12 +813,19 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
         if (e.target.type === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN && e.target.position) toggleBreakpoint(e.target.position.lineNumber);
       }),
       // Arka plandaki sekmeler de değişebilir (yeniden adlandırma, projede değiştir): kirli işareti her modelde.
-      monaco.editor.onDidCreateModel(m => m.onDidChangeContent(() => {
-        const t = tabsRef.current.find(x => modelOf(x.path) === m);
-        if (t) patchTab(t.path, { dirty: isDirty(t.path) });
-      })),
+      monaco.editor.onDidCreateModel(m =>
+        m.onDidChangeContent(() => {
+          const t = tabsRef.current.find(x => modelOf(x.path) === m);
+          if (t) patchTab(t.path, { dirty: isDirty(t.path) });
+        }),
+      ),
       ed.onDidChangeCursorSelection(report),
-      ed.onDidChangeCursorPosition(() => { blame.clear(); blameKey = ''; clearTimeout(reblame); reblame = setTimeout(showBlame, 400); }),
+      ed.onDidChangeCursorPosition(() => {
+        blame.clear();
+        blameKey = '';
+        clearTimeout(reblame);
+        reblame = setTimeout(showBlame, 400);
+      }),
       ed.onDidFocusEditorText(() => setGroup(1)),
       // Tab önerisi: satır sonunda (ya da sadece kapanış karakterlerinden önce) yazmaya ara verince istenir.
       // Öneri yoksa ve dosyada yakın zamanda düzenleme yapıldıysa sonraki düzenleme tahmini (Monaco satır içi düzenleme görünümü).
@@ -675,8 +835,14 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
           if (closePrompt.current) return none;
           const h = hist.current;
           const fim = ctx.includeInlineCompletions && cb.current.autocomplete && !/\w/.test(m.getLineContent(pos.lineNumber).slice(pos.column - 1));
-          const nes = ctx.includeInlineEdits && cb.current.nextEdit && h.path === activeRef.current && m === editor.current?.getModel()
-            && !!h.base && h.base !== h.prev && Date.now() - h.at < 60_000;
+          const nes =
+            ctx.includeInlineEdits &&
+            cb.current.nextEdit &&
+            h.path === activeRef.current &&
+            m === editor.current?.getModel() &&
+            !!h.base &&
+            h.base !== h.prev &&
+            Date.now() - h.at < 60_000;
           if (!fim && !nes) return none;
           await new Promise(r => setTimeout(r, 300));
           if (token.isCancellationRequested) return none;
@@ -686,26 +852,39 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
             const suffix = m.getValueInRange(new monaco.Range(pos.lineNumber, pos.column, last, m.getLineMaxColumn(last))).slice(0, 2000);
             const t0 = performance.now();
             const res: { text: string; error?: string } = await window.sagentAPI.complete(prefix, suffix);
-            if (res.error && res.error !== warned.current) { warned.current = res.error; cb.current.onError(res.error); }
+            if (res.error && res.error !== warned.current) {
+              warned.current = res.error;
+              cb.current.onError(res.error);
+            }
             if (token.isCancellationRequested) return none;
             if (!res.error) recordTab('fim', { requests: 1, ms: performance.now() - t0 });
             if (res.text) return { items: [{ insertText: res.text, range: monaco.Range.fromPositions(pos) }] };
           }
           if (!nes) return none;
           // Bölge: imleç satırı ±10; bağlam: ±30 satır. Model yalnızca bölgeyi yeniden yazar.
-          const n = m.getLineCount(), r0 = Math.max(1, pos.lineNumber - 10), r1 = Math.min(n, pos.lineNumber + 10);
-          const c0 = Math.max(1, r0 - 20), c1 = Math.min(n, r1 + 20);
-          const at = m.getOffsetAt(pos), start = m.getOffsetAt({ lineNumber: r0, column: 1 }), end = m.getOffsetAt({ lineNumber: r1, column: m.getLineMaxColumn(r1) });
-          const text = m.getValue(), region = text.slice(start, end);
+          const n = m.getLineCount(),
+            r0 = Math.max(1, pos.lineNumber - 10),
+            r1 = Math.min(n, pos.lineNumber + 10);
+          const c0 = Math.max(1, r0 - 20),
+            c1 = Math.min(n, r1 + 20);
+          const at = m.getOffsetAt(pos),
+            start = m.getOffsetAt({ lineNumber: r0, column: 1 }),
+            end = m.getOffsetAt({ lineNumber: r1, column: m.getLineMaxColumn(r1) });
+          const text = m.getValue(),
+            region = text.slice(start, end);
           const t0 = performance.now();
           const res: { text: string | null; error?: string } = await window.sagentAPI.predictEdit({
-            path: relPath(cb.current.root, h.path), language: m.getLanguageId(),
+            path: relPath(cb.current.root, h.path),
+            language: m.getLanguageId(),
             history: hunkText(h.base.split('\n'), text.split('\n')).slice(-3000),
             before: m.getValueInRange(new monaco.Range(c0, 1, r0, 1)),
             region: `${text.slice(start, at)}<|cursor|>${text.slice(at, end)}`,
             after: m.getValueInRange(new monaco.Range(r1, m.getLineMaxColumn(r1), c1, m.getLineMaxColumn(c1))),
           });
-          if (res.error && res.error !== warned.current) { warned.current = res.error; cb.current.onError(res.error); }
+          if (res.error && res.error !== warned.current) {
+            warned.current = res.error;
+            cb.current.onError(res.error);
+          }
           if (token.isCancellationRequested || res.text == null) return none;
           recordTab('nes', { requests: 1, ms: performance.now() - t0 });
           const e = minimalEdit(region.trimEnd(), res.text.trimEnd());
@@ -716,11 +895,13 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
         },
         // Ölçüm; kabulde: yeni gelen tanımsız adlara tek seçenekli import, sonraki düzenleme hemen yeniden istenir (Tab ile ona atlanır)
         handleEndOfLifetime(_list, item, reason, life) {
-          const kind = item.isInlineEdit ? 'nes' : 'fim', ok = reason.kind === monaco.languages.InlineCompletionEndOfLifeReasonKind.Accepted;
+          const kind = item.isInlineEdit ? 'nes' : 'fim',
+            ok = reason.kind === monaco.languages.InlineCompletionEndOfLifeReasonKind.Accepted;
           if (life.shown || ok) recordTab(kind, { shown: 1, accepted: ok ? 1 : 0 });
           const m = editor.current?.getModel();
           if (!ok || !m || typeof item.insertText !== 'string' || !item.range) return;
-          const s = monaco.Range.lift(item.range).getStartPosition(), lines = item.insertText.split('\n');
+          const s = monaco.Range.lift(item.range).getStartPosition(),
+            lines = item.insertText.split('\n');
           autoImport(m, new monaco.Range(s.lineNumber, s.column, s.lineNumber + lines.length - 1, (lines.length > 1 ? 1 : s.column) + lines.at(-1)!.length));
           if (cb.current.nextEdit) setTimeout(() => nextEdit.fire(), 50);
         },
@@ -752,13 +933,20 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
       if (p) save(p);
     });
     const sub = ed.onDidFocusEditorText(() => setGroup(2));
-    return () => { sub.dispose(); ed.dispose(); editor2.current = null; };
+    return () => {
+      sub.dispose();
+      ed.dispose();
+      editor2.current = null;
+    };
   }, [splitOn]);
   useEffect(() => {
     const ed = editor2.current;
     if (!ed || split === false) return;
     const m = split ? modelOf(split) : null;
-    if (ed.getModel() !== m) { ed.setModel(m); if (m) requestAnimationFrame(() => ed.focus()); }
+    if (ed.getModel() !== m) {
+      ed.setModel(m);
+      if (m) requestAnimationFrame(() => ed.focus());
+    }
   }, [split]);
 
   useEffect(renderDebug, [breakpoints, pausedAt?.file, pausedAt?.line]);
@@ -768,38 +956,53 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
   useEffect(() => {
     const ed = editor.current;
     if (!vim || !ed) return;
-    let mode: { dispose(): void } | undefined, dead = false;
+    let mode: { dispose(): void } | undefined,
+      dead = false;
     import('monaco-vim').then(({ initVimMode, VimMode }) => {
       if (dead) return;
       (VimMode as any).Vim.defineEx('write', 'w', () => save());
       mode = initVimMode(ed, vimBar.current);
     });
-    return () => { dead = true; mode?.dispose(); };
+    return () => {
+      dead = true;
+      mode?.dispose();
+    };
   }, [vim]);
 
-  useEffect(() => window.sagentAPI.on('git-changed', () => { gitBase.current.clear(); renderGutter(); }), []);
+  useEffect(
+    () =>
+      window.sagentAPI.on('git-changed', () => {
+        gitBase.current.clear();
+        renderGutter();
+      }),
+    [],
+  );
 
   // Ajan ya da başka bir program açık dosyayı değiştirdi: kaydedilmemiş değişiklik yoksa yeniden yükle.
-  useEffect(() => window.sagentAPI.on('fs-changed', async (paths: string[]) => {
-    for (const { path: p } of tabsRef.current) {
-      if (!paths.some(c => samePath(c, p))) continue;
-      const res = await window.sagentAPI.readFile(p);
-      const known = disk.current.get(p);
-      const m = modelOf(p);
-      if (res.error || !known || !m || res.content === known.text) continue; // ponytail: silinen dosyanın sekmesi açık kalır; kaydetmek yeniden oluşturur
-      if (isDirty(p)) {
-        disk.current.set(p, { ...known, text: res.content });
-        patchTab(p, { conflict: true });
-      } else {
-        const tracking = cb.current.trackChanges || Date.now() - trackEnded.current < TRACK_GRACE_MS;
-        if (tracking && !bases.current.has(p)) bases.current.set(p, linesOf(m));
-        applyDiskText(m, res.content);
-        disk.current.set(p, { text: res.content, version: m.getAlternativeVersionId() });
-        patchTab(p, { dirty: false, conflict: false });
-        if (p === activeRef.current) renderDiff();
-      }
-    }
-  }), []);
+  useEffect(
+    () =>
+      window.sagentAPI.on('fs-changed', async (paths: string[]) => {
+        for (const { path: p } of tabsRef.current) {
+          if (!paths.some(c => samePath(c, p))) continue;
+          const res = await window.sagentAPI.readFile(p);
+          const known = disk.current.get(p);
+          const m = modelOf(p);
+          if (res.error || !known || !m || res.content === known.text) continue; // ponytail: silinen dosyanın sekmesi açık kalır; kaydetmek yeniden oluşturur
+          if (isDirty(p)) {
+            disk.current.set(p, { ...known, text: res.content });
+            patchTab(p, { conflict: true });
+          } else {
+            const tracking = cb.current.trackChanges || Date.now() - trackEnded.current < TRACK_GRACE_MS;
+            if (tracking && !bases.current.has(p)) bases.current.set(p, linesOf(m));
+            applyDiskText(m, res.content);
+            disk.current.set(p, { text: res.content, version: m.getAlternativeVersionId() });
+            patchTab(p, { dirty: false, conflict: false });
+            if (p === activeRef.current) renderDiff();
+          }
+        }
+      }),
+    [],
+  );
 
   const current = group === 2 && split !== false ? split : active;
   const pick = (p: string) => {
@@ -808,13 +1011,29 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
     else activate(p);
   };
   const fileTabs = tabs.map(tb => (
-    <span key={tb.path} className="ftab" onAuxClick={e => { if (e.button === 1) close(tb.path); }}>
+    <span
+      key={tb.path}
+      className="ftab"
+      onAuxClick={e => {
+        if (e.button === 1) close(tb.path);
+      }}
+    >
       <button className="tab" role="tab" aria-selected={shown && tb.path === current} onClick={() => pick(tb.path)} title={relPath(root, tb.path)}>
         {baseName(tb.path)}
-        {tb.dirty && <span className="dot" title={t('Kaydedilmedi')}>●</span>}
-        {tb.conflict && <span className="n w" title={t('Diskte değişti; kaydedersen üzerine yazılır')}>⚠</span>}
+        {tb.dirty && (
+          <span className="dot" title={t('Kaydedilmedi')}>
+            ●
+          </span>
+        )}
+        {tb.conflict && (
+          <span className="n w" title={t('Diskte değişti; kaydedersen üzerine yazılır')}>
+            ⚠
+          </span>
+        )}
       </button>
-      <button className="tx" onClick={() => close(tb.path)} title={t('Kapat')} aria-label={t('{0} kapat', baseName(tb.path))}>✕</button>
+      <button className="tx" onClick={() => close(tb.path)} title={t('Kapat')} aria-label={t('{0} kapat', baseName(tb.path))}>
+        ✕
+      </button>
     </span>
   ));
 
@@ -824,14 +1043,27 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
       {active && (diffCount > 0 || others.length > 0) && (
         <div className="edbar">
           <span className="sp">{diffCount ? t('Ajan bu dosyada {0} yeri değiştirdi', diffCount) : t('Bu dosyada incelenecek değişiklik kalmadı')}</span>
-          {diffCount > 0 && <>
-            <button className="b xs ghost" onClick={() => jump(-1)} title={t('Önceki değişiklik')} aria-label={t('Önceki değişiklik')}>‹</button>
-            <button className="b xs ghost" onClick={() => jump(1)} title={t('Sonraki değişiklik')} aria-label={t('Sonraki değişiklik')}>›</button>
-            <button className="b xs ghost" onClick={() => settle(() => true, false)}>{t('Tümünü geri al')}</button>
-            <button className="b xs" onClick={() => settle(() => true, true)}>{t('Tümünü kabul et')}</button>
-          </>}
+          {diffCount > 0 && (
+            <>
+              <button className="b xs ghost" onClick={() => jump(-1)} title={t('Önceki değişiklik')} aria-label={t('Önceki değişiklik')}>
+                ‹
+              </button>
+              <button className="b xs ghost" onClick={() => jump(1)} title={t('Sonraki değişiklik')} aria-label={t('Sonraki değişiklik')}>
+                ›
+              </button>
+              <button className="b xs ghost" onClick={() => settle(() => true, false)}>
+                {t('Tümünü geri al')}
+              </button>
+              <button className="b xs" onClick={() => settle(() => true, true)}>
+                {t('Tümünü kabul et')}
+              </button>
+            </>
+          )}
           {others.length > 0 && (
-            <button className="b xs ghost" onClick={nextFile} title={others.map(q => relPath(root, q)).join('\n')}>{t('Sonraki dosya (')}{others.length})</button>
+            <button className="b xs ghost" onClick={nextFile} title={others.map(q => relPath(root, q)).join('\n')}>
+              {t('Sonraki dosya (')}
+              {others.length})
+            </button>
           )}
         </div>
       )}
@@ -839,14 +1071,43 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
         <div className={`edgroup ${splitOn && group === 1 ? 'focus' : ''}`}>
           {active && (
             <div className="edpath crumbs" title={active}>
-              {relPath(root, active).split(/[\\/]/).map((s, i, all) => (i < all.length - 1
-                ? <span key={i}>{s}</span>
-                : <button key={i} className="crumb" onClick={() => { editor.current?.focus(); editor.current?.getAction('editor.action.quickOutline')?.run(); }} title={t('Dosyadaki semboller (Ctrl+Shift+O)')}>{s}</button>))}
+              {relPath(root, active)
+                .split(/[\\/]/)
+                .map((s, i, all) =>
+                  i < all.length - 1 ? (
+                    <span key={i}>{s}</span>
+                  ) : (
+                    <button
+                      key={i}
+                      className="crumb"
+                      onClick={() => {
+                        editor.current?.focus();
+                        editor.current?.getAction('editor.action.quickOutline')?.run();
+                      }}
+                      title={t('Dosyadaki semboller (Ctrl+Shift+O)')}
+                    >
+                      {s}
+                    </button>
+                  ),
+                )}
               {isMd(active) && (
-                <button className={`edact ${mdPreview ? 'on' : ''}`} aria-pressed={mdPreview} onClick={() => setMdPreview(v => !v)} title={t('Markdown önizleme (Ctrl+Shift+V)')}>{t('Önizle')}</button>
+                <button
+                  className={`edact ${mdPreview ? 'on' : ''}`}
+                  aria-pressed={mdPreview}
+                  onClick={() => setMdPreview(v => !v)}
+                  title={t('Markdown önizleme (Ctrl+Shift+V)')}
+                >
+                  {t('Önizle')}
+                </button>
               )}
               {/\.(html?|svg)$/i.test(active) && (
-                <button className="edact" onClick={() => void window.sagentAPI.browserPreview(active)} title={t('Tarayıcı panelinde canlı önizle: kaydettikçe yenilenir')}>{t('Önizle')}</button>
+                <button
+                  className="edact"
+                  onClick={() => void window.sagentAPI.browserPreview(active)}
+                  title={t('Tarayıcı panelinde canlı önizle: kaydettikçe yenilenir')}
+                >
+                  {t('Önizle')}
+                </button>
               )}
             </div>
           )}
@@ -854,16 +1115,34 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
             <div className="editor-body" ref={box} />
             {/* ponytail: göreli resim yolları çözülmez, kaydırma eşlenmez; README'lerde gerekirse dosya köküne göre src çevir */}
             {mdPreview && isMd(active) && (
-              <div className="md-preview assistant-text"><Markdown>{modelOf(active!)?.getValue() ?? ''}</Markdown></div>
+              <div className="md-preview assistant-text">
+                <Markdown>{modelOf(active!)?.getValue() ?? ''}</Markdown>
+              </div>
             )}
           </div>
           {vim && <div className="vim-bar" ref={vimBar} style={{ display: active ? undefined : 'none' }} />}
           {!active && (
             <div className="editor-empty">
               <div className="editor-empty-keys">
-                {([[t('Dosya aç'), 'Ctrl P'], ['Terminal', 'Ctrl `'], [t('Kaydet'), 'Ctrl S'], [t('Satır içi düzenle'), 'Ctrl K'],
-                  [t('Editörü böl'), 'Ctrl \\'], [t('Projede ara'), 'Ctrl Shift F'], ['Git', 'Ctrl Shift G']] as const).map(([label, keys]) => (
-                  <React.Fragment key={label}><span>{label}</span><div>{keys.split(' ').map(k => <kbd key={k}>{k}</kbd>)}</div></React.Fragment>
+                {(
+                  [
+                    [t('Dosya aç'), 'Ctrl P'],
+                    ['Terminal', 'Ctrl `'],
+                    [t('Kaydet'), 'Ctrl S'],
+                    [t('Satır içi düzenle'), 'Ctrl K'],
+                    [t('Editörü böl'), 'Ctrl \\'],
+                    [t('Projede ara'), 'Ctrl Shift F'],
+                    ['Git', 'Ctrl Shift G'],
+                  ] as const
+                ).map(([label, keys]) => (
+                  <React.Fragment key={label}>
+                    <span>{label}</span>
+                    <div>
+                      {keys.split(' ').map(k => (
+                        <kbd key={k}>{k}</kbd>
+                      ))}
+                    </div>
+                  </React.Fragment>
                 ))}
               </div>
             </div>
@@ -872,8 +1151,12 @@ export const Editor: React.FC<Props> = ({ ref, root, roots, tabsHost, shown, onS
         {splitOn && (
           <div className={`edgroup ${group === 2 ? 'focus' : ''}`}>
             <div className="edpath">
-              <span className="sp" title={split || undefined}>{split ? relPath(root, split) : t('Bir sekme seç ya da Ctrl+P ile dosya aç')}</span>
-              <button className="tx" onClick={toggleSplit} title={t('Bölmeyi kapat')} aria-label={t('Bölmeyi kapat')}>✕</button>
+              <span className="sp" title={split || undefined}>
+                {split ? relPath(root, split) : t('Bir sekme seç ya da Ctrl+P ile dosya aç')}
+              </span>
+              <button className="tx" onClick={toggleSplit} title={t('Bölmeyi kapat')} aria-label={t('Bölmeyi kapat')}>
+                ✕
+              </button>
             </div>
             <div className="editor-body" ref={box2} style={{ display: split ? 'block' : 'none' }} />
           </div>

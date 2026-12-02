@@ -3,7 +3,12 @@ import { monaco } from '../monaco';
 import { baseName } from '../paths';
 import { t } from '../i18n';
 
-export interface DiffSpec { path: string; title: string; original: string; modified: string }
+export interface DiffSpec {
+  path: string;
+  title: string;
+  original: string;
+  modified: string;
+}
 
 let seq = 0;
 
@@ -23,9 +28,14 @@ export const DiffView: React.FC<{ spec: DiffSpec; onOpen: () => void; onClose: (
     });
     // Dil uzantıdan çıkarılsın diye dosya adıyla; "inmemory" şeması LSP'ye eşitlenmez.
     const model = (text: string) => monaco.editor.createModel(text, undefined, monaco.Uri.parse(`inmemory://diff/${++seq}/${baseName(spec.path)}`));
-    const original = model(spec.original), modified = model(spec.modified);
+    const original = model(spec.original),
+      modified = model(spec.modified);
     ed.setModel({ original, modified });
-    return () => { ed.dispose(); original.dispose(); modified.dispose(); };
+    return () => {
+      ed.dispose();
+      original.dispose();
+      modified.dispose();
+    };
   }, [spec]);
 
   return (
@@ -34,7 +44,9 @@ export const DiffView: React.FC<{ spec: DiffSpec; onOpen: () => void; onClose: (
         <span className="editor-breadcrumb-path">{spec.title}</span>
         <span className="editor-diffbar">
           <button onClick={onOpen}>{t('Dosyayı aç')}</button>
-          <button onClick={onClose} title={t('Kapat')}>✕</button>
+          <button onClick={onClose} title={t('Kapat')}>
+            ✕
+          </button>
         </span>
       </div>
       <div className="editor-body" ref={box} />

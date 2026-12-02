@@ -14,10 +14,14 @@ export function useSession() {
       const s: SessionSummary[] = await window.sagentAPI.getSessions();
       sessionsRef.current = s;
       setSessions(s);
-    } catch { /* oturum dizini okunamadı */ }
+    } catch {
+      /* oturum dizini okunamadı */
+    }
   };
 
-  useEffect(() => { loadSessions(); }, []);
+  useEffect(() => {
+    loadSessions();
+  }, []);
 
   /** title: yeni sohbetin başlığı (dal, best-of-n denemesi); yoksa ilk kullanıcı mesajı. project: ilk kayıttaki proje klasörü kalır. */
   const saveSession = async (id: string, messages: Message[], worktree?: Worktree, title?: string, goal?: Goal, project?: string | null) => {

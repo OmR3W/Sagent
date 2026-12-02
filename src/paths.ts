@@ -42,5 +42,8 @@ export function rankFiles(files: string[], query: string, limit = 50): string[] 
     }
     scored.push([score * 1000 + Math.min(l.length, 999), f]);
   }
-  return scored.sort((a, b) => a[0] - b[0]).slice(0, limit).map(s => s[1]);
+  return scored
+    .sort((a, b) => a[0] - b[0])
+    .slice(0, limit)
+    .map(s => s[1]);
 }

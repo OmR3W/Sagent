@@ -5,9 +5,20 @@ import os from 'node:os';
 import path from 'node:path';
 import ignoreLib from 'ignore';
 
-export interface Rule { kind: 'allow' | 'ask' | 'deny'; tool: string; spec?: string; text: string; scope: 'user' | 'project' }
+export interface Rule {
+  kind: 'allow' | 'ask' | 'deny';
+  tool: string;
+  spec?: string;
+  text: string;
+  scope: 'user' | 'project';
+}
 /** tools: Claude Code ve Sagent adları (Bash, Edit, Write, mcp__x__y…). */
-export interface Check { tools: string[]; command?: string; path?: string; domain?: string }
+export interface Check {
+  tools: string[];
+  command?: string;
+  path?: string;
+  domain?: string;
+}
 
 export function parseRules(perms: unknown, scope: Rule['scope']): Rule[] {
   const out: Rule[] = [];
@@ -21,20 +32,29 @@ export function parseRules(perms: unknown, scope: Rule['scope']): Rule[] {
   return out;
 }
 
-const glob = (s: string, whole = true) => new RegExp(`^${s.split('*').map(p => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}${whole ? '$' : ''}`);
+const glob = (s: string, whole = true) =>
+  new RegExp(
+    `^${s
+      .split('*')
+      .map(p => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
+      .join('.*')}${whole ? '$' : ''}`,
+  );
 
 /** mcp__sunucu tüm araçlarını kapsar; * joker. */
 const toolMatch = (rule: string, tools: string[]) => tools.some(t => glob(rule).test(t) || (rule.startsWith('mcp__') && t.startsWith(rule + '__')));
 
 function pathMatch(spec: string, abs: string, root: string): boolean {
-  let base = root, pat = spec;
+  let base = root,
+    pat = spec;
   if (spec.startsWith('//')) {
     pat = spec.slice(2);
     const drive = process.platform === 'win32' && /^([a-z])\//i.exec(pat);
     base = drive ? `${drive[1]}:\\` : path.parse(abs).root;
     if (drive) pat = pat.slice(2);
-  } else if (spec.startsWith('~/')) { base = os.homedir(); pat = spec.slice(2); }
-  else pat = spec.replace(/^\.?\//, ''); // "/yol" ve "./yol": proje kökünden
+  } else if (spec.startsWith('~/')) {
+    base = os.homedir();
+    pat = spec.slice(2);
+  } else pat = spec.replace(/^\.?\//, ''); // "/yol" ve "./yol": proje kökünden
   const rel = path.relative(base, abs);
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
   return ignoreLib().add(pat).ignores(rel.split(path.sep).join('/'));
@@ -42,20 +62,28 @@ function pathMatch(spec: string, abs: string, root: string): boolean {
 
 function specMatch(r: Rule, c: Check, root: string): boolean {
   if (r.spec === undefined) return true;
-  if (c.command !== undefined) return r.spec.endsWith(':*') ? glob(r.spec.slice(0, -2)).test(c.command) || glob(r.spec.slice(0, -2) + ' *').test(c.command) : glob(r.spec).test(c.command);
+  if (c.command !== undefined)
+    return r.spec.endsWith(':*') ? glob(r.spec.slice(0, -2)).test(c.command) || glob(r.spec.slice(0, -2) + ' *').test(c.command) : glob(r.spec).test(c.command);
   if (c.path !== undefined) return pathMatch(r.spec, c.path, root);
   if (c.domain !== undefined) return r.spec.startsWith('domain:') && glob(r.spec.slice(7)).test(c.domain);
   return false;
 }
 
 /** Birleşik komutun parçaları: deny/ask herhangi birine, allow hepsine uymalı. */
-export const commandParts = (command: string) => command.split(/&&|\|\||[;&|\n]/).map(s => s.trim()).filter(Boolean);
+export const commandParts = (command: string) =>
+  command
+    .split(/&&|\|\||[;&|\n]/)
+    .map(s => s.trim())
+    .filter(Boolean);
 
 export function decide(rules: Rule[], c: Check, root: string): { kind: Rule['kind']; rule: string } | undefined {
   const parts: (string | undefined)[] = c.command !== undefined ? commandParts(c.command) : [undefined];
   const hit = (kind: Rule['kind'], command?: string) => rules.find(r => r.kind === kind && toolMatch(r.tool, c.tools) && specMatch(r, { ...c, command }, root));
   for (const kind of ['deny', 'ask'] as const) {
-    for (const p of parts) { const r = hit(kind, p); if (r) return { kind, rule: r.text }; }
+    for (const p of parts) {
+      const r = hit(kind, p);
+      if (r) return { kind, rule: r.text };
+    }
   }
   if (c.command !== undefined && /\$\(|`/.test(c.command)) return undefined; // komut yerleştirmesi önekle izinlenmez
   const allowed = parts.map(p => hit('allow', p));

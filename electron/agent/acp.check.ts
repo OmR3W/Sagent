@@ -16,99 +16,203 @@ if (process.argv.includes('--agent')) {
   let mode = 'default';
   const sessions = new Map<string, AbortController>();
   const mcp = new Map<string, unknown>();
-  const conn = new acp.AgentSideConnection(c => ({
-    async initialize() {
-      return {
-        protocolVersion: acp.PROTOCOL_VERSION,
-        agentCapabilities: { promptCapabilities: { image: process.env.FAKE_NOIMG !== '1' }, mcpCapabilities: { http: true } },
-        authMethods: [{ id: 'key', name: 'API anahtarı' }, { id: 'term', name: 'Terminalde giriş', type: 'terminal', args: ['--login'], env: { FAKE_LOGIN: '1' } }],
-      } as acp.InitializeResponse;
-    },
-    async authenticate(p) { if (p.methodId === 'key') authed = true; return {}; },
-    async newSession(p) {
-      if (!authed && process.env.FAKE_AUTH === '1') throw acp.RequestError.authRequired();
-      const sessionId = `s${sessions.size + 1}`;
-      sessions.set(sessionId, new AbortController());
-      mcp.set(sessionId, p.mcpServers);
-      return { sessionId, modes: { currentModeId: mode, availableModes: ['default', 'acceptEdits', 'plan', 'bypassPermissions'].map(id => ({ id, name: id })) } };
-    },
-    async setSessionMode(p) { mode = p.modeId; return {}; },
-    async cancel(p) { sessions.get(p.sessionId)?.abort(); },
-    async prompt(p) {
-      if (!authed) throw acp.RequestError.authRequired();
-      const sid = p.sessionId;
-      const ac = sessions.get(sid)!;
-      if (ac.signal.aborted) sessions.set(sid, new AbortController());
-      const text = p.prompt.map(b => (b.type === 'text' ? b.text : `[${b.type}]`)).join('|');
-      const say = (t: string) => c.sessionUpdate({ sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: t } } });
-      const cmd = text.split('\n').pop()!.split('\n\n')[0];
-      if (cmd.startsWith('merhaba')) {
-        await c.sessionUpdate({ sessionId: sid, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'düşün' } } });
-        await say('Mer'); await say('haba');
-        await c.sessionUpdate({ sessionId: sid, update: { sessionUpdate: 'plan', entries: [{ content: 'adım 1', priority: 'high', status: 'completed' }, { content: 'adım 2', priority: 'low', status: 'in_progress' }] } });
-        await c.sessionUpdate({ sessionId: sid, update: { sessionUpdate: 'usage_update', used: 1200, size: 200000 } });
-      } else if (cmd.startsWith('yaz ')) {
-        const file = cmd.slice(4).trim();
-        const old = await c.readTextFile({ sessionId: sid, path: file }).then(r => r.content, () => null);
-        const diff = { type: 'diff' as const, path: file, oldText: old, newText: 'yeni\n' };
-        await c.sessionUpdate({ sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 't1', title: `Write ${path.basename(file)}`, kind: 'edit', status: 'pending', rawInput: { file_path: file } } });
-        const r = await c.requestPermission({ sessionId: sid, toolCall: { toolCallId: 't1', content: [diff] }, options: [
-          { optionId: 'ok', name: 'Evet', kind: 'allow_once' }, { optionId: 'hep', name: 'Evet, hep', kind: 'allow_always' }, { optionId: 'no', name: 'Hayır', kind: 'reject_once' }] });
-        if (r.outcome.outcome === 'selected' && r.outcome.optionId !== 'no') {
-          await c.writeTextFile({ sessionId: sid, path: file, content: 'yeni\n' });
-          await c.sessionUpdate({ sessionId: sid, update: { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed', content: [diff] } });
-          await say(`yazdım (${r.outcome.optionId})`);
-        } else {
-          await c.sessionUpdate({ sessionId: sid, update: { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'failed', rawOutput: 'reddedildi' } });
-          await say(`yazmadım (${r.outcome.outcome})`);
-        }
-      } else if (cmd.startsWith('oku ')) {
-        const r = await c.readTextFile({ sessionId: sid, path: cmd.slice(4).trim(), line: 2, limit: 2 });
-        await say(JSON.stringify(r.content));
-      } else if (cmd.startsWith('bekle')) {
-        await c.sessionUpdate({ sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 'b1', title: '`sleep 100`', kind: 'execute', status: 'in_progress', rawInput: { command: 'sleep 100' } } });
-        await new Promise(res => sessions.get(sid)!.signal.addEventListener('abort', res, { once: true }));
-        return { stopReason: 'cancelled' };
-      } else if (cmd.startsWith('sor')) { // izin beklerken iptal
-        const r = await c.requestPermission({ sessionId: sid, toolCall: { toolCallId: 'q1', title: 'rm -rf', kind: 'execute', rawInput: { command: 'rm -rf x' } }, options: [{ optionId: 'ok', name: 'Evet', kind: 'allow_once' }] });
-        await say(`izin: ${r.outcome.outcome}`);
-        return { stopReason: ac.signal.aborted || sessions.get(sid)!.signal.aborted ? 'cancelled' : 'end_turn' };
-      } else if (cmd.startsWith('mod')) {
-        await say(`mod=${mode}`);
-        mode = 'plan';
-        await c.sessionUpdate({ sessionId: sid, update: { sessionUpdate: 'current_mode_update', currentModeId: 'plan' } });
-      } else if (cmd.startsWith('mcp')) {
-        await say(JSON.stringify(mcp.get(sid)));
-      } else if (cmd.startsWith('komut ')) { // terminal/*: {command,args,limit}; çıktı araç sonucunda ve yanıtta
-        const q = JSON.parse(cmd.slice(6));
-        const t = await c.createTerminal({ sessionId: sid, command: q.command, args: q.args, env: [{ name: 'SAGENT_X', value: 'çevre' }], outputByteLimit: q.limit });
-        await c.sessionUpdate({ sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 'k1', title: 'komut', kind: 'execute', status: 'in_progress', content: [{ type: 'terminal', terminalId: t.id }] } });
-        const exit = await t.waitForExit();
-        const out = await t.currentOutput();
-        await t.release();
-        const after = await t.currentOutput().then(() => 'hâlâ var', (e: any) => e.message);
-        await c.sessionUpdate({ sessionId: sid, update: { sessionUpdate: 'tool_call_update', toolCallId: 'k1', status: 'completed' } });
-        await say(JSON.stringify({ exit: exit.exitCode, out: out.output, truncated: out.truncated, status: out.exitStatus?.exitCode, after }));
-      } else if (cmd.startsWith('uzun')) { // çalışırken çıktı, kill, sonra çıkış
-        const t = await c.createTerminal({ sessionId: sid, command: process.execPath, args: ['-e', 'console.log("başladı"); setInterval(() => {}, 1000)'] });
-        let o = await t.currentOutput();
-        for (let i = 0; i < 100 && !o.output; i++) { await new Promise(r => setTimeout(r, 50)); o = await t.currentOutput(); }
-        await t.kill();
-        const exit = await t.waitForExit();
-        await t.release();
-        await say(JSON.stringify({ first: o.output.trim(), running: o.exitStatus === null, ended: exit.exitCode !== 0 || !!exit.signal }));
-      } else if (cmd.startsWith('kalsın')) { // bırakılmayan uzun komut: durdurunca Sagent kapatır
-        const t = await c.createTerminal({ sessionId: sid, command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(cmd.slice(7).trim())}, String(process.pid)); setInterval(() => {}, 1000)`] });
-        await c.sessionUpdate({ sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 'u1', title: 'sunucu', kind: 'execute', status: 'in_progress', content: [{ type: 'terminal', terminalId: t.id }] } });
-        await new Promise(res => sessions.get(sid)!.signal.addEventListener('abort', res, { once: true }));
-        return { stopReason: 'cancelled' };
-      } else if (cmd.startsWith('çök')) {
-        process.stderr.write('bir şeyler ters gitti\n');
-        process.exit(3);
-      } else await say(`ECHO:${text}`);
-      return { stopReason: 'end_turn' };
-    },
-  }), acp.ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>));
+  const conn = new acp.AgentSideConnection(
+    c => ({
+      async initialize() {
+        return {
+          protocolVersion: acp.PROTOCOL_VERSION,
+          agentCapabilities: { promptCapabilities: { image: process.env.FAKE_NOIMG !== '1' }, mcpCapabilities: { http: true } },
+          authMethods: [
+            { id: 'key', name: 'API anahtarı' },
+            { id: 'term', name: 'Terminalde giriş', type: 'terminal', args: ['--login'], env: { FAKE_LOGIN: '1' } },
+          ],
+        } as acp.InitializeResponse;
+      },
+      async authenticate(p) {
+        if (p.methodId === 'key') authed = true;
+        return {};
+      },
+      async newSession(p) {
+        if (!authed && process.env.FAKE_AUTH === '1') throw acp.RequestError.authRequired();
+        const sessionId = `s${sessions.size + 1}`;
+        sessions.set(sessionId, new AbortController());
+        mcp.set(sessionId, p.mcpServers);
+        return {
+          sessionId,
+          modes: { currentModeId: mode, availableModes: ['default', 'acceptEdits', 'plan', 'bypassPermissions'].map(id => ({ id, name: id })) },
+        };
+      },
+      async setSessionMode(p) {
+        mode = p.modeId;
+        return {};
+      },
+      async cancel(p) {
+        sessions.get(p.sessionId)?.abort();
+      },
+      async prompt(p) {
+        if (!authed) throw acp.RequestError.authRequired();
+        const sid = p.sessionId;
+        const ac = sessions.get(sid)!;
+        if (ac.signal.aborted) sessions.set(sid, new AbortController());
+        const text = p.prompt.map(b => (b.type === 'text' ? b.text : `[${b.type}]`)).join('|');
+        const say = (t: string) => c.sessionUpdate({ sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: t } } });
+        const cmd = text.split('\n').pop()!.split('\n\n')[0];
+        if (cmd.startsWith('merhaba')) {
+          await c.sessionUpdate({ sessionId: sid, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'düşün' } } });
+          await say('Mer');
+          await say('haba');
+          await c.sessionUpdate({
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'plan',
+              entries: [
+                { content: 'adım 1', priority: 'high', status: 'completed' },
+                { content: 'adım 2', priority: 'low', status: 'in_progress' },
+              ],
+            },
+          });
+          await c.sessionUpdate({ sessionId: sid, update: { sessionUpdate: 'usage_update', used: 1200, size: 200000 } });
+        } else if (cmd.startsWith('yaz ')) {
+          const file = cmd.slice(4).trim();
+          const old = await c.readTextFile({ sessionId: sid, path: file }).then(
+            r => r.content,
+            () => null,
+          );
+          const diff = { type: 'diff' as const, path: file, oldText: old, newText: 'yeni\n' };
+          await c.sessionUpdate({
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId: 't1',
+              title: `Write ${path.basename(file)}`,
+              kind: 'edit',
+              status: 'pending',
+              rawInput: { file_path: file },
+            },
+          });
+          const r = await c.requestPermission({
+            sessionId: sid,
+            toolCall: { toolCallId: 't1', content: [diff] },
+            options: [
+              { optionId: 'ok', name: 'Evet', kind: 'allow_once' },
+              { optionId: 'hep', name: 'Evet, hep', kind: 'allow_always' },
+              { optionId: 'no', name: 'Hayır', kind: 'reject_once' },
+            ],
+          });
+          if (r.outcome.outcome === 'selected' && r.outcome.optionId !== 'no') {
+            await c.writeTextFile({ sessionId: sid, path: file, content: 'yeni\n' });
+            await c.sessionUpdate({ sessionId: sid, update: { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed', content: [diff] } });
+            await say(`yazdım (${r.outcome.optionId})`);
+          } else {
+            await c.sessionUpdate({
+              sessionId: sid,
+              update: { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'failed', rawOutput: 'reddedildi' },
+            });
+            await say(`yazmadım (${r.outcome.outcome})`);
+          }
+        } else if (cmd.startsWith('oku ')) {
+          const r = await c.readTextFile({ sessionId: sid, path: cmd.slice(4).trim(), line: 2, limit: 2 });
+          await say(JSON.stringify(r.content));
+        } else if (cmd.startsWith('bekle')) {
+          await c.sessionUpdate({
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'b1',
+              title: '`sleep 100`',
+              kind: 'execute',
+              status: 'in_progress',
+              rawInput: { command: 'sleep 100' },
+            },
+          });
+          await new Promise(res => sessions.get(sid)!.signal.addEventListener('abort', res, { once: true }));
+          return { stopReason: 'cancelled' };
+        } else if (cmd.startsWith('sor')) {
+          // izin beklerken iptal
+          const r = await c.requestPermission({
+            sessionId: sid,
+            toolCall: { toolCallId: 'q1', title: 'rm -rf', kind: 'execute', rawInput: { command: 'rm -rf x' } },
+            options: [{ optionId: 'ok', name: 'Evet', kind: 'allow_once' }],
+          });
+          await say(`izin: ${r.outcome.outcome}`);
+          return { stopReason: ac.signal.aborted || sessions.get(sid)!.signal.aborted ? 'cancelled' : 'end_turn' };
+        } else if (cmd.startsWith('mod')) {
+          await say(`mod=${mode}`);
+          mode = 'plan';
+          await c.sessionUpdate({ sessionId: sid, update: { sessionUpdate: 'current_mode_update', currentModeId: 'plan' } });
+        } else if (cmd.startsWith('mcp')) {
+          await say(JSON.stringify(mcp.get(sid)));
+        } else if (cmd.startsWith('komut ')) {
+          // terminal/*: {command,args,limit}; çıktı araç sonucunda ve yanıtta
+          const q = JSON.parse(cmd.slice(6));
+          const t = await c.createTerminal({
+            sessionId: sid,
+            command: q.command,
+            args: q.args,
+            env: [{ name: 'SAGENT_X', value: 'çevre' }],
+            outputByteLimit: q.limit,
+          });
+          await c.sessionUpdate({
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'k1',
+              title: 'komut',
+              kind: 'execute',
+              status: 'in_progress',
+              content: [{ type: 'terminal', terminalId: t.id }],
+            },
+          });
+          const exit = await t.waitForExit();
+          const out = await t.currentOutput();
+          await t.release();
+          const after = await t.currentOutput().then(
+            () => 'hâlâ var',
+            (e: any) => e.message,
+          );
+          await c.sessionUpdate({ sessionId: sid, update: { sessionUpdate: 'tool_call_update', toolCallId: 'k1', status: 'completed' } });
+          await say(JSON.stringify({ exit: exit.exitCode, out: out.output, truncated: out.truncated, status: out.exitStatus?.exitCode, after }));
+        } else if (cmd.startsWith('uzun')) {
+          // çalışırken çıktı, kill, sonra çıkış
+          const t = await c.createTerminal({ sessionId: sid, command: process.execPath, args: ['-e', 'console.log("başladı"); setInterval(() => {}, 1000)'] });
+          let o = await t.currentOutput();
+          for (let i = 0; i < 100 && !o.output; i++) {
+            await new Promise(r => setTimeout(r, 50));
+            o = await t.currentOutput();
+          }
+          await t.kill();
+          const exit = await t.waitForExit();
+          await t.release();
+          await say(JSON.stringify({ first: o.output.trim(), running: o.exitStatus === null, ended: exit.exitCode !== 0 || !!exit.signal }));
+        } else if (cmd.startsWith('kalsın')) {
+          // bırakılmayan uzun komut: durdurunca Sagent kapatır
+          const t = await c.createTerminal({
+            sessionId: sid,
+            command: process.execPath,
+            args: ['-e', `require('fs').writeFileSync(${JSON.stringify(cmd.slice(7).trim())}, String(process.pid)); setInterval(() => {}, 1000)`],
+          });
+          await c.sessionUpdate({
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'u1',
+              title: 'sunucu',
+              kind: 'execute',
+              status: 'in_progress',
+              content: [{ type: 'terminal', terminalId: t.id }],
+            },
+          });
+          await new Promise(res => sessions.get(sid)!.signal.addEventListener('abort', res, { once: true }));
+          return { stopReason: 'cancelled' };
+        } else if (cmd.startsWith('çök')) {
+          process.stderr.write('bir şeyler ters gitti\n');
+          process.exit(3);
+        } else await say(`ECHO:${text}`);
+        return { stopReason: 'end_turn' };
+      },
+    }),
+    acp.ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>),
+  );
   await conn.closed;
   process.exit(0);
 }
@@ -122,15 +226,30 @@ type Ev = import('../../src/types.ts').AgentEvent;
 
 // Kayıt defteri ve özel ajanlar
 {
-  const reg = { agents: [
-    { id: 'n', name: 'N', version: '1.0', distribution: { npx: { package: 'p@1', args: ['--acp'] }, binary: { 'windows-x86_64': { archive: 'https://x/a.zip', cmd: 'a.exe' } } } },
-    { id: 'b', name: 'B', version: '2+3', distribution: { binary: { 'linux-x86_64': { archive: 'https://x/b.tgz', cmd: './bin/b', args: ['acp'], sha256: 'ab' } } } },
-    { id: 'u', name: 'U', distribution: { uvx: { package: 'u-pkg', args: ['acp'] } } },
-    { id: '../kötü', name: 'X', distribution: { npx: { package: 'x' } } },
-    { id: 'yok', name: 'Y', distribution: { binary: { 'darwin-aarch64': { archive: 'https://x/y.zip', cmd: 'y' } } } },
-  ] };
+  const reg = {
+    agents: [
+      {
+        id: 'n',
+        name: 'N',
+        version: '1.0',
+        distribution: { npx: { package: 'p@1', args: ['--acp'] }, binary: { 'windows-x86_64': { archive: 'https://x/a.zip', cmd: 'a.exe' } } },
+      },
+      {
+        id: 'b',
+        name: 'B',
+        version: '2+3',
+        distribution: { binary: { 'linux-x86_64': { archive: 'https://x/b.tgz', cmd: './bin/b', args: ['acp'], sha256: 'ab' } } },
+      },
+      { id: 'u', name: 'U', distribution: { uvx: { package: 'u-pkg', args: ['acp'] } } },
+      { id: '../kötü', name: 'X', distribution: { npx: { package: 'x' } } },
+      { id: 'yok', name: 'Y', distribution: { binary: { 'darwin-aarch64': { archive: 'https://x/y.zip', cmd: 'y' } } } },
+    ],
+  };
   const l = registryAgents(reg, '/inst', 'linux-x86_64');
-  assert.deepEqual(l.map(a => a.id), ['n', 'b', 'u']);
+  assert.deepEqual(
+    l.map(a => a.id),
+    ['n', 'b', 'u'],
+  );
   assert.deepEqual(l[0].args, ['-y', 'p@1', '--acp']);
   assert.equal(l[0].cmd, 'npx');
   assert.equal(l[1].cmd, path.join('/inst', 'b', '2_3', './bin/b'));
@@ -138,7 +257,9 @@ type Ev = import('../../src/types.ts').AgentEvent;
   assert.deepEqual([l[2].cmd, l[2].args], ['uvx', ['u-pkg', 'acp']]);
   assert.deepEqual(registryAgents(null, '/i'), []);
   assert.deepEqual(customAgents(''), { agents: [] });
-  assert.deepEqual(customAgents('{"Benim": {"command": "my-agent", "args": ["acp"], "env": {"K": "v"}}}').agents, [{ id: 'custom:Benim', name: 'Benim', cmd: 'my-agent', args: ['acp'], env: { K: 'v' } }]);
+  assert.deepEqual(customAgents('{"Benim": {"command": "my-agent", "args": ["acp"], "env": {"K": "v"}}}').agents, [
+    { id: 'custom:Benim', name: 'Benim', cmd: 'my-agent', args: ['acp'], env: { K: 'v' } },
+  ]);
   assert.match(customAgents('{').error!, /okunamadı/);
   assert.match(customAgents('[]').error!, /nesne olmalı/);
   assert.match(customAgents('{"A": {}}').error!, /"A": command gerekli/);
@@ -160,14 +281,23 @@ const agent = (id: string, env: Record<string, string> = {}) => ({ id, name: `Sa
   const srv = http.createServer((q, r) => {
     if (q.url === '/a.tar.gz') r.end(tgz);
     else if (q.url === '/tek%20dosya.exe') r.end('ikili');
-    else { r.statusCode = 404; r.end(); }
+    else {
+      r.statusCode = 404;
+      r.end();
+    }
   });
   await new Promise<void>(res => srv.listen(0, '127.0.0.1', res));
   const base = `http://127.0.0.1:${(srv.address() as any).port}`;
   const inst = path.join(tmp, 'inst');
   const sha = createHash('sha256').update(tgz).digest('hex');
   const statuses: string[] = [];
-  const a = { id: 'bin', name: 'Bin', cmd: path.join(inst, 'v1', 'bin', 'ajan.txt'), args: [], download: { url: `${base}/a.tar.gz`, sha256: sha.toUpperCase(), dir: path.join(inst, 'v1') } };
+  const a = {
+    id: 'bin',
+    name: 'Bin',
+    cmd: path.join(inst, 'v1', 'bin', 'ajan.txt'),
+    args: [],
+    download: { url: `${base}/a.tar.gz`, sha256: sha.toUpperCase(), dir: path.join(inst, 'v1') },
+  };
   await ensureInstalled(a, t => statuses.push(t));
   assert.equal(await fs.readFile(a.cmd, 'utf8'), 'merhaba');
   assert.deepEqual(statuses, ['Bin indiriliyor…', 'Bin açılıyor…']);
@@ -175,15 +305,24 @@ const agent = (id: string, env: Record<string, string> = {}) => ({ id, name: `Sa
   await ensureInstalled(a, t => statuses.push(t)); // kurulu: indirmez
   assert.equal(statuses.length, 2);
   const bad = { ...a, cmd: path.join(inst, 'v2', 'bin', 'ajan.txt'), download: { ...a.download, sha256: '00', dir: path.join(inst, 'v2') } };
-  await assert.rejects(ensureInstalled(bad, () => {}), /sha256/);
+  await assert.rejects(
+    ensureInstalled(bad, () => {}),
+    /sha256/,
+  );
   assert.ok(!fsSync.existsSync(bad.download.dir));
   const raw = { id: 'r', name: 'R', cmd: path.join(inst, 'v3', 'r.exe'), args: [], download: { url: `${base}/tek%20dosya.exe`, dir: path.join(inst, 'v3') } };
   await ensureInstalled(raw, () => {});
   assert.equal(await fs.readFile(raw.cmd, 'utf8'), 'ikili');
   const missing = { ...raw, cmd: path.join(inst, 'v4', 'x'), download: { url: `${base}/yok.zip`, dir: path.join(inst, 'v4') } };
-  await assert.rejects(ensureInstalled(missing, () => {}), /HTTP 404/);
+  await assert.rejects(
+    ensureInstalled(missing, () => {}),
+    /HTTP 404/,
+  );
   const wrongCmd = { ...a, cmd: path.join(inst, 'v5', 'bin', 'yok.exe'), download: { ...a.download, dir: path.join(inst, 'v5') } };
-  await assert.rejects(ensureInstalled(wrongCmd, () => {}), /arşivde .*yok\.exe yok/);
+  await assert.rejects(
+    ensureInstalled(wrongCmd, () => {}),
+    /arşivde .*yok\.exe yok/,
+  );
   srv.close();
 }
 
@@ -191,20 +330,47 @@ const agent = (id: string, env: Record<string, string> = {}) => ({ id, name: `Sa
 const proj = path.join(tmp, 'proj');
 await fs.mkdir(proj);
 let mode: 'default' | 'acceptEdits' | 'auto' | 'plan' | 'bypass' = 'default';
-async function run(chatId: string, text: string, o: { chat?: ReturnType<typeof newChat>; transcript?: Msg[]; images?: string[]; decide?: (r: any) => any; abortAfter?: number; drain?: Msg[][]; a?: ReturnType<typeof agent>; mcpServers?: any[] } = {}) {
-  const events: Ev[] = [], asks: any[] = [];
+async function run(
+  chatId: string,
+  text: string,
+  o: {
+    chat?: ReturnType<typeof newChat>;
+    transcript?: Msg[];
+    images?: string[];
+    decide?: (r: any) => any;
+    abortAfter?: number;
+    drain?: Msg[][];
+    a?: ReturnType<typeof agent>;
+    mcpServers?: any[];
+  } = {},
+) {
+  const events: Ev[] = [],
+    asks: any[] = [];
   const ac = new AbortController();
   if (o.abortAfter) setTimeout(() => ac.abort(), o.abortAfter);
   const queue = [...(o.drain ?? [])];
   const user: Msg = { id: crypto.randomUUID(), role: 'user', content: text, images: o.images };
   const messages = await runAcp({
-    agent: o.a ?? agent('fake'), chatId, chat: o.chat ?? newChat(proj), transcript: o.transcript ?? [], userMessage: user,
+    agent: o.a ?? agent('fake'),
+    chatId,
+    chat: o.chat ?? newChat(proj),
+    transcript: o.transcript ?? [],
+    userMessage: user,
     history: ms => (ms.length ? `GEÇMİŞ[${ms.map(m => m.content).join('/')}]` : ''),
-    signal: ac.signal, emit: e => events.push(e),
-    ask: async r => { asks.push(r); return o.decide ? o.decide(r) : { allow: true }; },
-    getMode: () => mode, setMode: m => { mode = m; events.push({ type: 'mode', mode: m }); },
+    signal: ac.signal,
+    emit: e => events.push(e),
+    ask: async r => {
+      asks.push(r);
+      return o.decide ? o.decide(r) : { allow: true };
+    },
+    getMode: () => mode,
+    setMode: m => {
+      mode = m;
+      events.push({ type: 'mode', mode: m });
+    },
     drain: () => queue.shift() ?? [],
-    shell: resolveShell(), mcpServers: o.mcpServers,
+    shell: resolveShell(),
+    mcpServers: o.mcpServers,
   });
   return { messages, events, asks, user };
 }
@@ -219,8 +385,14 @@ const last = (ms: Msg[]) => ms.filter(m => m.role === 'assistant').at(-1)!.conte
   assert.equal(a.content, 'Merhaba');
   assert.equal(a.reasoning, 'düşün');
   assert.equal(a.toolCalls![0].name, 'todo_write');
-  assert.deepEqual(messages[2].meta!.todos, [{ content: 'adım 1', status: 'completed' }, { content: 'adım 2', status: 'in_progress' }]);
-  assert.deepEqual(events.filter(e => e.type === 'text').map(e => (e as any).delta), ['Mer', 'haba']);
+  assert.deepEqual(messages[2].meta!.todos, [
+    { content: 'adım 1', status: 'completed' },
+    { content: 'adım 2', status: 'in_progress' },
+  ]);
+  assert.deepEqual(
+    events.filter(e => e.type === 'text').map(e => (e as any).delta),
+    ['Mer', 'haba'],
+  );
   assert.ok(events.some(e => e.type === 'usage' && e.promptTokens === 1200 && e.contextTokens === 200000));
   assert.ok(events.some(e => e.type === 'status' && /başlatılıyor/.test(e.text)));
 }
@@ -228,7 +400,10 @@ const last = (ms: Msg[]) => ms.filter(m => m.role === 'assistant').at(-1)!.conte
 // Aynı sohbet aynı oturum: geçmiş tekrar gönderilmez. Yeni sohbet geçmişle başlar; Sagent modu ajana geçer.
 {
   const chat = newChat(proj);
-  const t: Msg[] = [{ role: 'user', content: 'eski soru' }, { role: 'assistant', content: 'eski yanıt' }];
+  const t: Msg[] = [
+    { role: 'user', content: 'eski soru' },
+    { role: 'assistant', content: 'eski yanıt' },
+  ];
   let r = await run('c2', 'naber', { chat, transcript: t });
   assert.equal(last(r.messages), 'ECHO:GEÇMİŞ[eski soru/eski yanıt]\n\nnaber');
   r = await run('c2', 'tekrar', { chat, transcript: r.messages });
@@ -318,7 +493,10 @@ const last = (ms: Msg[]) => ms.filter(m => m.role === 'assistant').at(-1)!.conte
 {
   const q: Msg = { id: crypto.randomUUID(), role: 'user', content: 'sıradaki' };
   const r = await run('c5', 'ilk', { drain: [[q]] });
-  assert.deepEqual(r.messages.map(m => m.content), ['ilk', 'ECHO:ilk', 'sıradaki', 'ECHO:sıradaki']);
+  assert.deepEqual(
+    r.messages.map(m => m.content),
+    ['ilk', 'ECHO:ilk', 'sıradaki', 'ECHO:sıradaki'],
+  );
   const img = await run('c5', 'resim', { images: ['data:image/png;base64,AAAA'] });
   assert.equal(last(img.messages), 'ECHO:resim|[image]');
   const noimg = await run('c6', 'resim', { images: ['data:image/png;base64,AAAA'], a: agent('noimg', { FAKE_NOIMG: '1' }) });
@@ -329,10 +507,19 @@ const last = (ms: Msg[]) => ms.filter(m => m.role === 'assistant').at(-1)!.conte
 // Giriş: oturum açılamaz → AcpAuthError; yöntemler (terminal komutuyla); authenticate sonrası çalışır
 {
   const a = agent('auth', { FAKE_AUTH: '1' });
-  await assert.rejects(run('c7', 'merhaba', { a }), (e: Error) => e instanceof AcpAuthError && /Sahte auth giriş istiyor: Ayarlar → Ajanlar → Giriş yap/.test(e.message));
+  await assert.rejects(
+    run('c7', 'merhaba', { a }),
+    (e: Error) => e instanceof AcpAuthError && /Sahte auth giriş istiyor: Ayarlar → Ajanlar → Giriş yap/.test(e.message),
+  );
   const c = await connect(a, () => {});
   const m = authMethods(c);
-  assert.deepEqual(m.map(x => [x.id, x.name, !!x.terminal]), [['key', 'API anahtarı', false], ['term', 'Terminalde giriş', true]]);
+  assert.deepEqual(
+    m.map(x => [x.id, x.name, !!x.terminal]),
+    [
+      ['key', 'API anahtarı', false],
+      ['term', 'Terminalde giriş', true],
+    ],
+  );
   assert.deepEqual(m[1].terminal, { cmd: process.execPath, args: [self, '--agent', '--login'], env: { FAKE_AUTH: '1', FAKE_LOGIN: '1' } });
   await authenticate(c, 'key');
   assert.equal(last((await run('c7', 'merhaba', { a })).messages), 'Merhaba');
@@ -386,7 +573,14 @@ const last = (ms: Msg[]) => ms.filter(m => m.role === 'assistant').at(-1)!.conte
   await run('t2', `kalsın ${pidFile}`, { abortAfter: 1500 });
   const pid = Number(await fs.readFile(pidFile, 'utf8'));
   let alive = true;
-  for (let i = 0; i < 50 && alive; i++) { try { process.kill(pid, 0); await new Promise(res => setTimeout(res, 100)); } catch { alive = false; } }
+  for (let i = 0; i < 50 && alive; i++) {
+    try {
+      process.kill(pid, 0);
+      await new Promise(res => setTimeout(res, 100));
+    } catch {
+      alive = false;
+    }
+  }
   assert.ok(!alive, 'durdurulan turdaki komut kapatıldı');
 }
 

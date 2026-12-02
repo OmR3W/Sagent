@@ -33,8 +33,7 @@ export function useProject(canSwitch: () => boolean) {
     return dir && open(dir) ? dir : null;
   };
 
-  const toggleContextFile = (p: string) =>
-    setContextFiles(fs => (fs.some(f => samePath(f, p)) ? fs.filter(f => !samePath(f, p)) : [...fs, p]));
+  const toggleContextFile = (p: string) => setContextFiles(fs => (fs.some(f => samePath(f, p)) ? fs.filter(f => !samePath(f, p)) : [...fs, p]));
 
   return { root, open, selectFolder, contextFiles, toggleContextFile, clearContextFiles: () => setContextFiles([]) };
 }

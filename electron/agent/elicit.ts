@@ -11,7 +11,9 @@ export function elicitFields(schema: ElicitRequestFormParams['requestedSchema'])
     if (p.type === 'boolean') f.kind = 'boolean';
     else if (p.type === 'number' || p.type === 'integer') Object.assign(f, { kind: p.type, min: p.minimum, max: p.maximum });
     else if (p.type === 'array') {
-      const items = p.items?.enum ? p.items.enum.map((v: string) => ({ value: v, label: v })) : (p.items?.anyOf ?? []).map((o: any) => ({ value: o.const, label: o.title }));
+      const items = p.items?.enum
+        ? p.items.enum.map((v: string) => ({ value: v, label: v }))
+        : (p.items?.anyOf ?? []).map((o: any) => ({ value: o.const, label: o.title }));
       Object.assign(f, { kind: 'multi', options: items, min: p.minItems, max: p.maxItems });
     } else if (p.enum) Object.assign(f, { kind: 'select', options: p.enum.map((v: string, i: number) => ({ value: v, label: p.enumNames?.[i] ?? v })) });
     else if (p.oneOf) Object.assign(f, { kind: 'select', options: p.oneOf.map((o: any) => ({ value: o.const, label: o.title })) });
@@ -24,7 +26,10 @@ const FORMAT = (): Record<NonNullable<ElicitField['format']>, [(s: string) => bo
   email: [s => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s), t('geçerli bir e-posta olmalı')],
   uri: [s => URL.canParse(s), t('geçerli bir adres (URL) olmalı')],
   date: [s => /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s)), t('YYYY-AA-GG biçiminde tarih olmalı')],
-  'date-time': [s => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(s) && !isNaN(Date.parse(s)), t('saat dilimli tarih-saat olmalı (ör. 2026-01-31T09:00:00+03:00)')],
+  'date-time': [
+    s => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(s) && !isNaN(Date.parse(s)),
+    t('saat dilimli tarih-saat olmalı (ör. 2026-01-31T09:00:00+03:00)'),
+  ],
 });
 
 /** Formdan gelen ham değerler (metin kutuları string, onay kutuları boolean, çoklu seçim string[]). */
@@ -33,7 +38,10 @@ export function elicitContent(fields: ElicitField[], raw: Record<string, unknown
   for (const f of fields) {
     const v = raw[f.key];
     const bad = (why: string) => ({ error: `"${f.title}" ${why}` });
-    if (f.kind === 'boolean') { content[f.key] = v === true; continue; }
+    if (f.kind === 'boolean') {
+      content[f.key] = v === true;
+      continue;
+    }
     if (v === undefined || v === '' || (Array.isArray(v) && !v.length)) {
       if (f.required && f.kind !== 'multi') return bad(t('gerekli'));
       if (f.kind !== 'multi' || (!f.required && !f.min)) continue; // boş çoklu seçim: zorunluysa [] gider, min kontrol edilir

@@ -7,23 +7,58 @@ import { cleanLog, installReviewWorkflow, issuePrompt, parseChecks, reviewWorkfl
 
 // CI denetimleri: kırılan başta, Actions işinin kimliği bağlantıdan, eski commit durumları da
 const checks = parseChecks([
-  { __typename: 'CheckRun', name: 'test', workflowName: 'CI', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://github.com/o/r/actions/runs/1/job/11' },
-  { __typename: 'CheckRun', name: 'lint', workflowName: 'CI', status: 'IN_PROGRESS', conclusion: '', detailsUrl: 'https://github.com/o/r/actions/runs/1/job/12' },
-  { __typename: 'CheckRun', name: 'build', workflowName: 'build', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/o/r/actions/runs/2/job/21' },
+  {
+    __typename: 'CheckRun',
+    name: 'test',
+    workflowName: 'CI',
+    status: 'COMPLETED',
+    conclusion: 'SUCCESS',
+    detailsUrl: 'https://github.com/o/r/actions/runs/1/job/11',
+  },
+  {
+    __typename: 'CheckRun',
+    name: 'lint',
+    workflowName: 'CI',
+    status: 'IN_PROGRESS',
+    conclusion: '',
+    detailsUrl: 'https://github.com/o/r/actions/runs/1/job/12',
+  },
+  {
+    __typename: 'CheckRun',
+    name: 'build',
+    workflowName: 'build',
+    status: 'COMPLETED',
+    conclusion: 'FAILURE',
+    detailsUrl: 'https://github.com/o/r/actions/runs/2/job/21',
+  },
   { __typename: 'CheckRun', name: 'deploy', status: 'COMPLETED', conclusion: 'SKIPPED', detailsUrl: '' },
   { __typename: 'StatusContext', context: 'netlify', state: 'ERROR', targetUrl: 'https://netlify.app/x' },
 ]);
-assert.deepEqual(checks.map(c => [c.name, c.state, c.job]), [
-  ['build', 'fail', '21'], ['netlify', 'fail', undefined], ['CI / lint', 'pending', '12'], ['CI / test', 'ok', '11'], ['deploy', 'skip', undefined],
-]);
+assert.deepEqual(
+  checks.map(c => [c.name, c.state, c.job]),
+  [
+    ['build', 'fail', '21'],
+    ['netlify', 'fail', undefined],
+    ['CI / lint', 'pending', '12'],
+    ['CI / test', 'ok', '11'],
+    ['deploy', 'skip', undefined],
+  ],
+);
 
 // gh run view --log-failed: iş\tadım\tzaman satır
-const log = 'build\tSet up job\t2026-12-01T10:00:00.1234567Z Runner\nbuild\tRun npm test\t﻿2026-12-01T10:00:05.0000000Z FAIL x.check.ts\nbuild\tRun npm test\t2026-12-01T10:00:05.1Z   expected 1';
+const log =
+  'build\tSet up job\t2026-12-01T10:00:00.1234567Z Runner\nbuild\tRun npm test\t﻿2026-12-01T10:00:05.0000000Z FAIL x.check.ts\nbuild\tRun npm test\t2026-12-01T10:00:05.1Z   expected 1';
 assert.equal(cleanLog(log), '[Set up job] Runner\n[Run npm test] FAIL x.check.ts\n[Run npm test]   expected 1');
 assert.equal(cleanLog(log, 1), '[Run npm test]   expected 1');
 
 // Issue → istem: gövde ve yorumlar, uzun gövde kırpılır
-const p = issuePrompt({ number: 7, title: 'Çökme', url: 'https://github.com/o/r/issues/7', body: 'x'.repeat(7000), comments: [{ author: { login: 'ayse' }, body: 'bende de' }] });
+const p = issuePrompt({
+  number: 7,
+  title: 'Çökme',
+  url: 'https://github.com/o/r/issues/7',
+  body: 'x'.repeat(7000),
+  comments: [{ author: { login: 'ayse' }, body: 'bende de' }],
+});
 assert.match(p, /^GitHub issue #7: Çökme\nhttps:\/\/github\.com\/o\/r\/issues\/7\n\nx{6000}\n…\(kırpıldı\)/);
 assert.match(p, /\*\*ayse:\*\* bende de/);
 assert.match(issuePrompt({ number: 1, title: 't', url: 'u', body: '', comments: [] }), /\(açıklama yok\)\n\nBu issue'yu çöz/);

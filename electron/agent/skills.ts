@@ -25,17 +25,25 @@ export interface Skill {
 }
 
 /** Yerleşik: kullanıcı Sagent'ı sorunca model yükler; / menüsünde yok. Aynı adlı kullanıcı skill'i bunu ezer. */
-const BUILTIN_SKILLS: Skill[] = [{
-  name: 'sagent-guide', model: true, user: false, file: '', text: SAGENT_GUIDE,
-  description: 'How to use Sagent itself: layout, panels, keyboard shortcuts, slash commands, settings, permission modes and rules, which project files it reads, debugger, tests, git/GitHub, headless CLI. Load it whenever the user asks how to do something in Sagent or where a setting is. Not needed for coding tasks (writing code, simulations, previews): your instructions already cover those.',
-}];
+const BUILTIN_SKILLS: Skill[] = [
+  {
+    name: 'sagent-guide',
+    model: true,
+    user: false,
+    file: '',
+    text: SAGENT_GUIDE,
+    description:
+      'How to use Sagent itself: layout, panels, keyboard shortcuts, slash commands, settings, permission modes and rules, which project files it reads, debugger, tests, git/GitHub, headless CLI. Load it whenever the user asks how to do something in Sagent or where a setting is. Not needed for coding tasks (writing code, simulations, previews): your instructions already cover those.',
+  },
+];
 
 /** YAML ön bilgisinin skill'lerde kullanılan kısmı: `anahtar: değer`, tırnaklar, girintili devam satırları ve >/| blokları. */
 export function parseFrontmatter(text: string): { data: Record<string, string>; body: string } {
   const m = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(\r?\n|$)/.exec(text);
   if (!m) return { data: {}, body: text };
   const data: Record<string, string> = {};
-  let key = '', literal = false;
+  let key = '',
+    literal = false;
   for (const line of m[1].split(/\r?\n/)) {
     const kv = /^([\w-]+):[ \t]*(.*)$/.exec(line);
     if (kv) {
@@ -64,7 +72,12 @@ export async function loadSkills(root: string | null, home = os.homedir()): Prom
     if (!name || found.has(name)) return;
     found.set(name, {
       name,
-      description: data.description || body.trim().split('\n')[0].replace(/^#+\s*/, ''),
+      description:
+        data.description ||
+        body
+          .trim()
+          .split('\n')[0]
+          .replace(/^#+\s*/, ''),
       hint: data['argument-hint'] || undefined,
       model: data['disable-model-invocation'] !== 'true',
       user: data['user-invocable'] !== 'false',
@@ -89,12 +102,17 @@ export function skillList(skills: Skill[], budget = 6000): string {
   let used = 0;
   for (const s of skills.filter(s => s.model)) {
     const line = `- ${s.name}: ${s.description.length > 200 ? s.description.slice(0, 199) + '…' : s.description}`;
-    if ((used += line.length) > budget) { lines.push(`- … (more skills exist; the skill tool lists them if a name is wrong)`); break; }
+    if ((used += line.length) > budget) {
+      lines.push(`- … (more skills exist; the skill tool lists them if a name is wrong)`);
+      break;
+    }
     lines.push(line);
   }
-  return lines.length ? `# Skills
+  return lines.length
+    ? `# Skills
 Skills are instructions for specific kinds of tasks. When the task matches a skill's description, call the skill tool with its name first, then follow what it returns.
-${lines.join('\n')}` : '';
+${lines.join('\n')}`
+    : '';
 }
 
 /** Skill gövdesi: $ARGUMENTS, $ARGUMENTS[N] (0'dan) ve ${CLAUDE_SKILL_DIR} yerleştirilir; yer tutucu yoksa argümanlar sona eklenir. */
@@ -136,8 +154,10 @@ export interface AgentDef {
 const BUILTIN_AGENTS: AgentDef[] = [
   { name: 'general-purpose', description: 'Researches complex questions, searches code and carries out multi-step tasks, including changes.', prompt: '' },
   {
-    name: 'Explore', readOnly: true,
-    description: 'Fast read-only agent for exploring the codebase: finding files, searching code, answering how something works. Say how thorough it should be.',
+    name: 'Explore',
+    readOnly: true,
+    description:
+      'Fast read-only agent for exploring the codebase: finding files, searching code, answering how something works. Say how thorough it should be.',
     prompt: 'You are read-only: search and read, never modify files or run commands that change anything. Report file paths with line numbers.',
   },
 ];
@@ -151,7 +171,12 @@ export async function createAgent(dir: string, a: { name: string; description: s
   const line = (v?: string) => (v ?? '').replace(/\s+/g, ' ').trim();
   if (!line(a.description)) throw new Error(t('Açıklama gerekli: ana ajan bu alt ajanı ne zaman kullanacağını buradan anlar.'));
   const file = path.join(dir, `${name}.md`);
-  const head = [`name: ${name}`, `description: ${line(a.description)}`, ...(line(a.tools) ? [`tools: ${line(a.tools)}`] : []), ...(line(a.model) ? [`model: ${line(a.model)}`] : [])];
+  const head = [
+    `name: ${name}`,
+    `description: ${line(a.description)}`,
+    ...(line(a.tools) ? [`tools: ${line(a.tools)}`] : []),
+    ...(line(a.model) ? [`model: ${line(a.model)}`] : []),
+  ];
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(file, `---\n${head.join('\n')}\n---\n\n${a.prompt.trim()}\n`, { flag: 'wx' }).catch((e: NodeJS.ErrnoException) => {
     throw e.code === 'EEXIST' ? new Error(t('{0} adında bir alt ajan zaten var.', name)) : e;
@@ -171,7 +196,8 @@ export interface OutputStyle {
 
 const BUILTIN_STYLES = (): OutputStyle[] => [
   {
-    name: 'Explanatory', keepCoding: true,
+    name: 'Explanatory',
+    keepCoding: true,
     description: t('Görevi yaparken seçimlerini ve kod tabanındaki desenleri kısa öğretici notlarla açıklar.'),
     prompt: `Besides doing the task, help the user understand this codebase and your decisions. Before and after you write code, add short insights specific to this code (not general programming facts) in this form:
 "★ Insight ─────────────────────────────────────
@@ -180,7 +206,8 @@ const BUILTIN_STYLES = (): OutputStyle[] => [
 Insights go in the conversation, never in the code. Being thorough is more important than being brief in this style.`,
   },
   {
-    name: 'Learning', keepCoding: true,
+    name: 'Learning',
+    keepCoding: true,
     description: t('Birlikte yapar: tasarım kararı içeren küçük kod parçalarını (2-10 satır) sana yazdırır, kalanını kendisi yapar.'),
     prompt: `The user wants to learn by doing. Do the routine work yourself, but when a piece of code involves a real design decision (business logic, error handling strategy, choosing between approaches) and is 2-10 lines, let the user write it:
 1. Prepare everything around it, then add a TODO(human) marker at that spot in the file (exactly one at a time).
@@ -203,9 +230,19 @@ export async function loadOutputStyles(root: string | null, home = os.homedir())
     const base = (data.name || path.basename(file, '.md')).trim();
     const name = plugin && base ? `${plugin.name}:${base}` : base;
     if (!name || found.has(name.toLowerCase()) || !body.trim()) return;
-    found.set(name.toLowerCase(), { name, description: data.description ?? '', prompt: body.trim(), keepCoding: data['keep-coding-instructions'] === 'true', scope, file });
+    found.set(name.toLowerCase(), {
+      name,
+      description: data.description ?? '',
+      prompt: body.trim(),
+      keepCoding: data['keep-coding-instructions'] === 'true',
+      scope,
+      file,
+    });
   };
-  for (const [dir, scope] of [...(root ? [[path.join(root, '.claude', 'output-styles'), 'project'] as const] : []), [path.join(home, '.claude', 'output-styles'), 'user'] as const]) {
+  for (const [dir, scope] of [
+    ...(root ? [[path.join(root, '.claude', 'output-styles'), 'project'] as const] : []),
+    [path.join(home, '.claude', 'output-styles'), 'user'] as const,
+  ]) {
     for (const f of (await fs.readdir(dir).catch(() => [])).filter(f => f.endsWith('.md')).sort()) await add(path.join(dir, f), scope);
   }
   for (const p of await enabledPlugins(root, home)) for (const f of await pluginOutputStyleFiles(p)) await add(f, 'plugin', p);
@@ -221,10 +258,24 @@ export async function loadAgents(root: string | null, home = os.homedir()): Prom
     const base = (data.name || path.basename(file, '.md')).trim();
     const name = plugin && base ? `${plugin.name}:${base}` : base;
     if (!name || found.has(name) || !data.description) return;
-    const tools = data.tools?.split(',').map(t => t.trim()).filter(Boolean);
-    found.set(name, { name, description: data.description, prompt: body.trim(), tools: tools?.length ? tools : undefined, model: data.model?.trim() || undefined, scope, file });
+    const tools = data.tools
+      ?.split(',')
+      .map(t => t.trim())
+      .filter(Boolean);
+    found.set(name, {
+      name,
+      description: data.description,
+      prompt: body.trim(),
+      tools: tools?.length ? tools : undefined,
+      model: data.model?.trim() || undefined,
+      scope,
+      file,
+    });
   };
-  for (const [dir, scope] of [...(root ? [[path.join(root, '.claude', 'agents'), 'project'] as const] : []), [path.join(home, '.claude', 'agents'), 'user'] as const]) {
+  for (const [dir, scope] of [
+    ...(root ? [[path.join(root, '.claude', 'agents'), 'project'] as const] : []),
+    [path.join(home, '.claude', 'agents'), 'user'] as const,
+  ]) {
     for (const f of (await fs.readdir(dir).catch(() => [])).filter(f => f.endsWith('.md'))) await add(path.join(dir, f), scope);
   }
   for (const p of await enabledPlugins(root, home)) for (const f of await pluginAgentFiles(p)) await add(f, 'plugin', p);

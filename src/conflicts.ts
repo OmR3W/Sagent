@@ -21,7 +21,10 @@ export function parseConflicts(lines: string[]): Conflict[] {
     else if (!c) return;
     else if (/^\|{7}(\s|$)/.test(l) && c.mid === undefined) c.base = i;
     else if (/^={7}$/.test(l.trimEnd()) && c.mid === undefined) c.mid = i;
-    else if (/^>{7}(\s|$)/.test(l) && c.mid !== undefined) { out.push({ ...c, end: i } as Conflict); c = null; }
+    else if (/^>{7}(\s|$)/.test(l) && c.mid !== undefined) {
+      out.push({ ...c, end: i } as Conflict);
+      c = null;
+    }
   });
   return out;
 }
