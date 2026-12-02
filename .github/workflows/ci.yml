@@ -23,7 +23,7 @@ jobs:
         run: |
           set -o pipefail
           npm run test:coverage 2>&1 | tee test.log && exit 0
-          msg=$( (grep -q 'failing tests:' test.log && sed -n '/failing tests:/,$p' test.log || tail -n 60 test.log) | head -n 80 | tr -d '\r' | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          msg=$( (grep -E -A14 '^[A-Za-z]*Error\b' test.log | head -n 150; sed -n '/failing tests:/,$p' test.log | head -n 40) | tr -d '\r' | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
           echo "::error title=Birim testleri::$msg"
           exit 1
   e2e:
