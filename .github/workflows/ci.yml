@@ -17,7 +17,15 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run format:check
-      - run: npm run test:coverage
+      # Başarısız testin çıktısı annotation olarak da yazılır: günlüğü okumak giriş ister, annotation'ı okumak istemez.
+      - name: npm run test:coverage
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run test:coverage 2>&1 | tee test.log && exit 0
+          msg=$( (grep -q 'failing tests:' test.log && sed -n '/failing tests:/,$p' test.log || tail -n 60 test.log) | head -n 80 | tr -d '\r' | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          echo "::error title=Birim testleri::$msg"
+          exit 1
   e2e:
     runs-on: windows-latest
     steps:
