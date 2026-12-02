@@ -1,0 +1,13 @@
+dist
+dist-electron
+release
+node_modules
+package-lock.json
+test_proj
+examples
+research_notes
+reports
+design/*.html
+bench/results
+*.log
+.superpowers
