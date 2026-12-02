@@ -18,6 +18,7 @@ import { definitions, repoMap } from './repomap.ts';
 import { appendNote, importedDocs, initText, instructionDocs, loadRules, memoryDir, memorySection, noteFile, patternList, scopedInstructions } from './memory.ts';
 import { specSlug, specText } from './spec.ts';
 import { SAGENT_GUIDE } from './guide.ts';
+import en from '../../src/i18n.en.ts';
 
 // Gerçek ~/.claude'daki ajan/plugin'ler sonuçlara karışmasın (os.homedir() çağrı anında okunur).
 process.env.USERPROFILE = process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'sagent-home-'));
@@ -1597,11 +1598,10 @@ fs.rmSync(ap, { recursive: true });
   for (const c of cmds) assert.ok(SAGENT_GUIDE.includes(`/${c}`), `rehberde /${c} yok`);
   // Her ayar sekmesi (İngilizce adıyla) ve her atanabilir kısayol da.
   const block = (file: string, start: string) => { const s = fs.readFileSync(path.join(import.meta.dirname, '../../src', file), 'utf8'), i = s.indexOf(start); return s.slice(i, s.indexOf('] as const', i)); };
-  const en = fs.readFileSync(path.join(import.meta.dirname, '../../src/i18n.en.ts'), 'utf8');
   const tabs = [...block('components/SettingsModal.tsx', 'export const SETTINGS_TABS').matchAll(/\['[\w-]+', (?:t\()?(["'])(.+?)\1\)?\]/g)].map(m => m[2]);
   assert.ok(tabs.length >= 11, tabs.join());
   for (const tr of tabs) {
-    const name = (new RegExp(`^  ${JSON.stringify(tr).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: "(.*)",$`, 'm').exec(en)?.[1] ?? tr).replace(/ \(.*\)$/, '');
+    const name = (en[tr] ?? tr).replace(/ \(.*\)$/, '');
     assert.ok(SAGENT_GUIDE.toLowerCase().includes(name.toLowerCase()), `rehberde "${name}" ayar sekmesi yok`);
   }
   const keys = [...block('App.tsx', 'const BINDABLE').matchAll(/'(Ctrl\+[\w+]+)'/g)].map(m => m[1].replace(/(Key|Digit)(\w)/, '$2').replace('Backslash', '\\').replace('Backquote', '`').replace('Slash', '/'));
