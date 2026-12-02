@@ -1661,7 +1661,8 @@ fs.rmSync(ap, { recursive: true });
   g('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'i');
   g('worktree', 'add', '-q', path.join(tmp, 'wt'));
   const dir = await memoryDir(repo, home);
-  assert.equal(dir, path.join(home, '.claude', 'projects', fs.realpathSync(repo).replace(/[^a-zA-Z0-9]/g, '-'), 'memory'));
+  // .native kısa (8.3) adları da açar (RUNNER~1 → runneradmin); git de uzun yolu döndürür
+  assert.equal(dir, path.join(home, '.claude', 'projects', fs.realpathSync.native(repo).replace(/[^a-zA-Z0-9]/g, '-'), 'memory'));
   assert.equal(await memoryDir(path.join(tmp, 'wt'), home), dir, 'worktree aynı hafıza');
   fs.mkdirSync(path.join(repo, 'sub'));
   assert.equal(await memoryDir(path.join(repo, 'sub'), home), dir, 'alt klasör aynı hafıza');
