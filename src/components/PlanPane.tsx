@@ -1,9 +1,6 @@
 import React, { useState } from 'react';
-import type { Message, Todo } from '../types';
+import type { Todo } from '../types';
 import { t } from '../i18n';
-
-/** Sohbetteki son todo_write listesi (ajanın planı); yoksa null. */
-export const latestTodos = (messages: Message[]): Todo[] | null => messages.findLast(m => m.role === 'tool' && m.meta?.todos)?.meta?.todos ?? null;
 
 export const PlanPane: React.FC<{ todos: Todo[] | null; running: boolean }> = ({ todos, running }) => {
   if (!todos?.length)
@@ -29,9 +26,6 @@ export const PlanPane: React.FC<{ todos: Todo[] | null; running: boolean }> = ({
     </div>
   );
 };
-
-/** Son kullanıcı mesajından sonra yazılan son plan: bu turun görevleri. */
-export const turnTodos = (messages: Message[]): Todo[] | null => latestTodos(messages.slice(messages.findLastIndex(m => m.role === 'user') + 1));
 
 /** Sohbetin altına sabitlenen görev kartı: bitenler işaretli, sıradaki dönen halkayla; başlığa tıklayınca kapanır. */
 export const TodoCard: React.FC<{ todos: Todo[]; running: boolean }> = ({ todos, running }) => {

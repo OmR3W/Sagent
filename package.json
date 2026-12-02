@@ -17,7 +17,8 @@
     "preview": "vite preview",
     "bench": "node bench/run.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.node.json",
-    "test": "node --test \"electron/**/*.check.ts\""
+    "test": "node --test \"electron/**/*.check.ts\" \"src/**/*.check.ts\"",
+    "test:coverage": "node --test --experimental-test-coverage \"electron/**/*.check.ts\" \"src/**/*.check.ts\""
   },
   "build": {
     "appId": "com.sagent.ai",

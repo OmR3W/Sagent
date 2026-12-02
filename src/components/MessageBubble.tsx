@@ -8,6 +8,7 @@ import { ToolBlock } from './ToolBlock';
 import { baseName, ideLabel } from '../paths';
 import { legacySections, stripLegacyTags } from '../legacy';
 import { t } from '../i18n';
+import { LOCAL_URL, PANEL_LINK, linkBare } from '../links';
 
 interface MarkdownProps {
   children: string;
@@ -15,16 +16,7 @@ interface MarkdownProps {
   onRunCommand?: (cmd: string) => void;
 }
 
-/** Tarayıcı panelinde açılan bağlantı: diskteki dosya, canlı önizleme ya da bu makinedeki sunucu. */
-const PANEL_LINK = /^([a-z]:[\\/]|\/|file:|sagent-preview:|https?:\/\/(localhost|127\.0\.0\.1|\[::1\])([:/]|$))/i;
 const linkUrl = (url: string) => (PANEL_LINK.test(url) ? url : defaultUrlTransform(url));
-/** Metindeki çıplak yerel adresleri (file:///, sagent-preview://, localhost) <…> otomatik bağlantıya çevirir; kod blokları olduğu gibi kalır. */
-const BARE_LOCAL = /(^|\s)((?:file:\/\/\/|sagent-preview:\/\/|https?:\/\/(?:localhost|127\.0\.0\.1)\b)[^\s<>()`]*[^\s<>()`.,;:!?'"])/gim;
-const linkBare = (md: string) =>
-  md
-    .split(/(```[\s\S]*?```)/)
-    .map((s, i) => (i % 2 ? s : s.replace(BARE_LOCAL, '$1<$2>')))
-    .join('');
 
 const PanelLink: React.FC<React.AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }> = ({ href, children, ...props }) => (
   <a
@@ -54,7 +46,7 @@ export const Markdown: React.FC<MarkdownProps> = ({ children, onApplyCode, onRun
             </code>
           );
           // `file:///…` ya da `http://localhost…` kod olarak yazılsa da tıklanınca panelde açılır.
-          return /^(file:\/\/\/|sagent-preview:\/\/|https?:\/\/(localhost|127\.0\.0\.1)\b)\S*$/i.test(code) ? <PanelLink href={code}>{el}</PanelLink> : el;
+          return LOCAL_URL.test(code) ? <PanelLink href={code}>{el}</PanelLink> : el;
         }
         const isShell = ['bash', 'sh', 'shell', 'powershell', 'ps1', 'cmd'].includes(match[1]);
         return (

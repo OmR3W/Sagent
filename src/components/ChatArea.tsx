@@ -6,7 +6,8 @@ import { MessageBubble } from './MessageBubble';
 import { PermissionCard } from './PermissionCard';
 import { LiveOutput, ToolDetail, toolLabel, useSeconds } from './ToolBlock';
 import { agentEdits } from './ChangesPane';
-import { TodoCard, turnTodos } from './PlanPane';
+import { TodoCard } from './PlanPane';
+import { turnTodos } from '../todos';
 import { relPath } from '../paths';
 import { t } from '../i18n';
 
