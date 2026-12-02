@@ -54,6 +54,9 @@ const en: Record<string, string> = {
   'Ajan durmak istediğinde hedef denetlenir (verilen komut ya da model); sağlanmadıysa gerekçesiyle devam eder, tur sayacı her denetimde sıfırlanır. Bu kadar denetimden sonra durur.':
     "When the agent wants to stop, the goal is checked (by the given command or the model); if it isn't met the agent continues with the reason, and the turn counter resets on each check. It stops after this many checks.",
   'Ajan komutlarını kum havuzunda çalıştır': 'Run agent commands in a sandbox',
+  'Çökmeleri kaydet': 'Record crashes',
+  'Ana süreç, arayüz ve yerel çökmeler bu bilgisayarda userData/crashes klasörüne yazılır; hiçbir yere gönderilmez. API anahtarı, istem ve dosya içeriği kaydedilmez. Yeniden başlatınca geçerli olur.':
+    'Main process, UI and native crashes are written to the userData/crashes folder on this computer; nothing is sent anywhere. API keys, prompts and file contents are not recorded. Takes effect after restart.',
   'Ajan profili': 'Agent profile',
   'Ajan son turda dosya değiştirmedi ya da değişiklikler kabul edildi.': 'The agent changed no files in the last turn, or the changes were accepted.',
   'Ajan çalışıyor. Yazdığın mesaj sıraya girer, Esc durdurur.': 'The agent is working. Your message is queued; Esc stops it.',

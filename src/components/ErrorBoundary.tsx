@@ -23,6 +23,7 @@ export class ErrorBoundary extends Component<Props, State> {
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('Uncaught error:', error, errorInfo);
+    window.sagentAPI?.crashLog?.('renderer', error.message, `${error.stack ?? ''}${errorInfo.componentStack ?? ''}`);
   }
 
   public render() {

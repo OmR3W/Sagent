@@ -70,6 +70,7 @@ contextBridge.exposeInMainWorld('sagentAPI', {
   browserPick: () => ipcRenderer.invoke('browser-pick'),
   /** Dosyayı tarayıcı panelinde canlı önizler (değişince yenilenir). */
   browserPreview: file => ipcRenderer.invoke('browser-preview', file),
+  crashLog: (kind, message, stack) => ipcRenderer.send('crash-log', kind, message, stack),
   /** "#" notu → { label } | { error } */
   memoryNote: (root, target, text) => ipcRenderer.invoke('memory-note', root, target, text),
   memoryFile: (root, target) => ipcRenderer.invoke('memory-file', root, target),

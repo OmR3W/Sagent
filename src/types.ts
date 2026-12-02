@@ -40,6 +40,8 @@ export interface SagentSettings {
   shell?: 'auto' | 'bash' | 'powershell';
   /** Ajan komutları kum havuzunda (Windows): yalnız çalışma alanı klasörlerine yazabilir; kabuk PowerShell olur. */
   sandbox?: boolean;
+  /** Çökmeleri userData/crashes altına kaydet (yerel, gönderilmez; yeniden başlatınca geçerli). */
+  crashReports?: boolean;
   /** web_search arka ucu: DuckDuckGo (anahtarsız, hız sınırlı), SearXNG (kendi sunucun) ya da Brave Search API. */
   searchProvider?: 'duckduckgo' | 'searxng' | 'brave';
   /** SearXNG adresi (ör. http://127.0.0.1:8888); JSON biçimi ayarlarında açık olmalı. */
@@ -180,6 +182,7 @@ export const DEFAULT_SETTINGS: SagentSettings = {
   permissionMode: 'default',
   shell: 'auto',
   sandbox: false,
+  crashReports: false,
   searchProvider: 'duckduckgo',
   searchUrl: '',
   searchKey: '',

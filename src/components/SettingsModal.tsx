@@ -673,6 +673,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onUpdate
                       </span>
                     </div>
                   )}
+                  <div className="settings-checkbox-group">
+                    <label>
+                      <input type="checkbox" checked={settings.crashReports ?? false} onChange={e => onUpdate('crashReports', e.target.checked)} />
+                      {t('Çökmeleri kaydet')}
+                    </label>
+                    <span className="settings-hint">
+                      {t(
+                        'Ana süreç, arayüz ve yerel çökmeler bu bilgisayarda userData/crashes klasörüne yazılır; hiçbir yere gönderilmez. API anahtarı, istem ve dosya içeriği kaydedilmez. Yeniden başlatınca geçerli olur.',
+                      )}
+                    </span>
+                  </div>
                   <div className="settings-group">
                     <label>{t('Web araması (web_search)')}</label>
                     <div className="settings-stack">

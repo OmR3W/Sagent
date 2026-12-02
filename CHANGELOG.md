@@ -4,6 +4,10 @@ Bu projedeki önemli değişiklikler bu dosyada tutulur. Düzen [Keep a Changelo
 
 ## [Unreleased]
 
+### Added
+
+- İsteğe bağlı çökme kaydı (Ayarlar → Ajan): ana süreç, arayüz ve yerel çökmeler kullanıcı veri klasöründeki `crashes/` altına yazılır; anahtarlar maskelenir, hiçbir yere gönderilmez.
+
 ## [0.1.0] - 2026-12-02
 
 İlk numaralı sürüm.

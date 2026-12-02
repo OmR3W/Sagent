@@ -1,4 +1,5 @@
-import { app, BrowserWindow, ipcMain, dialog, nativeTheme, Notification, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, crashReporter, ipcMain, dialog, nativeTheme, Notification, safeStorage, shell } from 'electron';
+import { installCrashLog } from './crash.ts';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
@@ -707,9 +708,22 @@ async function runHeadless(argv: string[]): Promise<number> {
 
 registerPreviewScheme(); // ready'den önce olmalı
 
+/** Çökme kaydı açıksa yazıcı; kapalıyken null (arayüzden gelen hatalar da yok sayılır). */
+let crashWrite: ReturnType<typeof installCrashLog> | null = null;
+ipcMain.on('crash-log', (_e, kind, message, stack) => crashWrite?.(String(kind), String(message), stack ? String(stack) : undefined));
+
 app.whenReady().then(async () => {
   setLang(app.getLocale());
   loadSettings();
+  if (settings.crashReports)
+    crashWrite = installCrashLog({ app, crashReporter }, path.join(app.getPath('userData'), 'crashes'), () => ({
+      version: app.getVersion(),
+      electron: process.versions.electron,
+      node: process.versions.node,
+      os: `${process.platform} ${os.release()}`,
+      provider: settings.apiProvider,
+      model: settings.apiModel,
+    }));
   setMcpAuthStore({ file: path.join(app.getPath('userData'), 'mcp-auth.json'), encrypt: encryptString, decrypt: decryptString });
   if (process.argv.some(a => /^(-p|--print)(=|$)/.test(a))) {
     const code = await runHeadless(process.argv).catch(e => {
