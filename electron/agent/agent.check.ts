@@ -642,7 +642,13 @@ fs.rmSync(lp, { recursive: true, force: true, maxRetries: 5 });
     {
       allow: ['Bash(npm run test:*)', 'Bash(git status)', 'Read', 'WebFetch(domain:docs.x.com)', 'mcp__gh', 'bozuk (', 5],
       ask: ['Bash(git push:*)', 'Edit(/src/secret/**)'],
-      deny: ['Bash(curl:*)', 'Read(./.env)', 'Edit(//' + (process.platform === 'win32' ? 'c/' : '') + 'etc/**)', 'WebSearch'],
+      // sürücü harfi çalışılan sürücüden: path.resolve('/etc/hosts') CI'da D:\etc\hosts olur
+      deny: [
+        'Bash(curl:*)',
+        'Read(./.env)',
+        'Edit(//' + (process.platform === 'win32' ? `${path.parse(process.cwd()).root[0].toLowerCase()}/` : '') + 'etc/**)',
+        'WebSearch',
+      ],
     },
     'project',
   );

@@ -90,7 +90,9 @@ export function urlRegex(file: string): string {
     if (/[A-Za-z]/.test(c)) return ci ? `[${c.toLowerCase()}${c.toUpperCase()}]` : c;
     const esc = c.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&'),
       enc = encodeURIComponent(c);
-    return enc === c ? esc : `(?:${esc}|${enc})`;
+    // encodeURIComponent'in dokunmadığı işaretleri (~ ! ' ( ) *) pathToFileURL yine de kodlayabilir: ikisini de kabul et.
+    if (enc === c) return /\w/.test(c) ? esc : `(?:${esc}|%${c.charCodeAt(0).toString(16).toUpperCase()})`;
+    return `(?:${esc}|${enc})`;
   };
   return (
     '^(?:file:///?)?' +

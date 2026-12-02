@@ -39,6 +39,9 @@ fs.writeFileSync(
 const re = new RegExp(urlRegex(file));
 assert.ok(re.test(pathToFileURL(file).href) && re.test(file), re.source);
 if (process.platform === 'win32') assert.ok(re.test(file.toUpperCase().replace('Ö', 'ö')) && !re.test(`${file}x`));
+// pathToFileURL '~' gibi karakterleri de kodlar (RUNNER~1 → RUNNER%7E1); kısa (8.3) yollarda kesme noktası eşleşmeli.
+const tilde = path.join(dir, 'RUNNER~1', 'p.ts');
+assert.ok(new RegExp(urlRegex(tilde)).test(pathToFileURL(tilde).href), pathToFileURL(tilde).href);
 
 const { configs, error } = debugConfigs(dir);
 assert.equal(error, undefined);
